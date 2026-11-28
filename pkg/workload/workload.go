@@ -60,7 +60,7 @@ func Pod(ctx context.Context) (*Token, error) {
 	}
 	issuer := os.Getenv("HANZO_IAM_URL")
 	if issuer == "" {
-		issuer = "https://hanzo.id"
+		issuer = "https://hanzo.ai"
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {

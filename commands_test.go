@@ -69,7 +69,7 @@ func TestCommandFlags(t *testing.T) {
 			cmd:  provisionCmd(),
 			use:  "provision",
 			defs: map[string]string{
-				"url":     "https://hanzo.id",
+				"url":     "https://hanzo.ai",
 				"token":   "",
 				"config":  "",
 				"dry-run": "false",

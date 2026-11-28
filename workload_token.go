@@ -47,7 +47,7 @@ func workloadCredentialCmd() *cobra.Command {
 				Issuer    string `json:"issuer"`
 				Role      string `json:"credentialRole"`
 			}
-			if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&role) != nil || role.Authority != "hanzo-iam" || role.Issuer != "https://hanzo.id" || role.Role != "reader" {
+			if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&role) != nil || role.Authority != "hanzo-iam" || (role.Issuer != "https://hanzo.ai" && role.Issuer != "https://hanzo.id") || role.Role != "reader" {
 				return fmt.Errorf("Forge did not admit a native IAM reader")
 			}
 		}

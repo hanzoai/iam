@@ -10,8 +10,19 @@ import (
 )
 
 func TestCredentialFileRequiresNativeReaderAndKeepsAssertionPrivate(t *testing.T) {
-	for _, role := range []string{"reader", "machine"} {
-		t.Run(role, func(t *testing.T) {
+	cases := []struct {
+		name   string
+		issuer string
+		role   string
+		admit  bool
+	}{
+		{name: "reader_hanzo_ai", issuer: "https://hanzo.ai", role: "reader", admit: true},
+		{name: "reader_legacy_hanzo_id", issuer: "https://hanzo.id", role: "reader", admit: true},
+		{name: "machine_rejected", issuer: "https://hanzo.ai", role: "machine", admit: false},
+		{name: "untrusted_issuer_rejected", issuer: "https://evil.example", role: "reader", admit: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.ParseForm()
 				if r.Form.Get("assertion") != "projected.assertion" {
@@ -24,7 +35,7 @@ func TestCredentialFileRequiresNativeReaderAndKeepsAssertionPrivate(t *testing.T
 				if r.Header.Get("Authorization") != "Bearer eyNative.e30.signature" {
 					t.Error("wrong bearer")
 				}
-				json.NewEncoder(w).Encode(map[string]any{"authority": "hanzo-iam", "issuer": "https://hanzo.id", "credentialRole": role})
+				json.NewEncoder(w).Encode(map[string]any{"authority": "hanzo-iam", "issuer": tc.issuer, "credentialRole": tc.role})
 			}))
 			defer forge.Close()
 			dir := t.TempDir()
@@ -36,9 +47,9 @@ func TestCredentialFileRequiresNativeReaderAndKeepsAssertionPrivate(t *testing.T
 			cmd := workloadCredentialCmd()
 			cmd.SetArgs([]string{"token", "--out", out, "--forge-reader", forge.URL})
 			e := cmd.Execute()
-			if role != "reader" {
+			if !tc.admit {
 				if e == nil {
-					t.Fatal("machine admitted as reader")
+					t.Fatalf("expected rejection for issuer=%q role=%q", tc.issuer, tc.role)
 				}
 				if _, e = os.Stat(out); !os.IsNotExist(e) {
 					t.Fatal("refused bearer reached file")

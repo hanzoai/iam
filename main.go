@@ -262,7 +262,7 @@ func provisionCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&config, "config", "", "path to the provision document (orgs[].apps[])")
-	f.StringVar(&url, "url", "https://hanzo.id", "IAM base URL to converge")
+	f.StringVar(&url, "url", "https://hanzo.ai", "IAM base URL to converge")
 	f.StringVar(&token, "token", "", "IAM service token (default $IAM_SERVICE_TOKEN)")
 	// The credential material a `kms://<path>` passwordRef resolves against —
 	// `<dir>/<path>`. It is the KMS→KMSSecret→Secret mount, not a KMS client:

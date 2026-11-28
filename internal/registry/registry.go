@@ -5,7 +5,7 @@
 // OCI registry (registry:2 at oci.hanzo.ai) authenticates docker push/pull
 // against. registry:2 is configured with
 //
-//	REGISTRY_AUTH_TOKEN_REALM = https://hanzo.id/v1/iam/registry/token
+//	REGISTRY_AUTH_TOKEN_REALM = https://hanzo.ai/v1/iam/registry/token
 //	REGISTRY_AUTH_TOKEN_SERVICE = oci.hanzo.ai  (the `aud` a token must carry)
 //	REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE = <the registry signing key's public half>
 //
