@@ -64,6 +64,7 @@ type appOpts struct {
 	platform     bool     // one the platform itself declares, not a tenant's registration
 	scopes       []string // Scopes the application holds: what a forge scope in a request is held to
 	noSession    bool     // disables EnableSigninSession (apps keep silent session by default in tests)
+	homepage     string   // HomepageUrl → the application's home page
 }
 
 // tctx is the background context used by the test seed helpers.
@@ -113,6 +114,7 @@ func seedApp(t *testing.T, db orm.DB, o appOpts) *schema.Application {
 	a.ExpireInHours = 1
 	a.RefreshExpireInHours = o.refreshHours
 	a.RedirectUris = o.redirectURIs
+	a.HomepageUrl = o.homepage
 	a.IsShared = o.shared
 	a.OrgChoiceMode = o.orgChoice
 	a.GrantTypes = o.grants
