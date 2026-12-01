@@ -159,3 +159,24 @@ func TestLogout_WalkFromSigninOriginReachesEverySignoutApp(t *testing.T) {
 		t.Error("an application off IAM_SIGNOUT_APPS was signed out too")
 	}
 }
+
+// A sign-out that asks for an address the application did not register lands on
+// the application's home page when the application registered that as a sign-out
+// address (recorded without its slash, registered with it), not on the sign-in
+// page, which for a browser that knows several accounts is the account chooser.
+// An unregistered home page is never followed (hanzo-inc/cloud#1136).
+func TestLogout_UnregisteredAddressLandsOnTheRegisteredHomePage(t *testing.T) {
+	installFederationResolver(t, productionSignin)
+	app, db, cookie := twoPeople(t)
+	seedApp(t, db, appOpts{clientID: "home", homepage: "https://home.example", redirectURIs: []string{"https://home.example/auth/callback", "https://home.example/"}})
+	seedApp(t, db, appOpts{clientID: "nohome", homepage: "https://nohome.example", redirectURIs: []string{"https://nohome.example/auth/callback"}})
+
+	q := url.Values{"client_id": {"home"}, "everywhere": {"true"}, "post_logout_redirect_uri": {"https://home.example/login"}}
+	if _, last := walk(t, app, "hanzo.ai", cookie, q.Encode()); last.Header.Get("Location") != "https://home.example/" {
+		t.Fatalf("unregistered address landed on %q, want the registered home page", last.Header.Get("Location"))
+	}
+	q = url.Values{"client_id": {"nohome"}, "everywhere": {"true"}, "post_logout_redirect_uri": {"https://nohome.example/login"}}
+	if _, last := walk(t, app, "hanzo.ai", cookie, q.Encode()); last.Header.Get("Location") != signInFor("nohome") {
+		t.Fatalf("an unregistered home page was followed: %q, want the sign-in page", last.Header.Get("Location"))
+	}
+}

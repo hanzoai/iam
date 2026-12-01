@@ -164,9 +164,14 @@ func logoutHandler(db orm.DB) zip.Handler {
 			return c.Redirect(302, redirect)
 		}
 		// Anything else is refused as a target and falls through: a navigation
-		// lands on the sign-in page, an API caller keeps the JSON envelope it
-		// parses. Same logout either way — only the way it is reported differs.
+		// lands on the application's own home page when it registered that as a
+		// sign-out address, else on the sign-in page; an API caller keeps the JSON
+		// envelope it parses. Same logout either way — only the way it is reported
+		// differs.
 		if c.Method() == http.MethodGet || wantsHTML(c) {
+			if home := signedOutHome(app); home != "" {
+				return c.Redirect(302, home)
+			}
 			page, err := signInPage(c, app)
 			if err != nil {
 				return httpx.Fail(c, http.StatusInternalServerError, "server_error", "")
@@ -175,6 +180,26 @@ func logoutHandler(db orm.DB) zip.Handler {
 		}
 		return c.JSON(200, map[string]string{"status": "ok"})
 	}
+}
+
+// signedOutHome is where a sign-out lands when the address it asked for is not
+// one the application registered: the application's home page, but only when the
+// application also registered that page as a sign-out address, so the fallback
+// never sends anyone where a registration does not. A home page is recorded
+// without its trailing slash ("https://hanzo.team") and registered with it, so
+// both spellings are tried. "" when there is none: the sign-in page then, which
+// for a browser that knows several accounts is the account chooser — not where a
+// person who just signed out expects to be (hanzo-inc/cloud#1136).
+func signedOutHome(app *schema.Application) string {
+	if app == nil || app.HomepageUrl == "" {
+		return ""
+	}
+	for _, home := range []string{app.HomepageUrl, strings.TrimRight(app.HomepageUrl, "/") + "/"} {
+		if app.IsRedirectUriValid(home) {
+			return home
+		}
+	}
+	return ""
 }
 
 // signInPage is this issuer's hosted sign-in page for app, or the issuer's
