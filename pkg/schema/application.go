@@ -363,10 +363,12 @@ func (a *Application) IsRedirectUriValid(redirectUri string) bool {
 // match exactly — scheme, host, path, query and fragment — so this widens the
 // registration only along the one axis the app cannot control.
 //
-// Scoped deliberately to the IP LITERALS 127.0.0.1 and ::1. "localhost" is
-// excluded because it resolves through DNS/hosts, so it is not provably the local
-// machine (RFC 8252 §8.3 says not to rely on it); a registered localhost URI still
-// matches exactly, it just does not gain the port wildcard.
+// Matches loopback hosts (127.0.0.1, ::1, and localhost) when the application
+// explicitly registered that same loopback host (r.Hostname() == q.Hostname()).
+// Registering 127.0.0.1 alone does not widen to localhost, and registering
+// localhost allows arbitrary dev/ephemeral ports on http://localhost:<port>/...
+// (RFC 8252 §7.3 + RFC 6761 §6.3) while keeping scheme, host, path, query and
+// fragment exact.
 func loopbackPortAgnosticMatch(registered, requested string) bool {
 	r, err := url.Parse(registered)
 	if err != nil {
@@ -378,7 +380,7 @@ func loopbackPortAgnosticMatch(registered, requested string) bool {
 	}
 	// Both sides must be loopback: a registered loopback URI must never be
 	// satisfied by a remote host, and vice versa.
-	if !isLoopbackLiteral(r) || !isLoopbackLiteral(q) {
+	if !isLoopbackHost(r) || !isLoopbackHost(q) {
 		return false
 	}
 	return r.Hostname() == q.Hostname() &&
@@ -387,14 +389,15 @@ func loopbackPortAgnosticMatch(registered, requested string) bool {
 		r.Fragment == q.Fragment
 }
 
-// isLoopbackLiteral reports whether u is an http URI whose host is a loopback IP
-// literal. http (not https) because a loopback listener has no usable certificate.
-func isLoopbackLiteral(u *url.URL) bool {
+// isLoopbackHost reports whether u is an http URI whose host is a loopback
+// address (127.0.0.1, ::1, or localhost). http (not https) because a loopback
+// listener has no usable certificate.
+func isLoopbackHost(u *url.URL) bool {
 	if u.Scheme != "http" {
 		return false
 	}
 	switch u.Hostname() {
-	case "127.0.0.1", "::1":
+	case "127.0.0.1", "::1", "localhost":
 		return true
 	}
 	return false

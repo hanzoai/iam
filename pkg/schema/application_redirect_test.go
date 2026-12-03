@@ -57,15 +57,33 @@ func TestLoopbackMatchIsPortOnly(t *testing.T) {
 	}
 }
 
-// localhost is registered but deliberately does NOT get the port wildcard
-// (RFC 8252 §8.3 — it resolves through DNS, so it is not provably local).
-func TestLocalhostKeepsExactMatchOnly(t *testing.T) {
+// Registered http://localhost/... URIs accept arbitrary ports on the same
+// footing as 127.0.0.1 and ::1, while still rejecting different hosts/paths/schemes.
+func TestLocalhostEphemeralPortIsAccepted(t *testing.T) {
 	a := cliApp()
-	if !a.IsRedirectUriValid("http://localhost/callback") {
-		t.Error("registered localhost URI must still match exactly")
+	for _, uri := range []string{
+		"http://localhost/callback",
+		"http://localhost:4180/callback",
+		"http://localhost:51234/callback",
+	} {
+		if !a.IsRedirectUriValid(uri) {
+			t.Errorf("IsRedirectUriValid(%q) = false, want true", uri)
+		}
 	}
-	if a.IsRedirectUriValid("http://localhost:51234/callback") {
-		t.Error("localhost must not gain the loopback port wildcard")
+	for _, uri := range []string{
+		"http://localhost:4180/other",
+		"https://localhost:4180/callback",
+		"http://localhost.evil.com:4180/callback",
+		"http://localhost:4180/callback?x=1",
+	} {
+		if a.IsRedirectUriValid(uri) {
+			t.Errorf("IsRedirectUriValid(%q) = true, want false", uri)
+		}
+	}
+	// Registering 127.0.0.1 alone must NOT widen to localhost.
+	ipOnly := &Application{RedirectUris: []string{"http://127.0.0.1/auth/callback"}}
+	if ipOnly.IsRedirectUriValid("http://localhost:4180/auth/callback") {
+		t.Error("registering 127.0.0.1 alone must not accept localhost")
 	}
 }
 
