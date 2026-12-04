@@ -11,11 +11,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,11 +32,24 @@ const (
 )
 
 var rawURL = base64.RawURLEncoding
+var errExpiredToken = errors.New("access token has expired")
+
+type jwks struct {
+	Keys []jwk `json:"keys"`
+}
+
+type jwk struct {
+	KID string `json:"kid"`
+	KTY string `json:"kty"`
+	N   string `json:"n"`
+	E   string `json:"e"`
+}
 
 func TestCloudKMSOIDC(t *testing.T) {
 	iamURL, cloudURL := os.Getenv("IAM_SMOKE_URL"), os.Getenv("CLOUD_SMOKE_URL")
-	if iamURL == "" && cloudURL == "" {
-		t.Skip("set IAM_SMOKE_URL and CLOUD_SMOKE_URL for the live loopback test")
+	signingKeyPath := os.Getenv("IAM_SMOKE_SIGNING_KEY")
+	if iamURL == "" || cloudURL == "" || signingKeyPath == "" {
+		t.Skip("set IAM_SMOKE_URL, CLOUD_SMOKE_URL and IAM_SMOKE_SIGNING_KEY for the live loopback test")
 	}
 	for _, origin := range []string{iamURL, cloudURL} {
 		u, err := url.Parse(origin)
@@ -63,14 +80,7 @@ func TestCloudKMSOIDC(t *testing.T) {
 	}
 	t.Log("OIDC discovery returned the loopback issuer, JWKS and token endpoints")
 
-	var keys struct {
-		Keys []struct {
-			KID string `json:"kid"`
-			KTY string `json:"kty"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
-	}
+	var keys jwks
 	decode(t, request(t, client, "JWKS", http.MethodGet, discovery.JWKS, "", "", "", 200), &keys)
 
 	var entropy [32]byte
@@ -106,37 +116,13 @@ func TestCloudKMSOIDC(t *testing.T) {
 	decode(t, request(t, client, "PKCE exchange", http.MethodPost, discovery.Token,
 		"application/x-www-form-urlencoded", form.Encode(), "", 200), &tokens)
 
-	jwt := strings.Split(tokens.AccessToken, ".")
-	if len(jwt) != 3 {
-		t.Fatal("access token is not a compact JWT")
-	}
-	var header struct {
-		Alg string `json:"alg"`
-		KID string `json:"kid"`
-	}
-	decode(t, decodeSegment(t, jwt[0]), &header)
-	if header.Alg != "RS256" || header.KID == "" {
-		t.Fatal("expected an RS256 access token with a key ID")
-	}
-	var public *rsa.PublicKey
-	for _, key := range keys.Keys {
-		if key.KID == header.KID && key.KTY == "RSA" {
-			e := new(big.Int).SetBytes(decodeSegment(t, key.E))
-			if !e.IsInt64() || e.Int64() < 3 || e.Int64() > 1<<31-1 {
-				t.Fatal("invalid RSA exponent in JWKS")
-			}
-			public = &rsa.PublicKey{N: new(big.Int).SetBytes(decodeSegment(t, key.N)), E: int(e.Int64())}
-			break
-		}
-	}
-	if public == nil {
-		t.Fatal("access token key is absent from JWKS")
-	}
-	digest := sha256.Sum256([]byte(jwt[0] + "." + jwt[1]))
-	signature := decodeSegment(t, jwt[2])
-	if err := rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature); err != nil {
+	now := time.Now()
+	public, err := verifyAccessToken(tokens.AccessToken, keys, now)
+	if err != nil {
 		t.Fatalf("verify access token against the IAM JWKS: %v", err)
 	}
+	jwt := strings.Split(tokens.AccessToken, ".")
+
 	var claims map[string]json.RawMessage
 	decode(t, decodeSegment(t, jwt[1]), &claims)
 	var issuer, subject string
@@ -149,13 +135,10 @@ func TestCloudKMSOIDC(t *testing.T) {
 
 	kms := cloudURL + "/v1/kms/orgs/smoke-org/secrets"
 	request(t, client, "valid token", http.MethodGet, kms, "", "", tokens.AccessToken, 200)
-	signature[0] ^= 1
-	tampered := jwt[0] + "." + jwt[1] + "." + rawURL.EncodeToString(signature)
-	request(t, client, "tampered token", http.MethodGet, kms, "", "", tampered, 403)
 
 	// Sign the expired fixture with the same local key. Cloud must reject it
 	// because of its expiry, independently of the invalid-signature case.
-	keyBytes, err := os.ReadFile(os.Getenv("IAM_SMOKE_SIGNING_KEY"))
+	keyBytes, err := os.ReadFile(signingKeyPath)
 	if err != nil {
 		t.Fatalf("read fixture signing key: %v", err)
 	}
@@ -171,29 +154,156 @@ func TestCloudKMSOIDC(t *testing.T) {
 	if !ok || !public.Equal(&signingKey.PublicKey) {
 		t.Fatal("fixture signing key does not match the IAM JWKS")
 	}
-	now := time.Now()
+	tampered, expired := rejectedTokenFixtures(t, tokens.AccessToken, signingKey, now)
+	request(t, client, "tampered token", http.MethodGet, kms, "", "", tampered, 403)
+	request(t, client, "expired token", http.MethodGet, kms, "", "", expired, 403)
+}
+
+func TestJWKSAccessTokenVerification(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := jwks{Keys: []jwk{{
+		KID: "fixture", KTY: "RSA", N: rawURL.EncodeToString(key.N.Bytes()),
+		E: rawURL.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/jwks" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(document); err != nil {
+			t.Errorf("serve JWKS: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	var keys jwks
+	decode(t, request(t, server.Client(), "fixture JWKS", http.MethodGet, server.URL+"/jwks", "", "", "", 200), &keys)
+	now := time.Unix(1_800_000_000, 0)
+	header := rawURL.EncodeToString([]byte(`{"alg":"RS256","kid":"fixture"}`))
+	claims, err := json.Marshal(map[string]int64{"exp": now.Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := signToken(t, header, claims, key)
+	public, err := verifyAccessToken(valid, keys, now)
+	if err != nil {
+		t.Fatalf("verify valid token: %v", err)
+	}
+	if !public.Equal(&key.PublicKey) {
+		t.Fatal("verification selected the wrong key")
+	}
+
+	tampered, expired := rejectedTokenFixtures(t, valid, key, now)
+	if _, err := verifyAccessToken(tampered, keys, now); !errors.Is(err, rsa.ErrVerification) {
+		t.Errorf("tampered signature: got %v, want RSA verification failure", err)
+	}
+	if _, err := verifyAccessToken(expired, keys, now); !errors.Is(err, errExpiredToken) {
+		t.Errorf("expired token: got %v, want expiry failure after RSA verification", err)
+	}
+}
+
+func verifyAccessToken(token string, keys jwks, now time.Time) (*rsa.PublicKey, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, errors.New("access token is not a compact JWT")
+	}
+	headerBytes, err := rawURL.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("decode JWT header: %w", err)
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		KID string `json:"kid"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, fmt.Errorf("parse JWT header: %w", err)
+	}
+	if header.Alg != "RS256" || header.KID == "" {
+		return nil, errors.New("expected an RS256 access token with a key ID")
+	}
+	var public *rsa.PublicKey
+	for _, key := range keys.Keys {
+		if key.KID != header.KID || key.KTY != "RSA" {
+			continue
+		}
+		exponent, err := rawURL.DecodeString(key.E)
+		if err != nil {
+			return nil, fmt.Errorf("decode RSA exponent: %w", err)
+		}
+		e := new(big.Int).SetBytes(exponent)
+		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > 1<<31-1 {
+			return nil, errors.New("invalid RSA exponent in JWKS")
+		}
+		modulus, err := rawURL.DecodeString(key.N)
+		if err != nil {
+			return nil, fmt.Errorf("decode RSA modulus: %w", err)
+		}
+		public = &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(e.Int64())}
+		break
+	}
+	if public == nil {
+		return nil, errors.New("access token key is absent from JWKS")
+	}
+	signature, err := rawURL.DecodeString(parts[2])
+	if err != nil {
+		return nil, fmt.Errorf("decode JWT signature: %w", err)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature); err != nil {
+		return nil, fmt.Errorf("verify JWT signature: %w", err)
+	}
+	payload, err := rawURL.DecodeString(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("decode JWT claims: %w", err)
+	}
+	var claims struct {
+		ExpiresAt int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, fmt.Errorf("parse JWT claims: %w", err)
+	}
+	if claims.ExpiresAt <= now.Unix() {
+		return nil, errExpiredToken
+	}
+	return public, nil
+}
+
+func rejectedTokenFixtures(t *testing.T, valid string, key *rsa.PrivateKey, now time.Time) (string, string) {
+	t.Helper()
+	parts := strings.Split(valid, ".")
+	signature := decodeSegment(t, parts[2])
+	signature[0] ^= 1
+	tampered := parts[0] + "." + parts[1] + "." + rawURL.EncodeToString(signature)
+
+	var claims map[string]json.RawMessage
+	decode(t, decodeSegment(t, parts[1]), &claims)
 	for name, value := range map[string]int64{
 		"exp": now.Add(-time.Hour).Unix(),
 		"iat": now.Add(-2 * time.Hour).Unix(),
 		"nbf": now.Add(-2 * time.Hour).Unix(),
 	} {
-		claims[name], err = json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
+		claims[name] = json.RawMessage(strconv.FormatInt(value, 10))
 	}
 	expiredClaims, err := json.Marshal(claims)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expiredBody := jwt[0] + "." + rawURL.EncodeToString(expiredClaims)
-	expiredDigest := sha256.Sum256([]byte(expiredBody))
-	expiredSignature, err := rsa.SignPKCS1v15(rand.Reader, signingKey, crypto.SHA256, expiredDigest[:])
+	return tampered, signToken(t, parts[0], expiredClaims, key)
+}
+
+func signToken(t *testing.T, header string, claims []byte, key *rsa.PrivateKey) string {
+	t.Helper()
+	body := header + "." + rawURL.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(body))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	request(t, client, "expired token", http.MethodGet, kms, "", "",
-		expiredBody+"."+rawURL.EncodeToString(expiredSignature), 403)
+	return body + "." + rawURL.EncodeToString(signature)
 }
 
 func request(t *testing.T, client *http.Client, name, method, endpoint, contentType, body, bearer string, want int) []byte {

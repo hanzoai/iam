@@ -3,23 +3,35 @@
 This test uses a real IAM login and Cloud KMS endpoint on loopback. It exchanges
 an S256 PKCE authorization code, verifies the access token against discovery and
 JWKS, and checks that KMS rejects both a modified signature and a correctly
-signed expired token. The Go test uses only the standard library.
+signed expired token. The Go tests use only the standard library. Run
+`go test ./test/iamcloud` for the in-process JWKS verification test. The live
+test requires all three fixture variables from Terminal 2.
 
-The commands below use Linux amd64, Go 1.27.1, Docker, OpenSSL, curl and jq. Run
+The commands below use Linux amd64, Go 1.27.1, OpenSSL, curl and jq. Run
 both terminals from the IAM repository root. All credentials and keys belong to
 the disposable fixture.
 
 ## Terminal 1 — IAM
 
 ```sh
+(
+set -eu
 fixture="$(mktemp -d)"
-trap 'docker rm -f iam-kms-smoke >/dev/null 2>&1; rm -rf "$fixture"' EXIT
-chmod 755 "$fixture"
+iam_pid=
+cleanup() {
+  if [ -n "$iam_pid" ]; then
+    kill "$iam_pid" 2>/dev/null || true
+    wait "$iam_pid" 2>/dev/null || true
+  fi
+  rm -rf "$fixture"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+CGO_ENABLED=0 go build -trimpath -o "$fixture/iam" .
 mkdir "$fixture/keys"
 openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
   -out "$fixture/keys/cert-dev"
-# The unprivileged container needs read access to this disposable key.
-chmod 644 "$fixture/keys/cert-dev"
 cat > "$fixture/seed.json" <<'JSON'
 {
   "organizations": [{"owner":"admin","name":"smoke-org"}],
@@ -29,12 +41,11 @@ JSON
 
 iam=http://127.0.0.1:18490
 service_token="$(openssl rand -hex 32)"
-docker run --detach --name iam-kms-smoke --network host --tmpfs /tmp:mode=1777 \
-  -e IAM_DEV_HOST_RELATIVE=1 -e IAM_SIGNING_KEYS=/fixture/keys \
-  -e "IAM_SERVICE_TOKEN=$service_token" -v "$fixture:/fixture:ro" \
-  ghcr.io/hanzoai/iam@sha256:360c188a738bdcc2a87aac1bc5c0fadc9a7b283443329eb1ee82fec40deb008c \
-  serve --db /tmp/iam.db --http "$iam" --zap 127.0.0.1:19653 \
-  --ops '' --init-data /fixture/seed.json
+IAM_ISSUER= IAM_ISSUER_MAP= IAM_DEV_HOST_RELATIVE=1 \
+  IAM_SIGNING_KEYS="$fixture/keys" IAM_SERVICE_TOKEN="$service_token" \
+  "$fixture/iam" serve --db "$fixture/iam.db" --http "$iam" \
+  --zap 127.0.0.1:19653 --ops '' --init-data "$fixture/seed.json" &
+iam_pid=$!
 
 curl --fail --silent --show-error --retry 10 --retry-connrefused \
   "$iam/.well-known/openid-configuration" >/dev/null
@@ -46,7 +57,8 @@ curl -fsS -H "Authorization: Bearer $service_token" -H 'Content-Type: applicatio
   "$iam/v1/iam/admin/users/upsert" | jq -e '.status == "ok"'
 printf 'Signing key path: %s\n' "$fixture/keys/cert-dev"
 # Keep the terminal open while running Terminal 2. Press Ctrl-C to clean up.
-sleep infinity
+wait "$iam_pid"
+)
 ```
 
 ## Terminal 2 — Cloud KMS and test
