@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // closedDB is an open store that has already been shut, so every read the

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // Where a person opens the link a device prints. The page is on the origin the

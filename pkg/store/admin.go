@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Act is one act of the admin lifecycle — a grant, a revoke, an invitation that

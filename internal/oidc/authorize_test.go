@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/pkce"
 )
 
 const testRedirect = "https://app.example/callback"

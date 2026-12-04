@@ -15,13 +15,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // PathSignIn is the hosted sign-in page (hanzoai/id App.tsx routes /login; the

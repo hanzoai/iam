@@ -6,7 +6,7 @@ package server_test
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/server"
 )
 
 // The boot check refuses every issuer config it cannot mint under, and nothing

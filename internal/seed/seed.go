@@ -23,11 +23,11 @@ import (
 	"regexp"
 	"strings"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // initData is the subset of the init_data.json shape iam seeds. Users and the

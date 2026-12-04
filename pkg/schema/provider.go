@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Provider is a federated identity / connector configuration (v1 the legacy surface
 // `provider`, v2 kind "providers"). One row configures a third-party endpoint

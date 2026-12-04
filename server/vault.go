@@ -3,7 +3,7 @@
 
 package server
 
-import "github.com/hanzoai/iam/internal/keyring"
+import "hanzo.ai/iam/internal/keyring"
 
 // Vault holds the private half of an organization's signing certs, which IAM
 // generates and the host keeps in custody (cloud keeps it in KMS, under the org).

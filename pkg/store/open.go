@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 )
 
 // Open opens the IAM v2 entity store on the chosen backend. The returned

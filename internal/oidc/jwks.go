@@ -13,12 +13,12 @@ import (
 	"sync"
 	"time"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The JSON Web Key Set: the public half of every active signing Cert, so relying

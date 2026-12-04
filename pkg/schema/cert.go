@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Cert is a signing / TLS certificate together with its key material (v1
 // the legacy surface `cert`, v2 kind "certs"). IAM signs the OIDC tokens it issues with a

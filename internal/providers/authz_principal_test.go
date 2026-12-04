@@ -14,10 +14,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // seedPlatformCert files a signing cert under the reserved owner, which is the only

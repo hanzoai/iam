@@ -13,17 +13,17 @@ import (
 	"strings"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/organizations"
-	"github.com/hanzoai/iam/internal/routes"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/organizations"
+	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // bootApp brings up the full IAM app over an embedded SQLite store, with the unified

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/users"
+	"hanzo.ai/iam/internal/users"
 )
 
 // F-D1: public ROPC without lockout is an online brute-force oracle. A run of wrong

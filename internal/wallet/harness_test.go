@@ -19,18 +19,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 	luxcrypto "github.com/luxfi/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/authz"
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/pkg/schema"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // HTTP-level harness: every test drives the REAL registered router behind the REAL

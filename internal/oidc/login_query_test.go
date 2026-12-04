@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/iam/pkg/pkce"
+	"zap-proto.io/zip"
 )
 
 // Every real relying party posts the authorize request on the QUERY STRING and

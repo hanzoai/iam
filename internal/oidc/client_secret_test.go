@@ -22,7 +22,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/account"
+	"hanzo.ai/account"
 )
 
 // mintsWith runs a client_credentials grant and reports whether it minted.

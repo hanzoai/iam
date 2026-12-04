@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Team is a named set of people. Roles and permissions grant to a team, so access
 // follows the team rather than each person: add someone and they inherit what the

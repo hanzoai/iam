@@ -7,9 +7,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // putApp inserts a raw application row (bypassing the applications create guard) to

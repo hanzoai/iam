@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/iam/pkg/pkce"
+	"zap-proto.io/zip"
 )
 
 // grantViaPKCE runs the public authorization-code+PKCE flow and returns the

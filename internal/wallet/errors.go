@@ -10,10 +10,10 @@ import (
 
 	luxcrypto "github.com/luxfi/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/oidc"
 )
 
 // Stable machine-readable error codes returned on wallet sign-in refusals

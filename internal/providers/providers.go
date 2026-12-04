@@ -17,13 +17,13 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/authz"
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // providerId renders the (owner, name) pair as the orm row id so Get, Update,
@@ -57,7 +57,7 @@ type mutationResult struct {
 	Provider *schema.Provider `json:"provider,omitempty"`
 }
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the provider surface on app, closing over the entity store.
 func Route(app *zip.Group, db orm.DB) {

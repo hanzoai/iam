@@ -17,8 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/gone"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/gone"
 )
 
 // A retired address answers 410 with NO credential at all.

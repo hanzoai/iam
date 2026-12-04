@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // AccountItem is one self-service profile field an organization exposes to its
 // members, together with the rules that govern who may view or change it.

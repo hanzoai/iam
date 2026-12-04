@@ -76,12 +76,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/internal/wallet"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/wallet"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // credential says which proof a path's caller presents, and therefore whether a

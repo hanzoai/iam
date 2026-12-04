@@ -24,8 +24,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/orm"
 )
 
 func seedRole(t *testing.T, db orm.DB, owner, name string) {

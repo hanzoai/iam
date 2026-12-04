@@ -6,10 +6,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // THE URL IS THE ADDRESSING AUTHORITY, AND THIS IS THE ONLY TEST THAT PROVES IT.

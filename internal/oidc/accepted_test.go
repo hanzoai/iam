@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/keyring"
 )
 
 // bootWith runs InitIssuerResolver under the given environment and restores the

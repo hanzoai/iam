@@ -36,16 +36,16 @@ import (
 	"net/http"
 	"strings"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/authz"
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/internal/users"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/internal/users"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Path addresses the relation: GET lists by ?user= or ?org=, POST ensures one.
@@ -61,7 +61,7 @@ const (
 // unauthorized is v1's refusal message, verbatim.
 const unauthorized = "auth:Unauthorized operation"
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the membership surface on app, backed by db. The list is a GET
 // whose target rides in ?user=/?org=, so it is handler-authorized

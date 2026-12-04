@@ -25,11 +25,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // The two spellings an unauthorized caller must not be able to tell apart: a

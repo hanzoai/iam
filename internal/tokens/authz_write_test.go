@@ -15,11 +15,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // hanzoAdmin is an org-admin of acme — it may act for its own members, never for

@@ -19,7 +19,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 type testKV struct {

@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // When somebody last signed in is recorded by SIGNING IN, not by a unit calling

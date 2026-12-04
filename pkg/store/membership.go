@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The membership relation's named operations. They live here, with the other

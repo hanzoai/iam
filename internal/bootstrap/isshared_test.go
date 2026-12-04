@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // isShared is the honest declaration that an application serves EVERY organization,

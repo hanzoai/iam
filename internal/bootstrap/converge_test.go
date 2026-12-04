@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/cred"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // seed writes a user row the way the surface named by kind writes it, so a

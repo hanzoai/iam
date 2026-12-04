@@ -16,8 +16,8 @@ package oidc
 import (
 	"net/http"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 )
 
 // Canonical OIDC paths — the single source of truth the @hanzo/iam SDK and every
@@ -94,7 +94,7 @@ const CodeAccessDenied = "access_denied"
 const PathRefreshToken = "/v1/iam/oauth/refresh_token"
 
 // Route registers the entire OIDC/OAuth2 surface on r, backed by db. This is the
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // one entry point the route table calls — discovery, JWKS, the protocol
 // endpoints, and the native surface are all bound here so it all lives in one

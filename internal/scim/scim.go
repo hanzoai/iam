@@ -21,8 +21,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 )
 
 // The SCIM 2.0 URNs and paths this service implements.
@@ -50,7 +50,7 @@ const (
 	contentTypeSCIM = "application/scim+json"
 )
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the SCIM 2.0 surface on app.
 //

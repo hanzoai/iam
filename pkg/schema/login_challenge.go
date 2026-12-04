@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // LoginChallenge is a half-finished authentication ceremony: the server-side
 // memory of a sign-in that has proven one thing and must prove another before a

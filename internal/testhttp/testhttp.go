@@ -26,7 +26,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // timeout bounds one in-process test request. It is not a latency budget — no

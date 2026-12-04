@@ -17,7 +17,7 @@ import (
 
 	"github.com/luxfi/crypto/pq/mldsa/mldsa65"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // certkey resolves the PUBLIC half of a signing Cert and encodes it as a JWK.

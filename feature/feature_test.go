@@ -6,10 +6,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/feature"
-	"github.com/hanzoai/iam/pkg/model"
+	"hanzo.ai/iam/feature"
+	"hanzo.ai/iam/pkg/model"
 )
 
 // A registered feature is routed by RouteAll and reaches the app + store; a

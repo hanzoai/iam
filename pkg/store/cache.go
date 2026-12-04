@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	kv "github.com/hanzokv/go/v9"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // KV is an optional distributed key-value cache (e.g. Hanzo KV / Valkey) shared

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // fakeSender records what it was asked to deliver and fails on demand. It keeps the

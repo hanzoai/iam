@@ -6,7 +6,7 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The preferences surface is where a person's appearance is written, and it

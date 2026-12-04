@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The Guard is where IAM's own resource surface meets an impersonated token,

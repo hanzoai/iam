@@ -18,18 +18,18 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"github.com/mr-tron/base58"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/internal/testhttp"
-	iamusers "github.com/hanzoai/iam/internal/users"
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/testhttp"
+	iamusers "hanzo.ai/iam/internal/users"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // newOIDCWalletServer mounts the full OIDC + wallet public surface with a real

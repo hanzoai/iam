@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // An account in the admin org is written only by a SuperAdmin. An org admin, an

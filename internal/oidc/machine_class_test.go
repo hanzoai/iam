@@ -22,9 +22,9 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/account"
+	"hanzo.ai/account"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // classOf mints a token by the named grant and returns its decoded claims.

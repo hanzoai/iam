@@ -8,11 +8,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hanzoai/orm"
-	fiber "github.com/zap-proto/fiber/v3"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	fiber "zap-proto.io/fiber/v3"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The login-challenge lifecycle: the ONE primitive for a sign-in that has proven

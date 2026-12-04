@@ -7,9 +7,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Red-team helpers + the field-preservation guard for the on-behalf-of primitives.

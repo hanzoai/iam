@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	"github.com/pquerna/otp/totp"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The MFA gate at login, driven through the REAL registered router. The contract is

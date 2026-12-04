@@ -6,10 +6,10 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // hanzo-inc/cloud#464. The Casdoor-lineage IdP (iam-v1, idp/web3onboard.go)

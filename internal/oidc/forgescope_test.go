@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/orm"
 )
 
 // A forge scope asked for is granted only when the application holds it. OIDC

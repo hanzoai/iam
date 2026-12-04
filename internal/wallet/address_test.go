@@ -17,13 +17,13 @@ import (
 	"testing"
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // An agent makes an account with nothing but a wallet, at an application that

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 func TestAccept_cookieJoinsFromTheIssuersOwnPagesOnly(t *testing.T) {

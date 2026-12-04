@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // FederationState is ONE in-flight identity-federation transaction: the
 // server-side memory that spans the browser's round-trip to an external identity

@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Challenge is a single-use, expiring wallet login challenge (v1 the legacy surface
 // `web3_nonce`, v2 kind "challenges") — the anti-replay half of CAIP-122 wallet

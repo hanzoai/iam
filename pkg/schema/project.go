@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Project is an organization-scoped work container (v1 the legacy surface `project`, v2 kind
 // "projects"). An organization contains projects; a project scopes applications

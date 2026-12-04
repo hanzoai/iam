@@ -7,12 +7,12 @@ import (
 	"context"
 	"strings"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Admin is THE rule for who may make the account owner/name an admin of org (next

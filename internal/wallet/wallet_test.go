@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // errorIs asserts the envelope is a REFUSAL carrying msg, under a status that

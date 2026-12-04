@@ -27,15 +27,15 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/authz"
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/internal/providers"
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/providers"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // certKid is the platform signing cert every token in this file is signed with,

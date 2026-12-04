@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/memberships"
-	"github.com/hanzoai/iam/pkg/gone"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/internal/memberships"
+	"hanzo.ai/iam/pkg/gone"
+	"hanzo.ai/iam/server"
 )
 
 // A path segment names a THING; the HTTP method says what is being done to it.

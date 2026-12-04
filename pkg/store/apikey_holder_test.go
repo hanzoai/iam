@@ -8,7 +8,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // A key works exactly as long as its holder may sign in. Suspending an account —

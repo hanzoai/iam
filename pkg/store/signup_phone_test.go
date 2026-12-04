@@ -8,8 +8,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/model"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The number on an account an org registered reaches it, in whatever org it works

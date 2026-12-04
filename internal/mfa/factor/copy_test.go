@@ -13,7 +13,7 @@ package factor
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Every multi-factor column crosses, MfaItems included.

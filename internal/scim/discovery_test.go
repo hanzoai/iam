@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 const (

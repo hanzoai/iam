@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/account"
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/account"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // API-key → principal resolution: the ONE way an opaque Hanzo API key is turned

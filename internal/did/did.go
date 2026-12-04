@@ -34,7 +34,7 @@ import (
 
 	"github.com/luxfi/crypto/common"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The settings. All four or none: a half-named registry is a mistake, not a

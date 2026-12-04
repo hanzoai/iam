@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A device approval needs no answer read, so a form is the whole attack: a page on

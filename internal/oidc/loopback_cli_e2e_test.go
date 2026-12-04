@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/pkce"
 )
 
 // The hanzo-cli login, end to end, exactly as the CLI performs it

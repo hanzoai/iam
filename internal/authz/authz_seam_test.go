@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // listInput is the shape every list op decodes to when the caller names nothing —

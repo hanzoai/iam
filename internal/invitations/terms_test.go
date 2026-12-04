@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 func TestCreate_refusesTermsNoInvitationMayCarry(t *testing.T) {

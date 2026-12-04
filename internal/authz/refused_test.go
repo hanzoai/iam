@@ -3,7 +3,7 @@ package authz
 import (
 	"context"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // refused asks the one question these tests ask of the seam: was this call let

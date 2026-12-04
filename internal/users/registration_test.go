@@ -15,7 +15,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A create body cannot name the registering application.

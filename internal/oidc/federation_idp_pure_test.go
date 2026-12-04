@@ -12,7 +12,7 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The IdP-facing helpers are the SSRF/transport hygiene and JWKS-decoding seam:

@@ -3,7 +3,7 @@ package oidc
 import (
 	"strings"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A relying party that is a forge (git.hanzo.ai) reads a token's `scope` claim in

@@ -43,9 +43,9 @@ import (
 	"strings"
 	"sync"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // EnvDir names the read-only directory holding one PEM file per signing Cert,

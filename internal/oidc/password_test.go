@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/users"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/users"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // PUT /v1/iam/password is the whole of self-service recovery and rotation, so

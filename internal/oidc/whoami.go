@@ -4,10 +4,10 @@
 package oidc
 
 import (
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // GET /v1/iam/whoami — the current caller's identity, lighter than get-account:

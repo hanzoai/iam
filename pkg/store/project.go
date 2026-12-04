@@ -26,9 +26,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/model"
 )
 
 // key is the orm string key for a project: "owner/name".

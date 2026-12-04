@@ -13,10 +13,10 @@ import (
 
 	"github.com/luxfi/crypto/pq/mldsa/mldsa65"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // seedMLDSACert creates an ML-DSA-65 signing cert (raw base64 private key).

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/sessions"
 )
 
 // What a federated sign-in leaves behind in the browser.

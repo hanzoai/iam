@@ -16,14 +16,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/pkg/schema"
-	iamstore "github.com/hanzoai/iam/pkg/store"
-	iamserver "github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/pkg/schema"
+	iamstore "hanzo.ai/iam/pkg/store"
+	iamserver "hanzo.ai/iam/server"
 )
 
 // material stands in for what a deployment mounts. Its bytes never have to parse

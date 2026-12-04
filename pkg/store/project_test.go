@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/model"
-	"github.com/hanzoai/iam/pkg/store"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/store"
+	"hanzo.ai/iam/server"
 )
 
 func TestProjectStore_AddGetListDelete(t *testing.T) {

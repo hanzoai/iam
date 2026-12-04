@@ -10,7 +10,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // ErrUnreadable is what a degraded query answers.

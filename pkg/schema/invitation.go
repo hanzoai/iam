@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // Invitation is a pending organization-membership invite (v1 the legacy surface

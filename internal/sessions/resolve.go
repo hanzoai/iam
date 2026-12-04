@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/fiber/v3"
+	"hanzo.ai/orm"
+	"zap-proto.io/fiber/v3"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // sessionTTL is the portal session lifetime — 14 days, matching the refresh

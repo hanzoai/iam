@@ -6,7 +6,7 @@ package factor
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // THE invariant: PreferredMfaType names a factor the account actually holds.

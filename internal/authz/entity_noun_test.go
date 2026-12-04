@@ -5,9 +5,9 @@ package authz
 import (
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // entityNoun is the fold that makes both surfaces name the same entity. Pin it

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // doBody is do() plus the response body — the read surface's real contract.

@@ -3,9 +3,9 @@ package authz
 import (
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // The "<org>-platform-kms" machine identity may READ its own org's projects —

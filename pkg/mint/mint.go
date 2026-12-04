@@ -25,10 +25,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // For issues an access token for the user a SUBJECT names, as the application

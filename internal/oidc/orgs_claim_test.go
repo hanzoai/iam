@@ -17,8 +17,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // orgsOf indexes a decoded token's `orgs` claim by org slug → role, and reports the

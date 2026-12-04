@@ -4,9 +4,9 @@
 package store
 
 import (
-	"github.com/hanzoai/account"
+	"hanzo.ai/account"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // BillingAccount names the ledger a principal spends from, so nothing downstream

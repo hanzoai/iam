@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	"github.com/spf13/cobra"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
+	"hanzo.ai/iam/server"
 )
 
 // seedUser writes a row the way the legacy write sites did — straight through orm,

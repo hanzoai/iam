@@ -34,17 +34,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/iam/internal/cred"
-	"github.com/hanzoai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/internal/httpx"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the bootstrap upsert endpoints on the PUBLIC group r (they
 // self-authenticate via the service token, not a bearer principal).

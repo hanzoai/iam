@@ -8,7 +8,7 @@ import (
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // schema.WalletChains carries NAMES so that package stays dependency-free, which

@@ -15,10 +15,10 @@ import (
 	"net/http"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/organizations"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/organizations"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A create naming any other owner is refused. Nothing resolves such a row, so

@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // The command line's round trip, as `hanzo auth login` and `hanzo auth logout`

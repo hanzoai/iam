@@ -5,9 +5,9 @@ package authz
 import (
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // SELF-READ. An app may read the row it authenticated as — the ordinary bootstrap

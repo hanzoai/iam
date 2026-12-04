@@ -9,11 +9,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	"github.com/spf13/cobra"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // normalizeCmd converts stored sign-in identifiers to the one canonical form
