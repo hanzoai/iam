@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // exec drives a constructed subcommand the way the root would — SetArgs feeds

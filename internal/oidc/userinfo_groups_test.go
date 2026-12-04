@@ -13,7 +13,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // groupsIn reads the claim as a comparable set.

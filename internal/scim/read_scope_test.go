@@ -48,7 +48,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // TestRed_scimGet_noCrossOrgExistenceOracle proves the read path is not an

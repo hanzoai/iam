@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Session is an authenticated login session (v1 the legacy surface `session`, v2 kind
 // "sessions"). One row records every live browser-session cookie a single

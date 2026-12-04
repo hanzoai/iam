@@ -7,9 +7,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // RecordSignin stamps when an identity last proved itself to this service.

@@ -19,12 +19,12 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Federation is driven through the REAL registered routes (authorize → IdP → callback

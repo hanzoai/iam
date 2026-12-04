@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 func testApp() *schema.Application {

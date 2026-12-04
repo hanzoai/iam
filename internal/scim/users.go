@@ -9,14 +9,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/authz"
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/internal/users"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/internal/users"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 const (

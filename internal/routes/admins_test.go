@@ -23,10 +23,10 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // minted is sub's access token issued at iat.

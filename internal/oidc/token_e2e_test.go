@@ -14,13 +14,13 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // openTestDB opens a fresh SQLite store; the schema init registers the kinds.

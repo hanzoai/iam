@@ -7,9 +7,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 func putTenantCert(t *testing.T, db orm.DB, owner, name string) {

@@ -16,16 +16,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	fiber "github.com/zap-proto/fiber/v3"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	fiber "zap-proto.io/fiber/v3"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/internal/users"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/users"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Identity federation — iam as an OIDC/OAuth2 Relying Party to external IdPs.

@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The second-factor RESUME for a federated login. When the federation callback

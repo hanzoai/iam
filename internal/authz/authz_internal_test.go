@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // authorize asks the seam's own decision the way the seam asks it: IAM resolves the

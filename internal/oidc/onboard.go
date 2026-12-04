@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // POST /v1/iam/onboard — org onboarding. A signed-in person creates an org (named,

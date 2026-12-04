@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // VerificationRecord is a one-time verification code (email/SMS OTP) issued for
 // signup, sign-in, password reset, or MFA — the v2 form of the v1 the legacy surface

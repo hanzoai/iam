@@ -25,10 +25,10 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
-	"github.com/hanzoai/outbound"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
+	"hanzo.ai/outbound"
 )
 
 // The Relying-Party side of federation: iam as an OIDC/OAuth2 CLIENT of an

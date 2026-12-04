@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // D6: the platform's own applications that share one sign-out (IAM_SIGNOUT_APPS)

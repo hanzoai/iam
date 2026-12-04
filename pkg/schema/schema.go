@@ -22,7 +22,7 @@
 // other services. Only identity entities live here.
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Kinds lists the registered v2 entity kinds in canonical (MIGRATION.md §4)
 // order. The drift-compare tool and diagnostics iterate this.

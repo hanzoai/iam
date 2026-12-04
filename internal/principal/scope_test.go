@@ -7,9 +7,9 @@ import (
 	"context"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/principal"
+	"hanzo.ai/iam/internal/principal"
 )
 
 // Scope is what a write is bound to. An org the caller administers by

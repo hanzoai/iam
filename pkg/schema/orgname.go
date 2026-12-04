@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 )
 
 // orgNameRe is THE shape of an organization name: lowercase ASCII letters and

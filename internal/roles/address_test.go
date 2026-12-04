@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/roles"
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/roles"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 func TestURLIsTheAddressingAuthority(t *testing.T) {

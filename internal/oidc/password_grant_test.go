@@ -8,9 +8,9 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // forbidUser flips an already-seeded user to revoked (IsForbidden), keeping its

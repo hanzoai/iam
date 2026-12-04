@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // PathAuthIdentifier answers the first step of an identifier-first sign-in: does

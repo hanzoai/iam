@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // These reach the handlers as plain functions, off the router, for the two arms

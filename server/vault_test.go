@@ -8,8 +8,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/server"
 )
 
 type heldVault map[[2]string]string

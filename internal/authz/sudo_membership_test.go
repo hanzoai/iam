@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // grant puts user IN org with role, the way an existing SuperAdmin does.

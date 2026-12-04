@@ -18,11 +18,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/luxfi/crypto/pq/mldsa/mldsa65"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // NewSignerFromCert picks the algorithm from the key type — RSA→RS256,

@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // AuditLog is an append-only action record (v1 the legacy surface `record`, v2 kind
 // "audit_logs"). One row captures a single request against the IAM surface:

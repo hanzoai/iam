@@ -22,15 +22,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/cred"
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // API binds the user handlers to an orm store. Construct once at boot and register.
@@ -41,7 +41,7 @@ type API struct{ db orm.DB }
 // minted at signup is byte-identical to one minted through the CRUD surface.
 func New(db orm.DB) *API { return &API{db: db} }
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the typed user CRUD handlers on app. The method carries the
 // verb and the path carries the (owner, name) key, so a URL segment addresses one

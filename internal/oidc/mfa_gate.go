@@ -12,15 +12,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/orm"
-	fiber "github.com/zap-proto/fiber/v3"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	fiber "zap-proto.io/fiber/v3"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The login-time second-factor gate. A verified password proves ONE factor;

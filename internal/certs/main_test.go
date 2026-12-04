@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/oidc"
 )
 
 // TestMain installs the issuer as a server's boot does (server.RequireIssuer):

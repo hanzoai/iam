@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // GetApplicationByClientId resolves an OAuth2/OIDC client by its clientId,

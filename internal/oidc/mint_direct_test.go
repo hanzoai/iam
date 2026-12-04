@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The mint answers a DIRECT call, not only an HTTP one.

@@ -10,8 +10,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/orm"
 )
 
 func copySeedUser(t *testing.T, db orm.DB, owner, name, email string) {

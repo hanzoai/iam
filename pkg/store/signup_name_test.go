@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/model"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A founding application moves each account it registers into an org of its own

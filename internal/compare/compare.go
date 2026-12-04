@@ -20,7 +20,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // pair maps a v1 the legacy surface table to the v2 orm kind that mirrors it.

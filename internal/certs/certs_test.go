@@ -14,11 +14,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // handler opens a fresh store and binds the certs handler to it.

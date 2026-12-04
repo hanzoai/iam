@@ -6,7 +6,7 @@ package factor
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A delivered second factor goes to the address the ACCOUNT holds. If the caller

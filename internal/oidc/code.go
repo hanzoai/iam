@@ -10,7 +10,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Authorization-code lifecycle over the Token entity. A code is a short-lived,

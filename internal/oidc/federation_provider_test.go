@@ -6,7 +6,7 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A sign-in names its provider by the link's record name (what auth/methods

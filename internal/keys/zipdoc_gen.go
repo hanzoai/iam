@@ -3,14 +3,14 @@
 package keys
 
 import (
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 func init() {
-	zip.Describe("github.com/hanzoai/iam/internal/keys DELETE /v1/iam/keys/:owner/:name", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys DELETE /v1/iam/keys/:owner/:name", zip.Doc{
 		Description: "Revokes an API key. Anything still presenting it stops being authorized at\nonce, so roll the replacement out before you revoke.",
 	})
-	zip.Describe("github.com/hanzoai/iam/internal/keys GET /v1/iam/keys", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys GET /v1/iam/keys", zip.Doc{
 		Description: "Returns the API keys of an organization that you may see, newest first —\nwhat each is called, what it may reach, its publishable half, and when it was\nlast used. Secret halves are never listed.\n\nWhich keys come from your credentials, not from the request. You may name an\norganization you belong to: its admin sees every key it holds, and a member sees\nthe keys they hold there. Naming any other organization is refused.",
 		Fields: map[string]string{
 			"Key.accessKey":          "AccessKey (pk-*) is the publishable identifier and lookup index;\nAccessSecret (sk-*) is the confidential secret.\nAccessSecret IS NOT PERSISTED for a key minted at or after the digest\nchange: it carries the secret out to its holder once, in the mint response,\nand the row keeps only AccessSecretDigest. It stays on the struct because\nthat one-time reveal is the whole point of minting, and it stays in the\nschema because rows written before the change still hold a plaintext secret\nthat the resolver drains on first use.",
@@ -28,7 +28,7 @@ func init() {
 			"Model[github.com/hanzoai/iam/pkg/schema.Key].id": "Persisted fields",
 		},
 	})
-	zip.Describe("github.com/hanzoai/iam/internal/keys GET /v1/iam/keys/:owner/:name", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys GET /v1/iam/keys/:owner/:name", zip.Doc{
 		Description: "Returns one API key: what it is called, what it may reach, and when it was\nissued.",
 		Fields: map[string]string{
 			"Key.accessKey":          "AccessKey (pk-*) is the publishable identifier and lookup index;\nAccessSecret (sk-*) is the confidential secret.\nAccessSecret IS NOT PERSISTED for a key minted at or after the digest\nchange: it carries the secret out to its holder once, in the mint response,\nand the row keeps only AccessSecretDigest. It stays on the struct because\nthat one-time reveal is the whole point of minting, and it stays in the\nschema because rows written before the change still hold a plaintext secret\nthat the resolver drains on first use.",
@@ -46,7 +46,7 @@ func init() {
 			"Model[github.com/hanzoai/iam/pkg/schema.Key].id": "Persisted fields",
 		},
 	})
-	zip.Describe("github.com/hanzoai/iam/internal/keys POST /v1/iam/keys", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys POST /v1/iam/keys", zip.Doc{
 		Description: "Issues an API key. A standard key comes back as a publishable half you\nmay ship in client code and a secret half you must not — the secret is shown\nonce, at creation, and cannot be retrieved afterwards. A publish-scoped key is\nissued with the publishable half only, so there is no secret to leak.\n\nA name already used in your organization is refused rather than reissued, so\ncreating twice never silently invalidates a key that is in production.\n\nA key you create is yours: it names you as its holder and speaks for you in the\norganization it is filed in. Naming anyone else as its holder is refused; a\nSuperAdmin names the person a key is for.",
 		Fields: map[string]string{
 			"Key.accessKey":          "AccessKey (pk-*) is the publishable identifier and lookup index;\nAccessSecret (sk-*) is the confidential secret.\nAccessSecret IS NOT PERSISTED for a key minted at or after the digest\nchange: it carries the secret out to its holder once, in the mint response,\nand the row keeps only AccessSecretDigest. It stays on the struct because\nthat one-time reveal is the whole point of minting, and it stays in the\nschema because rows written before the change still hold a plaintext secret\nthat the resolver drains on first use.",
@@ -64,7 +64,7 @@ func init() {
 			"Model[github.com/hanzoai/iam/pkg/schema.Key].id": "Persisted fields",
 		},
 	})
-	zip.Describe("github.com/hanzoai/iam/internal/keys PUT /v1/iam/keys/:owner/:name", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys PUT /v1/iam/keys/:owner/:name", zip.Doc{
 		Description: "Changes what a key is called, what it may reach, when it expires, or\nrevokes it. The credential itself is not reissued — the key in your deployment\nkeeps working until it expires or is revoked.\n\nAn update writes the whole set of editable fields, so send the key as you read\nit with your changes made. The class in its scope (publishable or secret) is\nfixed at creation and an update naming the other is refused. Setting state to\n\"Revoked\" revokes the key: the row stays, records who revoked it and when, and\nis never updated again.",
 		Fields: map[string]string{
 			"Key.accessKey":          "AccessKey (pk-*) is the publishable identifier and lookup index;\nAccessSecret (sk-*) is the confidential secret.\nAccessSecret IS NOT PERSISTED for a key minted at or after the digest\nchange: it carries the secret out to its holder once, in the mint response,\nand the row keeps only AccessSecretDigest. It stays on the struct because\nthat one-time reveal is the whole point of minting, and it stays in the\nschema because rows written before the change still hold a plaintext secret\nthat the resolver drains on first use.",

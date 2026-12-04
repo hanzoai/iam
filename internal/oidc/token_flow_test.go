@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/iam/pkg/pkce"
+	"zap-proto.io/zip"
 )
 
 // loginParams builds a type=code login body for org "hanzo" / user alice.

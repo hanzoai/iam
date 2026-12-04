@@ -20,10 +20,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // onboardBody posts an arbitrary onboarding body with the caller's session cookie,

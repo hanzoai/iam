@@ -7,9 +7,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // An org's roster is what an access review reads. It is built from membership

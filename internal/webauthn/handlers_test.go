@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // actingForAlice binds an org-admin of acme to ctx — the caller these store-

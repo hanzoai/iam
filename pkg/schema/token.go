@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // Inference is the scope of a DELEGATED token: one a confidential client obtained

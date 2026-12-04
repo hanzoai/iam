@@ -13,7 +13,7 @@ package scim
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 func TestItoa(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 )
 
 // path is this package, as an import names it.
-const path = "github.com/hanzoai/iam/internal/principal"
+const path = "hanzo.ai/iam/internal/principal"
 
 // caller is where authentication lives: the one place in the tree that resolves a
 // bearer, and therefore the one place that may say who a request acts as.

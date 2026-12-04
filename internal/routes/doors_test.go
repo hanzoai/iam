@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // EVERY AUTO-MOUNTED CONTROL DOOR REQUIRES A BEARER.

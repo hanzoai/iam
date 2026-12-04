@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	luxcrypto "github.com/luxfi/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // --- the core: resolve, which a verified proof reaches ---

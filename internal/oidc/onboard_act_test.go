@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A delegated token (as(), naming its org key in `act`) acts for the person it

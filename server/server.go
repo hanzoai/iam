@@ -21,19 +21,19 @@ import (
 	"sync"
 	"time"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/feature"
-	"github.com/hanzoai/iam/internal/featurestore"
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/internal/routes"
-	"github.com/hanzoai/iam/internal/seed"
-	_ "github.com/hanzoai/iam/pkg/schema" // registers the entity kinds
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/feature"
+	"hanzo.ai/iam/internal/featurestore"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/seed"
+	_ "hanzo.ai/iam/pkg/schema" // registers the entity kinds
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Route registers the entire IAM surface (OIDC discovery/JWKS, get-app-login,

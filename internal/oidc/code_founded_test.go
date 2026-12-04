@@ -6,10 +6,10 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A code is delivered to an ADDRESS and spent by an ACCOUNT, and the account a

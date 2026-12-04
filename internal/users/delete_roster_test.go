@@ -7,8 +7,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Deleting an account takes it off every roster it was on. The rows are what an

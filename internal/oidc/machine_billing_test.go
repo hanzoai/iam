@@ -27,7 +27,7 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/account"
+	"hanzo.ai/account"
 )
 
 // machineClaims mints a client_credentials access token for an app serving org and

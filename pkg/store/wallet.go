@@ -8,9 +8,9 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Reading an ACCOUNT's wallets. internal/wallet's own lookups are keyed by

@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/model"
-	"github.com/hanzoai/iam/pkg/store"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/store"
+	"hanzo.ai/iam/server"
 )
 
 // userDB is the store both identifier-lookup suites run against.

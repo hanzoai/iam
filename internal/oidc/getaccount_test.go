@@ -5,9 +5,9 @@ package oidc
 import (
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // getAccountReq drives GET the account endpoint with an optional bearer,

@@ -24,7 +24,7 @@ package scim
 import (
 	"context"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // attribute is one SCIM attribute definition (RFC 7643 §7).

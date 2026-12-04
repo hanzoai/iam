@@ -6,7 +6,7 @@ package schema
 import (
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 )
 
 // SuperAdmin is a PERSON whose own org is the admin org. The row is the whole

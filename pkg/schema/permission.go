@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Permission is a policy grant: it binds a set of subjects (users, teams,
 // roles, domains) to a set of actions over a set of resources with an

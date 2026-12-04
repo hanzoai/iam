@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // putCert inserts a signing cert row carrying key material, the way a caller that

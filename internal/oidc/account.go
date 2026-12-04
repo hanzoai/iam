@@ -7,11 +7,11 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // PUT /v1/iam/account — the ONE place a person edits their own profile.

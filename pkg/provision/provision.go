@@ -49,7 +49,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Doc is a provision document: the complete app graph for one or more orgs.

@@ -7,12 +7,12 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // PathAccount (canonical.go) is the native account endpoint — what

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/pkce"
 )
 
 // The RFC 7636 Appendix B vector is pinned where the derivation lives, in

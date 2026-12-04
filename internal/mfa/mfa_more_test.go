@@ -19,15 +19,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/mfa"
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/otp"
-	"github.com/hanzoai/iam/internal/routes"
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/mfa"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // msgOf reads the error envelope's message.

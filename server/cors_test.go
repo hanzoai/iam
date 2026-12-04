@@ -20,13 +20,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	ormdb "github.com/hanzoai/orm/db"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
-	iamserver "github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
+	iamserver "hanzo.ai/iam/server"
 )
 
 const (

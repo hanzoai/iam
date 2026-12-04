@@ -7,8 +7,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // An account's owner is the org it lives in, and that org is the first entry of

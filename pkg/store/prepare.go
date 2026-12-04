@@ -11,8 +11,8 @@ import (
 	"log"
 	"strings"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/orm"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/orm"
 )
 
 // preparePage is how many rows one read of Prepare takes, and one transaction keys.

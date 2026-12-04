@@ -15,11 +15,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/routes"
-	"github.com/hanzoai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/testhttp"
 )
 
 // projQueryFailDB passes every store call through to a real backend except a query

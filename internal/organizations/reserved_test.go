@@ -7,10 +7,10 @@ import (
 	"context"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/organizations"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/organizations"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A NAME IN THE RESERVED TABLE IS NEVER CREATABLE. An org's issuer lives at

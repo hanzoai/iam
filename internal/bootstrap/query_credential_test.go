@@ -15,8 +15,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/cred"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A bare `?isAdmin` grants nothing, and a password in the URL is not the

@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/hanzoai/account"
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/account"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Agent registration (WorkOS auth.md, service_auth only), driven through the real

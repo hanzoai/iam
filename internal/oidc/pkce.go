@@ -7,7 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 
-	"github.com/hanzoai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/pkce"
 )
 
 // PKCE (RFC 7636) — S256 only. iam permanently rejects the "plain" method:

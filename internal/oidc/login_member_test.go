@@ -6,9 +6,9 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A shared app of an agency's client org serves the people that org admits by

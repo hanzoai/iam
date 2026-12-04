@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // While the platform issuer moves from hanzo.id to hanzo.ai, a person's session is a

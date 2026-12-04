@@ -10,11 +10,11 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // RFC 7662 introspection + RFC 7009 revocation, end to end: mint a real token via

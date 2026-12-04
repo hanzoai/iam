@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // WalletChains is the ONE list of chain families wallet sign-in accepts. It sits
 // in this leaf package because two callers that must never disagree both need it:

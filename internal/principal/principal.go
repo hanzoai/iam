@@ -22,8 +22,8 @@ import (
 	"context"
 	"os"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/zap-proto/zip"
+	policy "hanzo.ai/authz"
+	"zap-proto.io/zip"
 )
 
 // Env is the capability allowlist as THIS process sees it. The decision takes the

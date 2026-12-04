@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // productionSignin is the sign-in map Hanzo deploys (universe cloud.yaml

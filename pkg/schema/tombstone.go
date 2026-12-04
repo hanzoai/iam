@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Tombstone holds the name of a deleted organization. An org's name is the tenant
 // key across the estate (commerce's namespace and balance, KMS's /orgs/<org>/,

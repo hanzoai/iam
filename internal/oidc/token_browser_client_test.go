@@ -15,7 +15,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/pkce"
 )
 
 const browserVerifier = "browser-client-verifier-000000000000000000000000"

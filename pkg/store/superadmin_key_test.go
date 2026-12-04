@@ -8,11 +8,11 @@ import (
 	"errors"
 	"testing"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/internal/testdb"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/testdb"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // operatorKeys seeds admin/root, a SuperAdmin; admin/svc, a service account in

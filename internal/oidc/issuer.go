@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // errNoIssuer is the fail-LOUD boot error when nothing pins the issuer — no

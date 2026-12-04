@@ -8,8 +8,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/model"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The address reaches its owner, however the person typed it. Every write site

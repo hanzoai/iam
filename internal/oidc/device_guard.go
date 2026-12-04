@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/httpx"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // What an unauthenticated stranger may ask of the device grant, and what it costs

@@ -15,14 +15,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/internal/sessions"
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The second factor and the session are the two halves of what a wallet sign-in

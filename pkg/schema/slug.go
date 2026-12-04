@@ -6,7 +6,7 @@ package schema
 import (
 	"slices"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 )
 
 // reservedSlugs is THE table of names no organization may take: the top-level paths

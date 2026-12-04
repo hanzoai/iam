@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 
-	"github.com/hanzoai/iam/internal/keyring"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // certMaterial is what the seeded platform signing cert signs the cookie MAC

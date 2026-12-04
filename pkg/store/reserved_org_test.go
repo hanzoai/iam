@@ -6,7 +6,7 @@ package store
 import (
 	"testing"
 
-	policy "github.com/hanzoai/authz"
+	policy "hanzo.ai/authz"
 )
 
 // THE RESERVED SET IS EXACT, AND EXACTNESS IS THE WHOLE SECURITY. A signing cert

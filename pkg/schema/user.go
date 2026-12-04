@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 )
 
 // User is an identity principal — the v2 form of the v1 the legacy surface `user` row,

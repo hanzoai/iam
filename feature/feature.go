@@ -23,9 +23,9 @@ package feature
 import (
 	"context"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/model"
 )
 
 // Store is the identity surface a feature needs — the union of the calls the

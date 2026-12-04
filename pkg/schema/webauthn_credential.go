@@ -6,7 +6,7 @@ package schema
 import (
 	"encoding/base64"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // WebauthnCredential is a registered WebAuthn/FIDO2 passkey (v1 the legacy surface kind

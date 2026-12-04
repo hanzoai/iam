@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // Key is an API access credential (v1 the legacy surface `key`, v2 kind "keys").

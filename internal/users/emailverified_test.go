@@ -16,7 +16,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A create body cannot state the proof. This is the half a request reaches:

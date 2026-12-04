@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The declaration's semantics are unchanged: it grants org-admin only to a row it

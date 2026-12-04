@@ -6,8 +6,8 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/internal/otp"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/otp"
 )
 
 // A code delivered to an address proves THAT channel, and the gate is told so.

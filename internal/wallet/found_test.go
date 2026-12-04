@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A wallet is a way in like a password and a social identity, so at an

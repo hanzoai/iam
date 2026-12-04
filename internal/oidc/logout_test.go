@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/sessions"
 )
 
 // signIn drives a bare portal sign-in and returns the "name=value" session cookie.

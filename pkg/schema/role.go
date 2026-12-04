@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Role is a named grant bundle (v1 the legacy surface `role`, v2 kind "roles"). It gathers
 // principals — direct users, member teams, and nested sub-roles — under an

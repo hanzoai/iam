@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 
-	"github.com/hanzoai/iam/internal/oidc"
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The chain-agnostic wallet-login core, decomplected from HTTP: the handler

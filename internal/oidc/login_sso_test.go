@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/pkce"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/pkce"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // SINGLE SIGN-ON off a live IAM session. A signed-in person asking for a grant to

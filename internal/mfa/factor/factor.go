@@ -10,12 +10,12 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Package factor is the pure multi-factor DOMAIN — what a factor IS, whether a

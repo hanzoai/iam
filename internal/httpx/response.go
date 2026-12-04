@@ -15,7 +15,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 // Response is the the legacy surface-compatible envelope. status is "ok" or

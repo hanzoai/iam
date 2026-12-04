@@ -7,8 +7,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/mfa/factor"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // Update is a FULL-ROW write any org admin may perform on any member, so the same

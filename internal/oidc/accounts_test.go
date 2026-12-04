@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/sessions"
 )
 
 // Several people signed in on one browser: the cookie holds each of them, the

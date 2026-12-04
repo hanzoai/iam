@@ -10,8 +10,8 @@ package oidc
 import (
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A genuine federated provision records the proof its provider gave and carries

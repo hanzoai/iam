@@ -6,9 +6,9 @@ package store
 import (
 	"testing"
 
-	"github.com/hanzoai/account"
+	"hanzo.ai/account"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A MACHINE spends its org's POOL, and it has to SAY so.

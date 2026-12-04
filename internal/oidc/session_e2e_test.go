@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/sessions"
 )
 
 // The full portal session path: a bare (type=login) sign-in sets the session

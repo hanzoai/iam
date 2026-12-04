@@ -7,8 +7,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // Token lifetimes are DECLARABLE through the upsert, and an omitted lifetime

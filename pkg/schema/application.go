@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"net/url"
 
-	policy "github.com/hanzoai/authz"
-	"github.com/hanzoai/orm"
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
 )
 
 // DefaultExpireInHours is the access-token lifetime an application that declares

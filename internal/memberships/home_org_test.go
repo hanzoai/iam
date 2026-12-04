@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/store"
 )
 
 const notRevocable = "this account belongs to that organization, so its access comes from the account and not from a membership row — disable or delete the user to end it"

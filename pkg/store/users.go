@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/model"
+	"hanzo.ai/iam/pkg/model"
 )
 
 // GetMailableUsers lists the users of ONE organization that a non-transactional

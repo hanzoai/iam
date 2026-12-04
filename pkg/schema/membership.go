@@ -6,7 +6,7 @@ package schema
 import (
 	"strings"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 )
 
 // Membership records that a user may ACT IN an org — the (User × Org × Role)

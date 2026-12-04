@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/iam/internal/testhttp"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // A service account is filed under the org it is created for, and that org is the

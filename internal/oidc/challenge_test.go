@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hanzoai/iam/pkg/schema"
-	"github.com/hanzoai/iam/pkg/store"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 
-	"github.com/hanzoai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/mfa/factor"
 )
 
 // ITEM 4: TakeChallenge burns a login challenge exactly once. A captured MFA passcode

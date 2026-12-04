@@ -3,7 +3,7 @@
 
 package schema
 
-import "github.com/hanzoai/orm"
+import "hanzo.ai/orm"
 
 // Workspace is an organization-scoped container that sits between the
 // organization and its projects (v2 kind "workspaces"). The hierarchy is

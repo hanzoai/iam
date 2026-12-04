@@ -11,9 +11,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hanzoai/orm"
+	"hanzo.ai/orm"
 
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // What an authorize request DEMANDED, kept by the server.

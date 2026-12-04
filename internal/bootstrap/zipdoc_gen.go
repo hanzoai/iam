@@ -3,11 +3,11 @@
 package bootstrap
 
 import (
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 func init() {
-	zip.Describe("github.com/hanzoai/iam/internal/bootstrap POST /v1/iam/admin/applications/upsert", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/bootstrap POST /v1/iam/admin/applications/upsert", zip.Doc{
 		Description: "Creates an application or updates it in place, so a\ndeployment can declare the applications it needs and run the same declaration\non every environment and on every redeploy.\n\nIt says which of the two it did. Leave the client secret out and the existing\none is kept — so re-running your deployment does not rotate a credential your\nrunning services are holding.",
 		Fields: map[string]string{
 			"registration.enableCodeSignin":    "EnableCodeSignin offers sign-in by an emailed or texted one-time code\nbeside the password. A POINTER for the same reason as IsShared: a plain\nbool reads as false on every reconcile that says nothing and would switch\nthe method off for every app whose caller never mentioned it.",
@@ -19,7 +19,7 @@ func init() {
 			"registration.signinUrl":           "SigninUrl is where this application's people sign in, when that is not the\nissuer: the origin of the page IAM sends them to for the approval of a\ndevice sign-in, and the hosted login of an authorize request. An absolute\nhttps URL, or \"\" to say the issuer. A POINTER so a reconcile that omits it\npreserves what the application has. IAM prints it only for an origin the\noperator configured as a sign-in origin of the issuer (oidc verificationOrigin).",
 		},
 	})
-	zip.Describe("github.com/hanzoai/iam/internal/bootstrap POST /v1/iam/admin/users/upsert", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/bootstrap POST /v1/iam/admin/users/upsert", zip.Doc{
 		Description: "Creates a person or updates them in place, so a deployment can\ndeclare the accounts it needs and re-run that declaration safely.\n\nIt DESCRIBES an account it meets and GRANTS only to one it creates: org-admin is\nnever raised on a row that already exists, and a machine identity is answered by\nname rather than adopted. Both are properties of the update itself, so a\nsteady-state reconcile — which changes neither — is unaffected.\n\nPasswords are hashed before they are stored. Leave the password out and their\ncurrent one is kept, so a redeploy never locks somebody out; send the same one\nagain and it is kept too, so a steady-state re-run is not a rotation.\n\nA SuperAdmin's password, email and phone are set when the account is created\nand kept on every run after.",
 	})
 }

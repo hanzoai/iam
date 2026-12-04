@@ -20,11 +20,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/principal"
-	"github.com/hanzoai/iam/pkg/schema"
+	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // maxSessionIds caps the retained cookie list per session, matching the v1
@@ -34,7 +34,7 @@ const maxSessionIds = 100
 // Sessions binds the session CRUD operations to an orm store.
 type Sessions struct{ db orm.DB }
 
-//go:generate go run github.com/zap-proto/zip/cmd/zipdoc
+//go:generate go run zap-proto.io/zip/cmd/zipdoc
 
 // Route registers the session operations on app against db.
 func Route(app *zip.Group, db orm.DB) {

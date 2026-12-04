@@ -29,16 +29,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/hanzoai/orm"
-	"github.com/zap-proto/zip"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
-	"github.com/hanzoai/iam/internal/compare"
-	"github.com/hanzoai/iam/internal/routes"
-	"github.com/hanzoai/iam/internal/seed"
-	"github.com/hanzoai/iam/pkg/provision"
-	_ "github.com/hanzoai/iam/pkg/schema" // registers the v2 entity kinds
-	"github.com/hanzoai/iam/pkg/store"
-	"github.com/hanzoai/iam/server"
+	"hanzo.ai/iam/internal/compare"
+	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/seed"
+	"hanzo.ai/iam/pkg/provision"
+	_ "hanzo.ai/iam/pkg/schema" // registers the v2 entity kinds
+	"hanzo.ai/iam/pkg/store"
+	"hanzo.ai/iam/server"
 )
 
 // version is set at build time via -ldflags "-X main.version=vX.Y.Z".
