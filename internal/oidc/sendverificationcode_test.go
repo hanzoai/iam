@@ -441,3 +441,39 @@ func TestSendVerificationCode_Link(t *testing.T) {
 		})
 	}
 }
+
+func TestSendVerificationCode_SharedAppResolvesOrgMember(t *testing.T) {
+	sender := &fakeSender{}
+	bindSender(t, sender)
+	app, db := newServer(t)
+	seedOrg(t, db, "hanzo")
+	seedOrg(t, db, "acme")
+	seedApp(t, db, appOpts{clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true, signup: true, codeSignin: true})
+	seedUserInOrg(t, db, "acme", "bob", "bob@acme.example", "correct horse battery staple")
+	seedMembership(t, db, "acme/bob", "hanzo", "member")
+
+	status, env := sendCode(t, app, map[string]string{
+		"dest":          "Bob@Acme.Example",
+		"type":          "email",
+		"applicationId": "admin/hanzo-cloud",
+	})
+	if status != 200 || env["status"] != "ok" || len(sender.sent) != 1 {
+		t.Fatalf("send status=%d env=%v sent=%d, want 200 ok and 1 mail", status, env, len(sender.sent))
+	}
+	code := codeIn(t, sender.sent[0].Body)
+
+	_, raw := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"organization": "hanzo",
+		"username":     "bob@acme.example",
+		"code":         code,
+		"application":  "hanzo-cloud",
+		"clientId":     "hanzo-cloud",
+		"redirectUri":  testRedirect,
+		"scope":        "openid",
+		"type":         "code",
+	}))
+	loginEnv := decode(t, raw)
+	if loginEnv["status"] != "ok" {
+		t.Fatalf("shared-app member code login failed: %v", loginEnv)
+	}
+}

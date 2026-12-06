@@ -353,3 +353,19 @@ func TestIssueDesignsTheEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestOneEmailIsOneReceiverHoweverItIsCased(t *testing.T) {
+	db := openDB(t)
+	r := &recorder{}
+	bind(t, r)
+	now := time.Now()
+
+	ada := account(t, db, "hanzo", "ada", "ada@example.com", "")
+	if err := Issue(context.Background(), db, "hanzo", "  Ada@Example.COM ", "", ada, now); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	code := r.sent[0][strings.LastIndex(r.sent[0], ":")+1:]
+	if ok, err := Consume(context.Background(), db, ada, "ada@example.com", code, now); err != nil || !ok {
+		t.Fatalf("mixed-case email code did not verify on lowercase consume: ok=%v err=%v", ok, err)
+	}
+}

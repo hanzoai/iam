@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"hanzo.ai/orm"
+
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -87,6 +89,8 @@ func TestOfferableOffersOnlyWhatCanComplete(t *testing.T) {
 // the unfiltered one, which is why the dead buttons were visible at all.
 func TestLoginViewDropsUnofferableAndSecrets(t *testing.T) {
 	app := &schema.Application{
+		Owner:        "admin",
+		Organization: "hanzo",
 		ClientSecret: "app-secret-must-not-cross",
 		Providers: []*schema.ProviderItem{
 			{Name: "provider-google", CanSignIn: true, Provider: &schema.Provider{
@@ -158,5 +162,47 @@ func TestOfferableAppleNeedsItsKey(t *testing.T) {
 		if got := offerable(&tc.p); got != tc.want {
 			t.Errorf("%s: offerable = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestReservedOrgOmitsFederatedProviders(t *testing.T) {
+	srv, db := newServer(t)
+	ctx := tctx()
+	google := orm.New[schema.Provider](db)
+	google.Owner, google.Name = "admin", "provider-google"
+	google.Type, google.Category = "Google", "OAuth"
+	google.ClientId, google.ClientSecret = "real.apps.googleusercontent.com", "GOCSPX-secret"
+	google.SetId("admin/provider-google")
+	if err := google.CreateCtx(ctx); err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+
+	adminApp := orm.New[schema.Application](db)
+	adminApp.Owner, adminApp.Name = "admin", "admin-console"
+	adminApp.Organization, adminApp.ClientId = "admin", "admin-console"
+	adminApp.EnablePassword = true
+	adminApp.Providers = []*schema.ProviderItem{
+		{Name: "provider-google", CanSignIn: true},
+		{Name: "provider-web3", CanSignIn: true, Provider: &schema.Provider{Type: "Web3Onboard", Category: "Web3"}},
+	}
+	adminApp.SetId("admin/admin-console")
+	if err := adminApp.CreateCtx(ctx); err != nil {
+		t.Fatalf("seed admin-console: %v", err)
+	}
+
+	resp, raw := do(t, srv, formReqNoBody("GET", PathAuthMethods+"?clientId=admin-console"))
+	env := decode(t, raw)
+	data, _ := env["data"].(map[string]any)
+	oauth, _ := data["oauth"].([]any)
+	if resp.StatusCode != 200 || env["status"] != "ok" || len(oauth) != 0 {
+		t.Fatalf("auth/methods on reserved-org app offered oauth=%v (env=%v), want empty", oauth, env)
+	}
+
+	resp, raw = do(t, srv, formReqNoBody("GET", PathAuthApplication+"?clientId=admin-console&responseType=code"))
+	env = decode(t, raw)
+	appData, _ := env["data"].(map[string]any)
+	providers, _ := appData["providers"].([]any)
+	if resp.StatusCode != 200 || len(providers) != 1 {
+		t.Fatalf("auth/application on reserved-org app kept providers=%v, want only Web3", providers)
 	}
 }

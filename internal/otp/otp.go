@@ -213,6 +213,9 @@ func Receiver(dest string) string {
 	if store.LooksLikePhone(dest) {
 		return store.NormalizePhone(dest)
 	}
+	if strings.Contains(dest, "@") {
+		return store.NormalizeEmail(dest)
+	}
 	return dest
 }
 

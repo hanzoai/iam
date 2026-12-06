@@ -93,28 +93,13 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 				return httpx.Err(c, "email is invalid")
 			}
 			uri = Landing(app, c.Header("Origin"))
-			// An ambiguous address is treated as NO USER, not reported. This endpoint
-			// is unauthenticated too, so echoing the resolver would tell a stranger
-			// which addresses exist — and the endpoint below already handles a nil
-			// user without saying whether one was found.
-			if user, err = store.GetUserByEmail(ctx, db, org.Name, dest); err != nil {
-				if !errors.Is(err, store.ErrEmailAmbiguous) {
+			// Match sign-in and /v1/iam/auth/identifier (including shared-app org
+			// members), so a code is never filed unbound when codeLogin resolves a user.
+			if user, err = resolveLoginUser(ctx, db, org.Name, dest, app.IsShared); err != nil {
+				if !errors.Is(err, store.ErrEmailAmbiguous) && !errors.Is(err, store.ErrMemberAmbiguous) {
 					return httpx.Err(c, "verification code cannot be sent")
 				}
 				user = nil
-			}
-			// An account founded into an org of its own is not in the application's
-			// org. The org it registered in still knows it, and this endpoint and the
-			// sign-in that authenticates the same address must not disagree about who
-			// it names — otherwise a code is minted for nobody and the person is told
-			// nothing.
-			if user == nil {
-				if user, err = store.GetSignupByEmail(ctx, db, org.Name, dest); err != nil {
-					if !errors.Is(err, store.ErrEmailAmbiguous) {
-						return httpx.Err(c, "verification code cannot be sent")
-					}
-					user = nil
-				}
 			}
 		case otp.Phone:
 			// GetUserByPhone normalizes its argument and refuses to pick between two rows
