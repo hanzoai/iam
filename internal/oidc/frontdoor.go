@@ -154,19 +154,21 @@ func authMethods(db orm.DB) zip.TypedHandler[offer, httpx.Answer] {
 		store.EnrichProviders(ctx, db, app)
 
 		oauth := []map[string]string{}
-		for _, it := range app.Providers {
-			if it == nil || it.Provider == nil || !it.CanSignIn {
-				continue
-			}
-			if !offerable(it.Provider) {
-				continue // hidden until real creds land — never a dead-end button
-			}
-			if strings.EqualFold(it.Provider.Category, "oauth") {
-				oauth = append(oauth, map[string]string{
-					"name": it.Name,
-					"type": it.Provider.Type,
-					"logo": it.Provider.CustomLogo,
-				})
+		if federationOrgAllowed(app) {
+			for _, it := range app.Providers {
+				if it == nil || it.Provider == nil || !it.CanSignIn {
+					continue
+				}
+				if !offerable(it.Provider) {
+					continue // hidden until real creds land — never a dead-end button
+				}
+				if strings.EqualFold(it.Provider.Category, "oauth") {
+					oauth = append(oauth, map[string]string{
+						"name": it.Name,
+						"type": it.Provider.Type,
+						"logo": it.Provider.CustomLogo,
+					})
+				}
 			}
 		}
 
@@ -305,9 +307,15 @@ func loginView(app *schema.Application) *schema.Application {
 	// would draw the button anyway. The org's stored setting is untouched — only
 	// what the browser is told.
 	view.EnableCodeSignin = sendsCodes(app)
+	canFederate := federationOrgAllowed(app)
 	kept := make([]*schema.ProviderItem, 0, len(view.Providers))
 	for _, it := range view.Providers {
 		if it == nil || it.Provider == nil || !offerable(it.Provider) {
+			continue
+		}
+		// Reserved-org and unauthorized-org apps refuse beginFederation, so never
+		// hand the login screen federated OAuth buttons that can only fail.
+		if !strings.EqualFold(it.Provider.Category, "Web3") && !canFederate {
 			continue
 		}
 		p := *it.Provider
