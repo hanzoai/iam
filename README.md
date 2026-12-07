@@ -56,6 +56,9 @@ curl -sS http://127.0.0.1:8000/v1/iam/.well-known/jwks
 
 [`hanzoai/cloud`](https://github.com/hanzoai/cloud) defaults `CLOUD_IAM_ISSUER=http://127.0.0.1:8000` (with ZAP on `:9653`, which is why the snippet above binds IAM's ZAP port to `19653` when running both on one machine). See the full **[Self-Hosting & Air-Gapped Deployment Guide](https://docs.hanzo.ai/docs/self-hosting)**.
 
+The [IAM and Cloud KMS smoke test](test/iamcloud/README.md) exercises local PKCE,
+JWKS verification, and KMS token acceptance and rejection.
+
 ## Debugging with Delve
 
 From the IAM checkout, with Go and OpenSSL available:
