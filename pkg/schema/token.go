@@ -150,6 +150,13 @@ type Token struct {
 	// absolute expiry (unix), independent of the access token's shorter life.
 	RefreshFamily   string `json:"refreshFamily,omitempty" orm:"index" url:"-"`
 	RefreshConsumed bool   `json:"refreshConsumed,omitempty" url:"-"`
+	// RefreshConsumedAt is when the rotation consumed this refresh token (unix
+	// seconds), 0 for rows consumed before it was recorded. It bounds the reuse
+	// grace (internal/oidc refreshReuseGrace).
+	RefreshConsumedAt int64 `json:"refreshConsumedAt,omitempty" url:"-"`
+	// RefreshGraced is set once this consumed token has used its one re-presentation
+	// inside the reuse grace; any later presentation is a replay.
+	RefreshGraced bool `json:"refreshGraced,omitempty" url:"-"`
 	RefreshExpireIn int64  `json:"refreshExpireIn,omitempty" url:"-"`
 
 	// PublicGrant records that this grant was established WITHOUT client

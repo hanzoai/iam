@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"strings"
+	"time"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -75,7 +76,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 
 	// Reuse detection: a consumed token was already rotated. Revoke the whole
 	// family and refuse — a replay means the token leaked.
-	if tok.RefreshConsumed {
+	if tok.RefreshConsumed && !inReuseGrace(tok, now) {
 		revokeRefreshFamily(ctx, db, tok.RefreshFamily)
 		return tokenError(c, 400, "invalid_grant", "refresh token replay detected")
 	}
@@ -112,13 +113,20 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		if err != nil {
 			return err
 		}
-		if cur.RefreshConsumed {
+		if cur.RefreshConsumed && !inReuseGrace(cur, now) {
 			return errReplay
 		}
 		if cur.RefreshExpireIn != 0 && now.Unix() > cur.RefreshExpireIn {
 			return errRefreshExpired
 		}
-		cur.RefreshConsumed = true
+		// A token re-presented inside the grace mints ONE sibling successor and
+		// keeps its first consumption time, so the grace never extends itself.
+		if cur.RefreshConsumed {
+			cur.RefreshGraced = true
+		} else {
+			cur.RefreshConsumed = true
+			cur.RefreshConsumedAt = now.Unix()
+		}
 		if err := cur.UpdateCtx(ctx); err != nil {
 			return err
 		}
@@ -157,6 +165,26 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
+}
+
+// refreshReuseGrace is how long after its rotation a refresh token may be
+// presented again without counting as a replay. A client whose rotation response
+// was lost (a timeout, a dropped connection, an origin restart) holds only the
+// consumed token; without a grace its next refresh revoked the whole family and
+// signed the person out (hanzo-inc/cloud#1208). Inside the grace the re-presented
+// token mints one sibling successor; a second re-presentation, or any after the
+// grace, is a replay and revokes the family as before.
+// Okta's refresh-token grace period and Auth0's reuse interval are the same
+// control.
+const refreshReuseGrace = 30 * time.Second
+
+// inReuseGrace says t was consumed by a rotation no more than refreshReuseGrace
+// ago and has not yet used its one graced re-presentation. A row consumed before RefreshConsumedAt was recorded gets no grace.
+func inReuseGrace(t *schema.Token, now time.Time) bool {
+	if !t.RefreshConsumed || t.RefreshGraced || t.RefreshConsumedAt == 0 {
+		return false
+	}
+	return now.Unix()-t.RefreshConsumedAt <= int64(refreshReuseGrace/time.Second)
 }
 
 // errReplay is a rotation that found its presented token already consumed or revoked.

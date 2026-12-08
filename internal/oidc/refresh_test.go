@@ -6,6 +6,7 @@ package oidc
 import (
 	"net/url"
 	"testing"
+	"time"
 
 	"hanzo.ai/iam/pkg/pkce"
 	"zap-proto.io/zip"
@@ -76,7 +77,10 @@ func TestRefresh_ReuseDetectionRevokesFamily(t *testing.T) {
 	_, out := refresh(t, app, "pub", refresh1, nil)
 	refresh2 := out["refresh_token"].(string)
 
-	// Replay the consumed refresh1 → reuse detected.
+	// Replay the consumed refresh1 after the reuse grace → reuse detected.
+	prior := nowFunc
+	nowFunc = func() time.Time { return prior().Add(refreshReuseGrace + 2*time.Second) }
+	t.Cleanup(func() { nowFunc = prior })
 	status, replay := refresh(t, app, "pub", refresh1, nil)
 	if status != 400 || replay["error"] != "invalid_grant" {
 		t.Fatalf("replay of rotated token: status=%d err=%v, want 400 invalid_grant", status, replay["error"])
@@ -220,5 +224,75 @@ func TestRefresh_ASessionOpenedBeforeTheIssuerMovedRefreshesAfter(t *testing.T) 
 	}
 	if iss, _ := claimsOf(t, out["access_token"].(string)); iss["iss"] != "https://hanzo.ai" {
 		t.Errorf("refreshed access token issuer = %v, want https://hanzo.ai", iss["iss"])
+	}
+}
+
+// hanzo-inc/cloud#1208: a client whose rotation response was lost re-presents the
+// token it still holds. Inside the reuse grace that mints a sibling successor and
+// revokes nothing: both successors keep working.
+func TestRefresh_ALostRotationResponseIsGraced(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+
+	tok := grantViaPKCE(t, app, "pub", "openid offline_access")
+	refresh1 := tok["refresh_token"].(string)
+
+	_, lost := refresh(t, app, "pub", refresh1, nil) // the answer the client never saw
+	refresh2 := lost["refresh_token"].(string)
+
+	status, again := refresh(t, app, "pub", refresh1, nil)
+	if status != 200 {
+		t.Fatalf("re-presented inside the grace: status=%d %v, want 200", status, again)
+	}
+	sibling, _ := again["refresh_token"].(string)
+	if sibling == "" || sibling == refresh1 || sibling == refresh2 {
+		t.Fatalf("grace must mint a fresh successor: got %q", sibling)
+	}
+	for name, rt := range map[string]string{"lost successor": refresh2, "sibling": sibling} {
+		if status, out := refresh(t, app, "pub", rt, nil); status != 200 {
+			t.Fatalf("%s after a graced reuse: status=%d %v, want 200", name, status, out)
+		}
+	}
+}
+
+// The grace does not extend itself: a token re-presented inside it keeps its
+// first consumption time, so presenting it after the grace is still a replay.
+func TestRefresh_TheGraceDoesNotExtend(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+
+	tok := grantViaPKCE(t, app, "pub", "openid offline_access")
+	refresh1 := tok["refresh_token"].(string)
+	refresh(t, app, "pub", refresh1, nil)
+
+	prior := nowFunc
+	t.Cleanup(func() { nowFunc = prior })
+	nowFunc = func() time.Time { return prior().Add(refreshReuseGrace - 5*time.Second) }
+	if status, out := refresh(t, app, "pub", refresh1, nil); status != 200 {
+		t.Fatalf("inside the grace: status=%d %v", status, out)
+	}
+	nowFunc = func() time.Time { return prior().Add(refreshReuseGrace + 5*time.Second) }
+	if status, out := refresh(t, app, "pub", refresh1, nil); status != 400 || out["error"] != "invalid_grant" {
+		t.Fatalf("after the grace: status=%d %v, want 400 invalid_grant", status, out)
+	}
+}
+
+// The grace is one re-presentation: a second inside it is a replay and revokes
+// the family.
+func TestRefresh_TheGraceIsOneRePresentation(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+
+	tok := grantViaPKCE(t, app, "pub", "openid offline_access")
+	refresh1 := tok["refresh_token"].(string)
+	refresh(t, app, "pub", refresh1, nil)
+	if status, out := refresh(t, app, "pub", refresh1, nil); status != 200 {
+		t.Fatalf("first re-presentation: status=%d %v, want 200", status, out)
+	}
+	if status, out := refresh(t, app, "pub", refresh1, nil); status != 400 || out["error"] != "invalid_grant" {
+		t.Fatalf("second re-presentation: status=%d %v, want 400 invalid_grant", status, out)
 	}
 }

@@ -379,8 +379,10 @@ func TestRefresh_ConcurrentSingleUseRace(t *testing.T) {
 			close(start)
 			wg.Wait()
 
-			if wins != 1 || replays != workers-1 {
-				t.Fatalf("concurrent refresh race: wins=%d replays=%d, want 1 and %d", wins, replays, workers-1)
+			// One rotation wins; at most one more may be the single graced
+			// re-presentation (refreshReuseGrace). Every other racer is a replay.
+			if wins < 1 || wins > 2 || wins+replays != workers {
+				t.Fatalf("concurrent refresh race: wins=%d replays=%d, want 1-2 wins and the rest replays", wins, replays)
 			}
 			// Because losers replayed the rotated token, the family was revoked.
 			extra := url.Values{}
