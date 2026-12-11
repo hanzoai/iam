@@ -4,10 +4,12 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -950,4 +952,195 @@ func TestWorkload_refusesARepositoryConfigItCannotRead(t *testing.T) {
 			t.Errorf("%v: status/error = %d/%v, want 500 server_error", cfg, status, tok["error"])
 		}
 	}
+}
+
+// wrappedRoundTripper mimics a host (such as hanzoai/cloud's gzipFetchTransport)
+// that wraps http.DefaultTransport in a custom http.RoundTripper. Before the
+// fix, reader() performed an unchecked http.DefaultTransport.(*http.Transport)
+// type assertion that panicked inside buildClusters() AFTER clusters() had
+// already set trusted.built = true, permanently poisoning trusted.set = nil and
+// making every subsequent workload/GitHub OIDC assertion fail 400 invalid_grant.
+type wrappedRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (w *wrappedRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return w.base.RoundTrip(r)
+}
+
+func resetTrustedClusters() {
+	trusted.Lock()
+	trusted.built = false
+	trusted.raw = ""
+	trusted.set = nil
+	trusted.err = nil
+	trusted.Unlock()
+}
+
+func captureWorkloadLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func (c *fakeCluster) runWithTimes(t *testing.T, kid, repo, ref, ownerID, aud string, nbf, exp time.Time) string {
+	t.Helper()
+	owner, _, _ := strings.Cut(repo, "/")
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, assertionClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    c.iss,
+			Subject:   "repo:" + repo + ":ref:" + ref,
+			Audience:  jwt.ClaimStrings{aud},
+			IssuedAt:  jwt.NewNumericDate(nbf),
+			NotBefore: jwt.NewNumericDate(nbf),
+			ExpiresAt: jwt.NewNumericDate(exp),
+		},
+		RepositoryOwner:   owner,
+		RepositoryOwnerID: ownerID,
+		Repository:        repo,
+		Ref:               ref,
+	})
+	tok.Header["kid"] = kid
+	tok.Header["x5t"] = "test-thumbprint"
+	s, err := tok.SignedString(sharedKey(t))
+	if err != nil {
+		t.Fatalf("sign run token: %v", err)
+	}
+	return s
+}
+
+func TestWorkload_worksWithWrappedDefaultTransport(t *testing.T) {
+	orig := http.DefaultTransport
+	http.DefaultTransport = &wrappedRoundTripper{base: orig}
+	t.Cleanup(func() {
+		http.DefaultTransport = orig
+		resetTrustedClusters()
+	})
+	resetTrustedClusters()
+
+	gh := newGitHub(t, "gh-key-wrapped")
+	gh.trust(t, nil)
+	trustRepos(t, map[string]repository{"hanzo-inc": {Org: "hanzo", App: "ci", OwnerID: "308927965"}})
+	app, db := newServer(t)
+	serviceApp(t, db, "hanzo-ci")
+
+	assertion := gh.run(t, "gh-key-wrapped", "hanzo-inc/git", "refs/heads/main", "308927965", audience())
+	status, tok := present(t, app, assertion, nil)
+	if status != 200 {
+		t.Fatalf("wrapped DefaultTransport: status = %d; body=%v", status, tok)
+	}
+	if tok["access_token"] == "" {
+		t.Fatalf("expected non-empty access_token, got %v", tok)
+	}
+}
+
+func TestWorkload_gitHubOIDCDiagnosticsAndClockSkew(t *testing.T) {
+	gh := newGitHub(t, "gh-key-diag")
+	gh.trust(t, nil)
+	trustRepos(t, map[string]repository{
+		"hanzo-inc": {Org: "hanzo", App: "ci", OwnerID: "308927965"},
+	})
+	app, db := newServer(t)
+	serviceApp(t, db, "hanzo-ci")
+
+	now := nowFunc()
+
+	t.Run("valid_github_oidc", func(t *testing.T) {
+		assertion := gh.runWithTimes(t, "gh-key-diag", "hanzo-inc/git", "refs/heads/main", "308927965", audience(), now.Add(-time.Second), now.Add(5*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 200 {
+			t.Fatalf("status = %d; body=%v", status, tok)
+		}
+	})
+
+	t.Run("small_nbf_clock_skew_accepted", func(t *testing.T) {
+		assertion := gh.runWithTimes(t, "gh-key-diag", "hanzo-inc/git", "refs/heads/main", "308927965", audience(), now.Add(10*time.Second), now.Add(5*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 200 {
+			t.Fatalf("nbf +10s skew: status = %d; body=%v", status, tok)
+		}
+	})
+
+	t.Run("large_nbf_skew_rejected_and_logged_without_jwt", func(t *testing.T) {
+		logs := captureWorkloadLogs(t)
+		assertion := gh.runWithTimes(t, "gh-key-diag", "hanzo-inc/git", "refs/heads/main", "308927965", audience(), now.Add(2*time.Minute), now.Add(10*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 400 || tok["error"] != "invalid_grant" {
+			t.Fatalf("status/error = %d/%v, want 400 invalid_grant", status, tok["error"])
+		}
+		out := logs.String()
+		if !strings.Contains(out, `"reason":"not_valid_yet"`) {
+			t.Errorf("log missing reason=not_valid_yet: %s", out)
+		}
+		if strings.Contains(out, assertion) {
+			t.Errorf("log leaked raw JWT assertion")
+		}
+	})
+
+	t.Run("expired_token_rejected_and_logged_without_jwt", func(t *testing.T) {
+		logs := captureWorkloadLogs(t)
+		assertion := gh.runWithTimes(t, "gh-key-diag", "hanzo-inc/git", "refs/heads/main", "308927965", audience(), now.Add(-10*time.Minute), now.Add(-2*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 400 || tok["error"] != "invalid_grant" {
+			t.Fatalf("status/error = %d/%v, want 400 invalid_grant", status, tok["error"])
+		}
+		out := logs.String()
+		if !strings.Contains(out, `"reason":"expired"`) {
+			t.Errorf("log missing reason=expired: %s", out)
+		}
+		if strings.Contains(out, assertion) {
+			t.Errorf("log leaked raw JWT assertion")
+		}
+	})
+
+	t.Run("wrong_aud_rejected_and_logged_without_jwt", func(t *testing.T) {
+		logs := captureWorkloadLogs(t)
+		assertion := gh.runWithTimes(t, "gh-key-diag", "hanzo-inc/git", "refs/heads/main", "308927965", "https://wrong.example", now.Add(-time.Second), now.Add(5*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 400 || tok["error"] != "invalid_grant" {
+			t.Fatalf("status/error = %d/%v, want 400 invalid_grant", status, tok["error"])
+		}
+		out := logs.String()
+		if !strings.Contains(out, `"reason":"invalid_audience"`) || !strings.Contains(out, "https://wrong.example") {
+			t.Errorf("log missing invalid_audience diagnostics: %s", out)
+		}
+		if strings.Contains(out, assertion) {
+			t.Errorf("log leaked raw JWT assertion")
+		}
+	})
+
+	t.Run("wrong_iss_rejected_and_logged_without_jwt", func(t *testing.T) {
+		logs := captureWorkloadLogs(t)
+		assertion := signAs(t, "https://untrusted.issuer.example", "gh-key-diag", "repo:hanzo-inc/git:ref:refs/heads/main", audience(), 5*time.Minute)
+		status, tok := present(t, app, assertion, nil)
+		if status != 400 || tok["error"] != "invalid_grant" {
+			t.Fatalf("status/error = %d/%v, want 400 invalid_grant", status, tok["error"])
+		}
+		out := logs.String()
+		if !strings.Contains(out, `"reason":"unconfigured_issuer"`) || !strings.Contains(out, "https://untrusted.issuer.example") {
+			t.Errorf("log missing unconfigured_issuer diagnostics: %s", out)
+		}
+		if strings.Contains(out, assertion) {
+			t.Errorf("log leaked raw JWT assertion")
+		}
+	})
+
+	t.Run("unapproved_repo_rejected_and_logged_without_jwt", func(t *testing.T) {
+		logs := captureWorkloadLogs(t)
+		assertion := gh.runWithTimes(t, "gh-key-diag", "unapproved-org/repo", "refs/heads/main", "999999", audience(), now.Add(-time.Second), now.Add(5*time.Minute))
+		status, tok := present(t, app, assertion, nil)
+		if status != 403 || tok["error"] != "unauthorized_client" {
+			t.Fatalf("status/error = %d/%v, want 403 unauthorized_client", status, tok["error"])
+		}
+		out := logs.String()
+		if !strings.Contains(out, `"repository":"unapproved-org/repo"`) {
+			t.Errorf("log missing repository diagnostics: %s", out)
+		}
+		if strings.Contains(out, assertion) {
+			t.Errorf("log leaked raw JWT assertion")
+		}
+	})
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -87,6 +88,10 @@ const (
 	// from it names a repository, never a service account, so it is read by
 	// repository and nothing else.
 	githubIssuer = "https://token.actions.githubusercontent.com"
+
+	// assertionLeeway tolerates small clock skew (nbf/exp) between an external
+	// issuer such as GitHub Actions OIDC and this IAM node.
+	assertionLeeway = 30 * time.Second
 )
 
 // assertionClaims is what an assertion states: the registered claims every
@@ -142,8 +147,10 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
-	claims, err := verifyAssertion(assertion, assertionAudiences(iss), set)
+	audiences := assertionAudiences(iss)
+	claims, err := verifyAssertion(assertion, audiences, set)
 	if err != nil {
+		logAssertionFailure(err)
 		return tokenError(c, 400, "invalid_grant", "the assertion is invalid or expired")
 	}
 
@@ -155,8 +162,16 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	//    repository instead (repositoryApp), and reaches the one CI application
 	//    configured for it.
 	var org, clientID string
-	if claims.Issuer == githubIssuer {
+	if normalizeIssuer(claims.Issuer) == githubIssuer {
 		if org, clientID, err = repositoryApp(claims, repos); err != nil {
+			slog.Warn("iam: workload repository unauthorized",
+				"iss", normalizeIssuer(claims.Issuer),
+				"repository", claims.Repository,
+				"repository_owner", claims.RepositoryOwner,
+				"repository_owner_id", claims.RepositoryOwnerID,
+				"ref", claims.Ref,
+				"err", err,
+			)
 			return tokenError(c, 403, "unauthorized_client", err.Error())
 		}
 	} else {
@@ -219,35 +234,163 @@ func serviceAccount(sub string) (namespace, name string) {
 	return namespace, name
 }
 
+// assertionFailure captures structured, non-secret diagnostics for a rejected
+// workload assertion so operators can tell why verification failed without ever
+// logging the raw JWT.
+type assertionFailure struct {
+	reason            string
+	iss               string
+	kid               string
+	alg               string
+	aud               []string
+	expectedAudiences []string
+	skewSeconds       *int64
+	err               error
+}
+
+func (f *assertionFailure) Error() string {
+	if f.err != nil {
+		return f.err.Error()
+	}
+	return f.reason
+}
+
+func (f *assertionFailure) Unwrap() error { return f.err }
+
+var (
+	errUnconfiguredIssuer = errors.New("workload: issuer is not configured")
+	errMissingKid         = errors.New("workload: the assertion carries no kid")
+)
+
+type jwksFetchError struct{ err error }
+
+func (e *jwksFetchError) Error() string { return e.err.Error() }
+func (e *jwksFetchError) Unwrap() error { return e.err }
+
+func logAssertionFailure(err error) {
+	var f *assertionFailure
+	if !errors.As(err, &f) {
+		slog.Warn("iam: workload assertion rejected", "reason", "unknown", "err", err)
+		return
+	}
+	attrs := []any{"reason", f.reason}
+	if f.iss != "" {
+		attrs = append(attrs, "iss", f.iss)
+	}
+	if f.kid != "" {
+		attrs = append(attrs, "kid", f.kid)
+	}
+	if f.alg != "" {
+		attrs = append(attrs, "alg", f.alg)
+	}
+	if len(f.aud) > 0 {
+		attrs = append(attrs, "aud", f.aud)
+	}
+	if len(f.expectedAudiences) > 0 {
+		attrs = append(attrs, "expected_audiences", f.expectedAudiences)
+	}
+	if f.skewSeconds != nil {
+		attrs = append(attrs, "skew_s", *f.skewSeconds)
+	}
+	if f.err != nil {
+		attrs = append(attrs, "err", f.err.Error())
+	}
+	slog.Warn("iam: workload assertion rejected", attrs...)
+}
+
+func classifyAssertionError(err error, claims *assertionClaims, alg, kid string) *assertionFailure {
+	f := &assertionFailure{
+		iss: normalizeIssuer(claims.Issuer),
+		kid: kid,
+		alg: alg,
+		err: err,
+	}
+	var fetchErr *jwksFetchError
+	switch {
+	case errors.Is(err, errUnconfiguredIssuer):
+		f.reason = "unconfigured_issuer"
+	case errors.Is(err, errMissingKid):
+		f.reason = "missing_kid"
+	case errors.Is(err, errNoKey):
+		f.reason = "unknown_kid"
+	case errors.As(err, &fetchErr):
+		f.reason = "jwks_fetch_failed"
+	case strings.Contains(err.Error(), "signing method"):
+		f.reason = "invalid_alg"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		f.reason = "invalid_signature"
+	case errors.Is(err, jwt.ErrTokenExpired):
+		f.reason = "expired"
+		if claims.ExpiresAt != nil {
+			s := int64(nowFunc().Sub(claims.ExpiresAt.Time).Seconds())
+			f.skewSeconds = &s
+		}
+	case errors.Is(err, jwt.ErrTokenNotValidYet):
+		f.reason = "not_valid_yet"
+		if claims.NotBefore != nil {
+			s := int64(claims.NotBefore.Time.Sub(nowFunc()).Seconds())
+			f.skewSeconds = &s
+		}
+	case errors.Is(err, jwt.ErrSignatureInvalid), errors.Is(err, jwt.ErrTokenUnverifiable):
+		if alg != "" && !slices.Contains(clusterAlgs, alg) {
+			f.reason = "invalid_alg"
+		} else {
+			f.reason = "unverifiable"
+		}
+	default:
+		f.reason = "malformed_assertion"
+	}
+	return f
+}
+
 // verifyAssertion checks an assertion against the cluster that issued it and
 // returns its validated claims. Fail-closed by construction: the issuer selects
 // the key source, so an issuer nobody configured has no keys and therefore no
 // verification path at all — there is nothing to relax.
 func verifyAssertion(assertion string, audiences []string, set map[string]*cluster) (*assertionClaims, error) {
 	claims := &assertionClaims{}
+	var seenAlg, seenKid string
 	key := func(t *jwt.Token) (any, error) {
+		seenAlg, _ = t.Header["alg"].(string)
+		seenKid, _ = t.Header["kid"].(string)
 		// ParseWithClaims decodes the claims before it asks for a key, so `iss` is
 		// readable here and is the ONLY thing that chooses where the key comes from.
-		k := set[claims.Issuer]
+		iss := normalizeIssuer(claims.Issuer)
+		k := set[iss]
 		if k == nil {
-			return nil, fmt.Errorf("workload: %q is not a configured cluster issuer", claims.Issuer)
+			return nil, fmt.Errorf("%w: %q", errUnconfiguredIssuer, claims.Issuer)
 		}
-		kid, _ := t.Header["kid"].(string)
-		if kid == "" {
-			return nil, errors.New("workload: the assertion carries no kid")
+		if seenKid == "" {
+			return nil, errMissingKid
 		}
-		return k.key(kid)
+		pub, err := k.key(seenKid)
+		if err != nil {
+			if errors.Is(err, errNoKey) {
+				return nil, err
+			}
+			return nil, &jwksFetchError{err: err}
+		}
+		return pub, nil
 	}
 	if _, err := jwt.ParseWithClaims(assertion, claims, key,
 		jwt.WithValidMethods(clusterAlgs),
 		jwt.WithTimeFunc(nowFunc),
+		jwt.WithLeeway(assertionLeeway),
 		jwt.WithExpirationRequired(),
 	); err != nil {
-		return nil, err
+		return nil, classifyAssertionError(err, claims, seenAlg, seenKid)
 	}
 	// The assertion is for this IAM: its audience is one of the issuers it answers as.
-	if !slices.ContainsFunc(claims.Audience, func(a string) bool { return slices.Contains(audiences, a) }) {
-		return nil, jwt.ErrTokenInvalidAudience
+	if !slices.ContainsFunc(claims.Audience, func(a string) bool { return slices.Contains(audiences, normalizeIssuer(a)) }) {
+		return nil, &assertionFailure{
+			reason:            "invalid_audience",
+			iss:               normalizeIssuer(claims.Issuer),
+			kid:               seenKid,
+			alg:               seenAlg,
+			aud:               []string(claims.Audience),
+			expectedAudiences: audiences,
+			err:               jwt.ErrTokenInvalidAudience,
+		}
 	}
 	return claims, nil
 }
@@ -450,8 +593,8 @@ func clusters() (map[string]*cluster, error) {
 	trusted.Lock()
 	defer trusted.Unlock()
 	if !trusted.built || raw != trusted.raw {
-		trusted.built, trusted.raw = true, raw
-		trusted.set, trusted.err = buildClusters(raw)
+		set, err := buildClusters(raw)
+		trusted.built, trusted.raw, trusted.set, trusted.err = true, raw, set, err
 	}
 	return trusted.set, trusted.err
 }
@@ -485,6 +628,7 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 	}
 	set := make(map[string]*cluster, len(doc))
 	for iss, cfg := range doc {
+		iss = normalizeIssuer(iss)
 		if iss == "" || cfg.JWKS == "" {
 			return nil, fmt.Errorf("%s: entry %q states no jwks_uri", envClusters, iss)
 		}
@@ -497,13 +641,31 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 	return set, nil
 }
 
+// baseTransport returns a cloned *http.Transport derived from http.DefaultTransport
+// when it is one, or a fresh transport with standard defaults when a host (such
+// as hanzoai/cloud's gzipFetchTransport) wraps http.DefaultTransport in a custom
+// http.RoundTripper.
+func baseTransport() *http.Transport {
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
+		return tr.Clone()
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 // reader builds the client that reads one issuer's key set. The CA is the
 // cluster's own: an apiserver serves its key set under a certificate no public
 // root signs, so a client carrying only the system pool cannot read it at all.
 // An empty ca_file keeps the system pool, for an issuer published behind a
 // public CA.
 func reader(caFile string) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := baseTransport()
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {
