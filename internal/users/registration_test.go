@@ -15,6 +15,9 @@ import (
 	"context"
 	"testing"
 
+	"hanzo.ai/orm"
+
+	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -103,5 +106,79 @@ func TestRegistrationIsStatedByTheCallingCode(t *testing.T) {
 	}
 	if created.SignupApplication != "hanzo-cloud" {
 		t.Fatalf("signup could not record the application that registered the account: %q", created.SignupApplication)
+	}
+}
+
+
+func TestCreateAndUpdate_SuperAdminCanSetSignupApplication(t *testing.T) {
+	ctx := context.Background()
+	api, closeDB := openUsersTestDB(t)
+	defer closeDB()
+
+	// Seed a tenant app and a reserved-org app.
+	app := orm.New[schema.Application](api.db)
+	app.Owner, app.Name, app.ClientId, app.Organization = "admin", "hanzo-app", "hanzo-app", "hanzo"
+	app.SetId("admin/hanzo-app")
+	if err := app.CreateCtx(ctx); err != nil {
+		t.Fatalf("seed tenant app: %v", err)
+	}
+	resApp := orm.New[schema.Application](api.db)
+	resApp.Owner, resApp.Name, resApp.ClientId, resApp.Organization = "admin", "admin-console", "admin-console", "admin"
+	resApp.SetId("admin/admin-console")
+	if err := resApp.CreateCtx(ctx); err != nil {
+		t.Fatalf("seed reserved app: %v", err)
+	}
+
+	sudoCtx := principal.Bind(ctx, &principal.Principal{Org: "admin", User: "a", Sudo: true})
+	created, err := api.Create(sudoCtx, &CreateInput{
+		User: schema.User{
+			Owner: "sheroes", Name: "sairee", Email: "sairee@young.partners",
+			SignupApplication: "hanzo-app",
+		},
+		Admin: true,
+	})
+	if err != nil {
+		t.Fatalf("sudo create: %v", err)
+	}
+	if created.SignupApplication != "hanzo-app" {
+		t.Fatalf("sudo Create SignupApplication = %q, want hanzo-app", created.SignupApplication)
+	}
+
+	// Non-sudo Update cannot alter SignupApplication.
+	nonSudoCtx := principal.Bind(ctx, &principal.Principal{Org: "sheroes", User: "other", Admin: true})
+	got, err := api.Update(nonSudoCtx, &UpdateInput{
+		Owner: "sheroes", Name: "sairee",
+		User: schema.User{Owner: "sheroes", Name: "sairee", Email: "sairee@young.partners", SignupApplication: "other-app"},
+	})
+	if err != nil {
+		t.Fatalf("non-sudo update: %v", err)
+	}
+	if got.SignupApplication != "hanzo-app" {
+		t.Fatalf("non-sudo altered SignupApplication to %q", got.SignupApplication)
+	}
+
+	// SuperAdmin cannot assign a reserved-org application.
+	if _, err := api.Create(sudoCtx, &CreateInput{
+		User: schema.User{
+			Owner: "sheroes", Name: "bad", Email: "bad@young.partners",
+			SignupApplication: "admin-console",
+		},
+	}); err == nil {
+		t.Fatal("expected error when assigning reserved-org SignupApplication")
+	}
+
+	// SuperAdmin can repair a missing SignupApplication on an existing tenant user.
+	unlinked, err := api.Create(sudoCtx, &CreateInput{
+		User: schema.User{Owner: "sheroes", Name: "founder2", Email: "founder2@young.partners"},
+	})
+	if err != nil || unlinked.SignupApplication != "" {
+		t.Fatalf("seed unlinked: %v (%q)", err, unlinked.SignupApplication)
+	}
+	repaired, err := api.Update(sudoCtx, &UpdateInput{
+		Owner: "sheroes", Name: "founder2",
+		User: schema.User{Owner: "sheroes", Name: "founder2", Email: "founder2@young.partners", SignupApplication: "hanzo-app"},
+	})
+	if err != nil || repaired.SignupApplication != "hanzo-app" {
+		t.Fatalf("sudo repair update = %+v, err=%v", repaired, err)
 	}
 }

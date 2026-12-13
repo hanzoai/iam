@@ -95,7 +95,7 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 			uri = Landing(app, c.Header("Origin"))
 			// Match sign-in and /v1/iam/auth/identifier (including shared-app org
 			// members), so a code is never filed unbound when codeLogin resolves a user.
-			if user, err = resolveLoginUser(ctx, db, org.Name, dest, app.IsShared); err != nil {
+			if user, err = resolveLoginUser(ctx, db, org.Name, dest, app.IsShared && app.ServesAnyOrg()); err != nil {
 				if !errors.Is(err, store.ErrEmailAmbiguous) && !errors.Is(err, store.ErrMemberAmbiguous) {
 					return httpx.Err(c, "verification code cannot be sent")
 				}

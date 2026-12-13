@@ -158,12 +158,12 @@ func authIdentifier(db orm.DB) zip.TypedHandler[identifierBody, httpx.Answer] {
 		// The same gate a code sign-in or signup passes: an application that neither
 		// registers strangers nor sends sign-in codes, or one in a reserved org,
 		// says nothing about who it holds.
-		if app == nil || (!app.EnableSignUp && !sendsCodes(app)) || !Registers(app, app.Organization) {
+		if app == nil || (!app.EnableSignUp && !sendsCodes(app)) || (!Registers(app, app.Organization) && !app.ServesAnyOrg()) {
 			return httpx.Bad(400, "the application does not look up addresses", ""), nil
 		}
 		// The login handler's resolution: the application's org, and its roster
 		// when the application is shared (servesMembers).
-		user, err := resolveLoginUser(ctx, db, app.Organization, address, app.IsShared)
+		user, err := resolveLoginUser(ctx, db, app.Organization, address, app.IsShared && app.ServesAnyOrg())
 		switch {
 		case errors.Is(err, store.ErrEmailAmbiguous), errors.Is(err, store.ErrMemberAmbiguous):
 			// Taken, as signup reads it; which account holds it is not said.

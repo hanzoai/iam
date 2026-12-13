@@ -388,7 +388,15 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 	u.EmailVerified = in.EmailVerified
 	// The registration is the calling code's to state for the same reason (see
 	// CreateInput.Application).
+	bodySignupApp := strings.TrimSpace(in.User.SignupApplication)
 	u.SignupApplication = in.Application
+	if u.SignupApplication == "" && bodySignupApp != "" {
+		resolvedApp, appErr := sudoSignupApp(ctx, a.db, owner, "", bodySignupApp)
+		if appErr != nil {
+			return nil, appErr
+		}
+		u.SignupApplication = resolvedApp
+	}
 	// The JSON-document store hangs no per-field DB UNIQUE constraint (the same reason
 	// clientId uniqueness is enforced at the write, not by an index), so reject the
 	// astronomically-unlikely UUID clash HERE rather than admit a second row under one
@@ -644,7 +652,12 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 	u.EmailVerified = existing.EmailVerified && u.Email == store.NormalizeEmail(existing.Email)
 	// The registering application is stated once, by the code that registered the
 	// account (CreateInput.Application), and every write after that carries it.
-	u.SignupApplication = existing.SignupApplication
+	bodySignupApp := strings.TrimSpace(in.User.SignupApplication)
+	resolvedApp, appErr := sudoSignupApp(ctx, a.db, existing.Owner, existing.SignupApplication, bodySignupApp)
+	if appErr != nil {
+		return nil, appErr
+	}
+	u.SignupApplication = resolvedApp
 	// Every secret is carried from the stored row and any body value is IGNORED —
 	// the password digest, the key secret, the bearer material, the authenticator
 	// seed and its recovery codes. CarrySecretsFrom is the inverse of Mask, so the
@@ -994,4 +1007,26 @@ func credentialChange(existing, next *schema.User, password string) string {
 		what = append(what, "phone")
 	}
 	return strings.Join(what, ",")
+}
+
+// sudoSignupApp allows a platform SuperAdmin (Sudo) to stamp or update
+// SignupApplication on a tenant user so accounts provisioned out-of-band remain
+// reachable from the platform front door, while still rejecting reserved orgs
+// and keeping non-SuperAdmin callers strictly unable to set it.
+func sudoSignupApp(ctx context.Context, db orm.DB, owner, fallback, asked string) (string, error) {
+	if asked == "" || policy.IsReservedOrg(owner) {
+		return fallback, nil
+	}
+	p, ok := principal.From(ctx)
+	if !ok || !p.Sudo {
+		return fallback, nil
+	}
+	app, err := store.GetApplicationNamed(ctx, db, asked)
+	if err != nil {
+		return "", zip.ErrInternal(err.Error())
+	}
+	if app == nil || policy.IsReservedOrg(app.Organization) {
+		return "", zip.ErrBadRequest("signupApplication must name an existing tenant application")
+	}
+	return app.Name, nil
 }
