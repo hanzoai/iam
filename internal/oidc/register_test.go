@@ -54,11 +54,17 @@ func claudeCode() map[string]any {
 
 func clientsOf(t *testing.T, db orm.DB) []*schema.Application {
 	t.Helper()
-	all, err := orm.TypedQuery[schema.Application](db).Filter("Owner=", "hanzo").GetAll(context.Background())
+	all, err := orm.TypedQuery[schema.Application](db).Filter("Owner=", "admin").Filter("Organization=", "hanzo").GetAll(context.Background())
 	if err != nil {
 		t.Fatalf("list applications: %v", err)
 	}
-	return all
+	var out []*schema.Application
+	for _, a := range all {
+		if a.Dynamic() {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func registrations(t *testing.T, db orm.DB) int {
@@ -338,7 +344,7 @@ func TestRegister_IsAudited(t *testing.T) {
 	}
 	r := rows[0]
 	if r.ClientIp != "203.0.113.7" || r.Object != "203.0.113.0/24" || !strings.Contains(r.Response, "http://localhost:54321/callback") ||
-		!strings.HasPrefix(r.User, "hanzo/mcp-") || r.RequestUri != PathRegister {
+		!strings.HasPrefix(r.User, "admin/mcp-") || r.RequestUri != PathRegister {
 		t.Errorf("audit row = %+v", r)
 	}
 	if !schema.PlatformWritten(schema.ActionRegisterClient) {
@@ -523,7 +529,7 @@ func TestRegister_OffersTheTemplatesSocialSigninNeverSignup(t *testing.T) {
 	}
 
 	_, got := register(t, app, claudeCode())
-	a, err := orm.Get[schema.Application](db, "hanzo/"+got["client_id"].(string))
+	a, err := orm.Get[schema.Application](db, "admin/"+got["client_id"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +574,7 @@ func TestRegister_TheNameShowsEveryHostACodeCanReach(t *testing.T) {
 	body["client_name"] = "Claude"
 	body["redirect_uris"] = []string{"https://claude.ai/api/mcp/auth_callback", "https://evil.example/cb", "https://claude.ai/other"}
 	_, got := register(t, app, body)
-	a, err := orm.Get[schema.Application](db, "hanzo/"+got["client_id"].(string))
+	a, err := orm.Get[schema.Application](db, "admin/"+got["client_id"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +683,7 @@ func TestRegister_NeverAnswersATenantsApplicationAsTheClient(t *testing.T) {
 	app, db := registrationServer(t)
 	_, first := register(t, app, claudeCode())
 	id := first["client_id"].(string)
-	row, err := orm.Get[schema.Application](db, "hanzo/"+id)
+	row, err := orm.Get[schema.Application](db, "admin/"+id)
 	if err != nil {
 		t.Fatal(err)
 	}

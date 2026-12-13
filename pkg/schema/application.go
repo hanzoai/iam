@@ -262,7 +262,7 @@ func (a *Application) GetId() string {
 // a shared admin-org application would sign anybody in through the platform's
 // own client, with the admin org as the token's owner.
 func (a *Application) ServesAnyOrg() bool {
-	return (a.Owner == policy.AdminOrg || a.Owner == "hanzo") && a.Spans() && !policy.IsReservedOrg(a.Organization)
+	return a.Owner == policy.AdminOrg && a.Spans() && !policy.IsReservedOrg(a.Organization)
 }
 
 // ErrUnconfined refuses an application of a reserved org that declares it

@@ -184,6 +184,8 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	// Which organizations are the platform's own is the seed's to say
 	// (internal/seed markPlatformOrgs), and nobody else's: a create never makes one.
 	entity.Platform = false
+	// Balance fields are read-only Commerce mirrors; zero any client-supplied values on create.
+	entity.OrgBalance, entity.UserBalance, entity.BalanceCredit, entity.BalanceCurrency = 0, 0, 0, ""
 	if entity.CreatedTime == "" {
 		entity.CreatedTime = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -240,10 +242,13 @@ func (h *OrganizationAPI) Update(ctx context.Context, in *UpdateOrganizationInpu
 	}
 
 	model := existing.Model // orm key + pre-update snapshot for the diff hooks
-	created, platform := existing.CreatedTime, existing.Platform
+	created, platform, founder := existing.CreatedTime, existing.Platform, existing.Founder
+	orgBal, userBal, balCredit, balCur := existing.OrgBalance, existing.UserBalance, existing.BalanceCredit, existing.BalanceCurrency
 	*existing = desired
 	existing.Model = model
 	existing.Platform = platform // the seed's flag; an update keeps what is stored
+	existing.Founder = founder   // onboarding founder lock; an update keeps what is stored
+	existing.OrgBalance, existing.UserBalance, existing.BalanceCredit, existing.BalanceCurrency = orgBal, userBal, balCredit, balCur
 	if existing.CreatedTime == "" {
 		existing.CreatedTime = created
 	}

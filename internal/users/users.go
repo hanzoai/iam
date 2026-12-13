@@ -382,6 +382,9 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 	// The token epoch is the server's (schema.User.Epoch): a new account has
 	// voided nothing, and a body naming a future second would void its tokens.
 	u.Epoch = 0
+	// Balance mirrors v1 for lossless migration but is authoritative in Commerce;
+	// client creates never seed balances directly.
+	u.Balance, u.BalanceCredit, u.Currency, u.BalanceCurrency = 0, 0, "", ""
 	// The address proof is the calling code's to state as well, and whatever the
 	// body carried is discarded, for the reason CreateInput.EmailVerified gives.
 	// Update carries the stored value for the same reason.
@@ -645,6 +648,12 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 	// The registering application is stated once, by the code that registered the
 	// account (CreateInput.Application), and every write after that carries it.
 	u.SignupApplication = existing.SignupApplication
+	// Balance mirrors v1 for lossless migration but is authoritative in Commerce;
+	// profile/admin updates must never clobber migrated or mirrored balances.
+	u.Balance = existing.Balance
+	u.BalanceCredit = existing.BalanceCredit
+	u.Currency = existing.Currency
+	u.BalanceCurrency = existing.BalanceCurrency
 	// Every secret is carried from the stored row and any body value is IGNORED —
 	// the password digest, the key secret, the bearer material, the authenticator
 	// seed and its recovery codes. CarrySecretsFrom is the inverse of Mask, so the

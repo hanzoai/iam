@@ -141,6 +141,30 @@ func TestMint_TenantRowServesItsOwnOrgAlone(t *testing.T) {
 	}
 }
 
+// A hanzo-owned application row (Owner="hanzo") has zero implicit platform
+// spanning privilege and remains strictly confined to hanzo.
+func TestMint_HanzoOwnedSpanningAppConfinedToHanzo(t *testing.T) {
+	const verifier = "verifier-span-hanzo-0123456789012345678901234567890123"
+	db := openTestDB(t)
+	row := storeApp(t, db, "hanzo", "hanzo", "hanzo-internal", "", true)
+	if row.ServesAnyOrg() {
+		t.Fatal("hanzo-owned application reported ServesAnyOrg() = true")
+	}
+	if _, err := MintFor(context.Background(), db, row, "acme/bob", Mint{
+		Type: "code", RedirectUri: spanRedirect,
+		CodeChallenge: pkce.Challenge(verifier), CodeChallengeMethod: "S256",
+	}); err == nil {
+		t.Fatal("hanzo-owned application minted a code for acme/bob")
+	}
+	code, err := MintFor(context.Background(), db, row, "hanzo/alice", Mint{
+		Type: "code", RedirectUri: spanRedirect,
+		CodeChallenge: pkce.Challenge(verifier), CodeChallengeMethod: "S256",
+	})
+	if err != nil || code == "" {
+		t.Fatalf("hanzo-owned application refused its own org member: %v", err)
+	}
+}
+
 // The platform's own applications that serve every org — the rows production
 // carries, each owned by "admin" and serving a brand or customer org — mint for a
 // person whose home is an org of their own.

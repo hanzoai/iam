@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -109,8 +110,8 @@ func loadRegistrar() *registrar {
 		return nil
 	}
 	r.Organization = strings.TrimSpace(r.Organization)
-	if r.Organization == "" || strings.ContainsAny(r.Organization, "/ ") {
-		slog.Error("iam: " + EnvRegistration + " names no organization; dynamic registration stays off")
+	if r.Organization == "" || strings.ContainsAny(r.Organization, "/ ") || policy.IsReservedOrg(r.Organization) {
+		slog.Error("iam: " + EnvRegistration + " names no usable organization; dynamic registration stays off")
 		return nil
 	}
 	if err := schema.CheckSigninUrl(r.SigninUrl); err != nil {
@@ -274,7 +275,7 @@ func newClient(reg *registrar, in clientMetadata) (*schema.Application, error) {
 
 	id := digestOf(reg.Organization, name, uris, grants, scopes)
 	a := &schema.Application{
-		Owner:        reg.Organization,
+		Owner:        policy.AdminOrg,
 		Name:         id,
 		ClientId:     id,
 		Organization: reg.Organization,
