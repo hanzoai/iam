@@ -19,12 +19,14 @@ import (
 	"strings"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/mfa/factor"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // webauthnCredentialId renders the (owner, name) pair as the orm row id so Get,
@@ -234,6 +236,29 @@ func deleteWebauthnCredential(db orm.DB) zip.TypedHandler[webauthnCredentialKey,
 		// the stored row names, the way filing one is.
 		if err := authz.AuthorizeUser(ctx, db, "DELETE", c.User); err != nil {
 			return nil, err
+		}
+		// Block removing the last passkey if doing so leaves the user non-compliant
+		// with their organization's mandatory 2FA policy.
+		if uOwner, uName, ok := strings.Cut(c.User, "/"); ok && uOwner != "" && uName != "" {
+			u, err := store.GetUserByName(ctx, db, uOwner, uName)
+			if err != nil {
+				return nil, zip.ErrInternal(err.Error())
+			}
+			if u != nil {
+				org, err := store.GetOrganizationByName(ctx, db, u.Owner)
+				if err != nil {
+					return nil, zip.ErrInternal(err.Error())
+				}
+				if factor.Mandatory(org, u) {
+					n, err := factor.PasskeyCount(ctx, db, u)
+					if err != nil {
+						return nil, zip.ErrInternal(err.Error())
+					}
+					if !factor.CanRemovePasskey(org, u, n-1) {
+						return nil, zip.ErrConflict("two-factor authentication is required by your organization; add another factor before removing your last passkey")
+					}
+				}
+			}
 		}
 		if err := c.DeleteCtx(ctx); err != nil {
 			return nil, zip.ErrInternal(err.Error())

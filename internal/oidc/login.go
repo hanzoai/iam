@@ -123,7 +123,7 @@ func loginHandler(db orm.DB) zip.Handler {
 		// answer. The principal comes from the challenge, never from the body.
 		if f.Username == "" && f.Password == "" {
 			if id := ReadChallenge(c, f.Challenge); id != "" {
-				return finishMfa(c, db, id, f)
+				return finishChallenge(c, db, id, f)
 			}
 			// SINGLE SIGN-ON. A code request carrying no credential but a LIVE session
 			// THIS IdP issued is a user who is already signed in asking for a grant to
@@ -200,6 +200,9 @@ func loginHandler(db orm.DB) zip.Handler {
 							_, user, _ = signedIn(c, db, nil, f.LoginHint, "")
 						}
 						if user != nil {
+							if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
+								return httpx.ErrCode(c, "two-factor authentication must be set up before signing in", CodeLoginRequired)
+							}
 							return resumeGrant(c, db, user, f)
 						}
 						return httpx.ErrCode(c, "please sign in first", CodeLoginRequired)
@@ -240,6 +243,9 @@ func loginHandler(db orm.DB) zip.Handler {
 						return httpx.ErrCode(c, "sign in again to continue", CodeLoginRequired)
 					}
 					if user != nil {
+						if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
+							return httpx.ErrCode(c, "two-factor authentication must be set up before signing in", CodeLoginRequired)
+						}
 						return resumeGrant(c, db, user, f)
 					}
 					return httpx.ErrCode(c, "please sign in first", CodeLoginRequired)
@@ -365,7 +371,7 @@ func afterFirstFactor(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, pro
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
-	gated, err := Gate(c, db, user, org, proven)
+	gated, err := gateWithLogin(c, db, user, org, proven, &f)
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
@@ -373,6 +379,20 @@ func afterFirstFactor(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, pro
 		return nil
 	}
 	return loginGrant(c, db, user, f)
+}
+
+// sessionNeedsEnroll reports whether an account holding a pre-existing browser
+// session is missing mandatory 2FA or flagged for password update and must
+// re-authenticate interactively.
+func sessionNeedsEnroll(ctx context.Context, db orm.DB, user *schema.User) (bool, error) {
+	if user != nil && user.NeedUpdatePassword {
+		return true, nil
+	}
+	org, err := store.GetOrganizationByName(ctx, db, user.Owner)
+	if err != nil {
+		return true, err
+	}
+	return factor.NeedsEnroll(ctx, db, org, user)
 }
 
 // verificationChannel names the factor a code delivered to identifier proves —

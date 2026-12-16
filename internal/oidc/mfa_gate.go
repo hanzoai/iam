@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"hanzo.ai/orm"
@@ -39,6 +41,10 @@ const (
 	// NextMfa — the user has factors; data2 carries the allowed ones and the client
 	// must post one back. NO code is minted with this answer.
 	NextMfa = "NextMfa"
+	// NeedUpdatePassword — the account is flagged needUpdatePassword=true and
+	// must set a fresh password via PUT /v1/iam/password before any session or
+	// token is issued.
+	NeedUpdatePassword = "NeedUpdatePassword"
 )
 
 // Gate is the second-factor decision — the ONE place a sign-in is held. It answers
@@ -55,26 +61,76 @@ const (
 // never offers it back. "" excludes nothing (a password proves none of the
 // offerable factors, and neither does a wallet signature).
 func Gate(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, verificationType string) (bool, error) {
+	return gateWithLogin(c, db, user, org, verificationType, nil)
+}
+
+func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, verificationType string, form *loginForm) (bool, error) {
 	ctx := c.Context()
 	now := nowFunc()
 
-	// The organization REQUIRES a factor this user has not enrolled: the answer is
-	// enrollment, not a challenge it could never answer.
-	if factor.Prompt(org, user) {
-		return true, httpx.Ok(c, RequiredMfa)
+	// The organization (or built-in mandatory 2FA policy for admin/hanzo)
+	// REQUIRES a factor this user has not enrolled: issue a tightly scoped,
+	// short-lived enrollment-only challenge so the user can enroll TOTP or a
+	// WebAuthn passkey and complete sign-in without receiving a full session or
+	// token beforehand.
+	missing, err := factor.RequiredFactors(ctx, db, org, user)
+	if err != nil {
+		return true, err
 	}
-	if !factor.Enabled(user) {
-		return false, nil
+	if len(missing) > 0 {
+		return true, mintEnrollResponse(c, db, user, missing, enrollPayload{
+			Source: "login",
+			Login:  sanitizeEnrollForm(form),
+		}, now)
+	}
+
+	mandatory := factor.Mandatory(org, user)
+	strongOnly := factor.StrongOnly(user)
+	if !factor.Enabled(user) && !mandatory {
+		return passwordGate(c, db, user, form, now)
+	}
+	// A user in a mandatory 2FA org who just proved a UV=true WebAuthn passkey
+	// and has no additional TOTP/SMS/Email factor enabled has satisfied 2FA.
+	if mandatory && verificationType == factor.WebAuthn && !factor.Enabled(user) {
+		return passwordGate(c, db, user, form, now)
 	}
 
 	// "Remember this device" — an open window on THIS device skips the factor.
 	if remembered(c, user, now) {
-		return false, nil
+		return passwordGate(c, db, user, form, now)
 	}
 
-	allow := allowList(user, org, verificationType)
+	hasPasskey := false
+	if mandatory {
+		n, err := factor.PasskeyCount(ctx, db, user)
+		if err != nil {
+			return true, err
+		}
+		hasPasskey = n > 0
+	}
+
+	allow := allowListFor(user, org, verificationType, strongOnly, hasPasskey)
 	if len(allow) == 0 {
-		return nothingToAsk(c, user, verificationType)
+		if mandatory {
+			if verificationType == factor.WebAuthn || verificationType == factor.App {
+				return passwordGate(c, db, user, form, now)
+			}
+			// E.g. single-factor SMS code login on an SMS-only account in a
+			// mandatory 2FA org: a lone SMS code is only one factor, so require
+			// enrolling TOTP or a WebAuthn passkey rather than waiving 2FA.
+			if verificationType == factor.SMS {
+				return true, mintEnrollResponse(c, db, user, []string{factor.App, factor.WebAuthn}, enrollPayload{
+					Source: "login",
+					Login:  sanitizeEnrollForm(form),
+				}, now)
+			}
+			return true, httpx.Err(c, "a second factor is required and none of yours can be used right now")
+		}
+		gated, err := nothingToAsk(c, db, user, verificationType, form, now)
+		if gated || err != nil {
+			return gated, err
+		}
+		return passwordGate(c, db, user, form, now)
 	}
 
 	// A delivered factor has to actually be delivered. Sending here — rather than
@@ -95,6 +151,54 @@ func Gate(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, ve
 	return true, httpx.Ok(c, NextMfa, allow)
 }
 
+// passwordGate diverts a sign-in when user.NeedUpdatePassword is set: mints a
+// short-lived KindPasswordChange challenge so the user sets a fresh password via
+// PUT /v1/iam/password before any session or token is issued.
+func passwordGate(c *zip.Ctx, db orm.DB, user *schema.User, form *loginForm, now time.Time) (bool, error) {
+	if user == nil || !user.NeedUpdatePassword {
+		return false, nil
+	}
+	return true, mintPasswordChangeResponse(c, db, user, passwordChangePayload{
+		Source: "login",
+		Login:  sanitizeEnrollForm(form),
+	}, now)
+}
+
+func mintPasswordChangeResponse(c *zip.Ctx, db orm.DB, user *schema.User, payload passwordChangePayload, now time.Time) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	id, err := MintChallengeTTL(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(raw), nil, enrollTTL, now)
+	if err != nil {
+		return err
+	}
+	SetChallengeTTL(c, id, enrollTTL)
+	return httpx.Ok(c, NeedUpdatePassword, map[string]any{
+		"challenge": id,
+		"expiresIn": int(enrollTTL / time.Second),
+	})
+}
+
+// mintEnrollResponse mints a KindEnroll challenge, sets the challenge cookie,
+// and answers RequiredMfa with data2 carrying the enrollment challenge metadata.
+func mintEnrollResponse(c *zip.Ctx, db orm.DB, user *schema.User, methods []string, payload enrollPayload, now time.Time) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	id, err := MintChallengeTTL(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(raw), methods, enrollTTL, now)
+	if err != nil {
+		return err
+	}
+	SetChallengeTTL(c, id, enrollTTL)
+	return httpx.Ok(c, RequiredMfa, map[string]any{
+		"challenge": id,
+		"methods":   methods,
+		"expiresIn": int(enrollTTL / time.Second),
+	})
+}
+
 // nothingToAsk decides a sign-in whose allow-list came out empty, which is THREE
 // different situations that must not collapse into one — the old `return false` waved
 // all three through:
@@ -112,9 +216,12 @@ func Gate(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, ve
 // Reports the same (gated, err) the gate does, so the third case can hand the sign-in
 // back rather than answering it. Returning "gated, no answer written" here left the
 // request hanging on an empty 200.
-func nothingToAsk(c *zip.Ctx, user *schema.User, verificationType string) (bool, error) {
+func nothingToAsk(c *zip.Ctx, db orm.DB, user *schema.User, verificationType string, form *loginForm, now time.Time) (bool, error) {
 	if !factor.Has(user, user.PreferredMfaType) {
-		return true, httpx.Ok(c, RequiredMfa)
+		return true, mintEnrollResponse(c, db, user, []string{factor.App, factor.WebAuthn}, enrollPayload{
+			Source: "login",
+			Login:  sanitizeEnrollForm(form),
+		}, now)
 	}
 	for _, t := range factor.Held(user) {
 		if t != verificationType {
@@ -133,6 +240,10 @@ func nothingToAsk(c *zip.Ctx, user *schema.User, verificationType string) (bool,
 //
 // Each carries the org's remember window so the client can offer "don't ask again".
 func allowList(user *schema.User, org *schema.Organization, verificationType string) []*schema.MfaProps {
+	return allowListFor(user, org, verificationType, false, false)
+}
+
+func allowListFor(user *schema.User, org *schema.Organization, verificationType string, strongOnly, hasPasskey bool) []*schema.MfaProps {
 	hours := 0
 	if org != nil {
 		hours = org.MfaRememberInHours
@@ -142,11 +253,22 @@ func allowList(user *schema.User, org *schema.Organization, verificationType str
 		if !p.Enabled || p.MfaType == verificationType {
 			continue
 		}
+		if strongOnly && p.MfaType != factor.App && p.MfaType != factor.SMS {
+			continue
+		}
 		if factor.Delivered(p.MfaType) && (factor.Destination(user, p.MfaType) == "" || !otp.DeliveryConfigured()) {
 			continue
 		}
 		p.MfaRememberInHours = hours
 		allow = append(allow, p)
+	}
+	if hasPasskey && verificationType != factor.WebAuthn {
+		allow = append(allow, &schema.MfaProps{
+			MfaType:            factor.WebAuthn,
+			Enabled:            true,
+			IsPreferred:        len(allow) == 0,
+			MfaRememberInHours: hours,
+		})
 	}
 	return allow
 }
@@ -208,6 +330,155 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 	return kept
 }
 
+// finishChallenge dispatches an outstanding login challenge: a KindEnroll
+// challenge completes sign-in ONLY after the user has enrolled and verified
+// their required 2FA factor; a KindPasswordChange challenge completes sign-in
+// ONLY after PUT /v1/iam/password has cleared NeedUpdatePassword; a KindMfa
+// challenge verifies the second factor.
+func finishChallenge(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
+	now := nowFunc()
+	if _, err := PeekChallenge(c.Context(), db, id, KindEnroll, now); err == nil {
+		return finishEnroll(c, db, id, f)
+	}
+	if _, err := PeekChallenge(c.Context(), db, id, KindPasswordChange, now); err == nil {
+		return finishPasswordChange(c, db, id, f)
+	}
+	return finishMfa(c, db, id, f)
+}
+
+var (
+	errEnrollIncomplete         = errors.New("two-factor authentication must be enrolled first")
+	errPasswordChangeIncomplete = errors.New("password must be updated before signing in")
+)
+
+// finishPasswordChange atomically burns a completed KindPasswordChange
+// challenge and completes the original sign-in.
+func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
+	ctx := c.Context()
+	now := nowFunc()
+
+	var user *schema.User
+	var p passwordChangePayload
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil {
+			return ErrChallenge
+		}
+		if ch.Used || ch.Kind != KindPasswordChange || now.Unix() > ch.ExpireIn {
+			return ErrChallenge
+		}
+		if ch.Payload != "" {
+			if err := json.Unmarshal([]byte(ch.Payload), &p); err != nil {
+				return ErrChallenge
+			}
+		}
+		if p.Source != "" && p.Source != "login" {
+			return ErrChallenge
+		}
+		if !p.Done {
+			return errPasswordChangeIncomplete
+		}
+		owner, name, ok := strings.Cut(ch.Subject, "/")
+		if !ok || owner == "" || name == "" {
+			return ErrChallenge
+		}
+		u, err := store.GetUserByName(ctx, tx, owner, name)
+		if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+			return ErrChallenge
+		}
+		if u.NeedUpdatePassword {
+			return errPasswordChangeIncomplete
+		}
+		ch.Used = true
+		if err := ch.UpdateCtx(ctx); err != nil {
+			return ErrChallenge
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	ClearChallenge(c)
+
+	resumeForm := f
+	if p.Login != nil {
+		resumeForm = *p.Login
+	}
+	return loginGrant(c, db, user, resumeForm)
+}
+
+// finishEnroll atomically burns a completed KindEnroll challenge and finishes
+// the original sign-in. It fails closed — without burning the challenge — if
+// the user has not yet enrolled and verified a required 2FA factor.
+func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
+	ctx := c.Context()
+	now := nowFunc()
+
+	var user *schema.User
+	var p enrollPayload
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil {
+			return ErrChallenge
+		}
+		if ch.Used || ch.Kind != KindEnroll || now.Unix() > ch.ExpireIn {
+			return ErrChallenge
+		}
+		if ch.Payload != "" {
+			if err := json.Unmarshal([]byte(ch.Payload), &p); err != nil {
+				return ErrChallenge
+			}
+		}
+		if p.Source != "" && p.Source != "login" {
+			return ErrChallenge
+		}
+		if !p.Enrolled {
+			return errEnrollIncomplete
+		}
+		owner, name, ok := strings.Cut(ch.Subject, "/")
+		if !ok || owner == "" || name == "" {
+			return ErrChallenge
+		}
+		u, err := store.GetUserByName(ctx, tx, owner, name)
+		if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+			return ErrChallenge
+		}
+		org, err := store.GetOrganizationByName(ctx, tx, u.Owner)
+		if err != nil {
+			return err
+		}
+		needs, err := factor.NeedsEnroll(ctx, tx, org, u)
+		if err != nil {
+			return err
+		}
+		if needs {
+			return errEnrollIncomplete
+		}
+		ch.Used = true
+		if err := ch.UpdateCtx(ctx); err != nil {
+			return ErrChallenge
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	ClearChallenge(c)
+
+	resumeForm := f
+	if p.Login != nil {
+		resumeForm = *p.Login
+	}
+	if gated, err := passwordGate(c, db, user, &resumeForm, nowFunc()); err != nil {
+		return httpx.Err(c, err.Error())
+	} else if gated {
+		return nil
+	}
+	return loginGrant(c, db, user, resumeForm)
+}
+
 // finishMfa answers an outstanding challenge. The user is loaded from the
 // CHALLENGE's subject — never from the request — so a body naming another account
 // cannot redirect the ceremony. The right answer spends the challenge, so a passcode
@@ -224,6 +495,11 @@ func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		if err := remember(c, db, user); err != nil {
 			return httpx.Err(c, err.Error())
 		}
+	}
+	if gated, err := passwordGate(c, db, user, &f, nowFunc()); err != nil {
+		return httpx.Err(c, err.Error())
+	} else if gated {
+		return nil
 	}
 	return loginGrant(c, db, user, f)
 }

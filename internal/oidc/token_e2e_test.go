@@ -166,6 +166,7 @@ func mustGenRSA(t *testing.T) *rsa.PrivateKey {
 func TestMain(m *testing.M) {
 	os.Setenv("IAM_ISSUER", "https://hanzo.id")
 	os.Setenv(EnvTenantIssuer, "https://hanzo.ai")
+	os.Setenv("IAM_REQUIRE_2FA_ORGS", "")
 	for _, k := range []string{"IAM_ISSUER_MAP", "IAM_FEDERATION_ORIGIN_MAP", "IAM_FEDERATION_ORIGIN", "IAM_DEV_HOST_RELATIVE"} {
 		os.Unsetenv(k)
 	}

@@ -51,6 +51,7 @@ import (
 
 	"hanzo.ai/iam/internal/authz"
 	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/internal/sessions"
@@ -109,6 +110,7 @@ type setupReq struct {
 	MfaType  string `json:"mfaType"`
 	Secret   string `json:"secret"`
 	Passcode string `json:"passcode"`
+	Force    bool   `json:"force"`
 }
 
 // target resolves the (owner, name) an MFA request addresses and authorizes it:
@@ -130,8 +132,14 @@ func target(c *zip.Ctx, db orm.DB, req *setupReq) (owner, name string, err error
 	if !self && !authz.Can(c.Context(), "PUT", "users", owner, name) {
 		return "", "", zip.ErrForbidden("forbidden")
 	}
-	if err := users.Authorize(c.Context(), owner); err != nil {
-		return "", "", err
+	// When an admin-org user completes self-enrollment via a scoped KindEnroll
+	// challenge, the Guard intentionally withholds Sudo so the challenge cannot
+	// touch any other account; self-enrollment of their own MFA is permitted,
+	// while any non-self target still requires full SuperAdmin standing.
+	if !(self && oidc.EnrollChallengeFrom(c.Context()) != nil) {
+		if err := users.Authorize(c.Context(), owner); err != nil {
+			return "", "", err
+		}
 	}
 	// A second factor is how the account signs in, so another account's is
 	// changed only under users.Credentials.
@@ -164,6 +172,9 @@ func initiate(db orm.DB) zip.Handler {
 			return err
 		}
 		mfaType := factorOf(&req)
+		if enrollCh := oidc.EnrollChallengeFrom(c.Context()); enrollCh != nil && !oidc.EnrollOffers(enrollCh, mfaType) {
+			return c.JSON(http.StatusBadRequest, errResp("that factor does not satisfy the organization's two-factor requirement"))
+		}
 		u, err := load(c, db, owner, name)
 		if err != nil || u == nil {
 			return err
@@ -216,6 +227,10 @@ func enable(db orm.DB) zip.Handler {
 			return err
 		}
 		mfaType := factorOf(&req)
+		enrollCh := oidc.EnrollChallengeFrom(c.Context())
+		if enrollCh != nil && !oidc.EnrollOffers(enrollCh, mfaType) {
+			return c.JSON(http.StatusBadRequest, errResp("that factor does not satisfy the organization's two-factor requirement"))
+		}
 		u, err := load(c, db, owner, name)
 		if err != nil || u == nil {
 			return err
@@ -270,6 +285,13 @@ func enable(db orm.DB) zip.Handler {
 		if len(plain) > 0 {
 			data["recoveryCodes"] = plain
 		}
+		if enrollCh != nil {
+			if err := oidc.MarkEnrollComplete(c.Context(), db, enrollCh.Name); err != nil {
+				return c.JSON(500, errResp("server_error"))
+			}
+			data["enrolled"] = true
+			data["challenge"] = enrollCh.Name
+		}
 		return c.JSON(200, okData(data))
 	}
 }
@@ -299,6 +321,29 @@ func disable(db orm.DB) zip.Handler {
 		drop := factor.Types
 		if t := strings.TrimSpace(req.MfaType); t != "" {
 			drop = []string{t}
+		}
+		after := *u
+		for _, t := range drop {
+			factor.Remove(&after, t)
+		}
+		// Block disabling/removing the last required 2FA factor when the user's
+		// organization enforces mandatory 2FA (via IAM_REQUIRE_2FA_ORGS or
+		// Organization/User MfaItems). Only a SuperAdmin explicitly resetting
+		// ANOTHER user's account with force=true may break-glass.
+		org, err := store.GetOrganizationByName(c.Context(), db, u.Owner)
+		if err != nil {
+			return c.JSON(500, errResp("server_error"))
+		}
+		needs, err := factor.NeedsEnroll(c.Context(), db, org, &after)
+		if err != nil {
+			return c.JSON(500, errResp("server_error"))
+		}
+		if needs {
+			p, _ := principal.From(c.Context())
+			self := p != nil && owner == p.Org && name == p.User
+			if self || !authz.IsSuper(c.Context()) || !req.Force {
+				return c.JSON(http.StatusConflict, errResp("two-factor authentication is required by your organization; add another factor before removing this one"))
+			}
 		}
 		for _, t := range drop {
 			factor.Remove(u, t)

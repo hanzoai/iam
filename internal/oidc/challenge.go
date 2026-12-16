@@ -5,14 +5,19 @@ package oidc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"hanzo.ai/orm"
 	fiber "zap-proto.io/fiber/v3"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // The login-challenge lifecycle: the ONE primitive for a sign-in that has proven
@@ -32,11 +37,26 @@ import (
 // already known.
 const challengeTTL = 5 * time.Minute
 
+// enrollTTL bounds a mandatory-2FA enrollment ceremony — long enough to install
+// an authenticator app or tap a passkey, short enough that an abandoned sign-in
+// is never a standing credential.
+const enrollTTL = 10 * time.Minute
+
 // The challenge kinds. Each names the proof still outstanding, and a taker demands
 // its own kind: a challenge minted for one purpose must never satisfy another.
 const (
 	KindMfa        = "mfa"
 	KindFederation = "federation"
+	// KindEnroll is a tightly scoped, short-lived enrollment-only challenge minted
+	// when a user subject to mandatory 2FA authenticates with their primary factor
+	// but has not yet enrolled a required second factor. It permits ONLY calling
+	// the MFA setup/enable endpoints or WebAuthn passkey registration, and only
+	// after verifying their first 2FA factor can it be redeemed for a full grant.
+	KindEnroll = "mfa-enroll"
+	// KindPasswordChange is a short-lived challenge minted when a user with
+	// NeedUpdatePassword=true finishes primary auth + 2FA and must set a fresh
+	// password via PUT /v1/iam/password before any session or token is issued.
+	KindPasswordChange = "password-change"
 	// The two WebAuthn ceremonies (webauthn.go). They are separate kinds because
 	// they prove different things and must never substitute for one another: a
 	// challenge minted to ENROLL a passkey, answered as a SIGN-IN, would be a
@@ -64,6 +84,11 @@ const challengeOwner = "admin"
 // for the MFA gate; offered is the set of second factors that may answer it. now is
 // injected for testability.
 func MintChallenge(ctx context.Context, db orm.DB, kind, subject, payload string, offered []string, now time.Time) (string, error) {
+	return MintChallengeTTL(ctx, db, kind, subject, payload, offered, challengeTTL, now)
+}
+
+// MintChallengeTTL persists a fresh challenge with an explicit lifetime ttl.
+func MintChallengeTTL(ctx context.Context, db orm.DB, kind, subject, payload string, offered []string, ttl time.Duration, now time.Time) (string, error) {
 	id, err := newOpaqueToken()
 	if err != nil {
 		return "", err
@@ -76,12 +101,50 @@ func MintChallenge(ctx context.Context, db orm.DB, kind, subject, payload string
 	c.Subject = subject
 	c.Payload = payload
 	c.Offered = offered
-	c.ExpireIn = now.Add(challengeTTL).Unix()
+	c.ExpireIn = now.Add(ttl).Unix()
 	c.SetId(challengeOwner + "/" + id)
 	if err := c.CreateCtx(ctx); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// PeekChallenge loads a live (unspent, unexpired, matching-kind) challenge
+// without burning it. Used across multi-step enrollment ceremonies (initiate ->
+// enable -> login completion).
+func PeekChallenge(ctx context.Context, db orm.DB, id, kind string, now time.Time) (*schema.LoginChallenge, error) {
+	if id == "" || strings.Contains(id, ".") {
+		return nil, ErrChallenge
+	}
+	c, err := orm.Get[schema.LoginChallenge](db, challengeOwner+"/"+id)
+	if err != nil {
+		return nil, ErrChallenge
+	}
+	if c.Used || c.Kind != kind || now.Unix() > c.ExpireIn {
+		return nil, ErrChallenge
+	}
+	return c, nil
+}
+
+// UpdateChallengePayload atomically updates a live challenge's payload under a
+// row lock without burning it.
+func UpdateChallengePayload(ctx context.Context, db orm.DB, id, kind string, now time.Time, fn func(*schema.LoginChallenge) error) error {
+	if id == "" || strings.Contains(id, ".") {
+		return ErrChallenge
+	}
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		c, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil {
+			return ErrChallenge
+		}
+		if c.Used || c.Kind != kind || now.Unix() > c.ExpireIn {
+			return ErrChallenge
+		}
+		if err := fn(c); err != nil {
+			return err
+		}
+		return c.UpdateCtx(ctx)
+	})
 }
 
 // TakeChallenge resolves and atomically SPENDS a challenge of the given kind,
@@ -138,11 +201,16 @@ const challengeCookie = "__Host-hanzo_challenge"
 // it while refusing a cross-site one; the MaxAge matches the row's TTL so the
 // browser forgets it exactly when the server does.
 func SetChallenge(c *zip.Ctx, id string) {
+	SetChallengeTTL(c, id, challengeTTL)
+}
+
+// SetChallengeTTL writes the challenge cookie with an explicit lifetime ttl.
+func SetChallengeTTL(c *zip.Ctx, id string, ttl time.Duration) {
 	c.Fiber().Cookie(&fiber.Cookie{
 		Name:     challengeCookie,
 		Value:    id,
 		Path:     "/",
-		MaxAge:   int(challengeTTL / time.Second),
+		MaxAge:   int(ttl / time.Second),
 		HTTPOnly: true,
 		Secure:   true,
 		SameSite: fiber.CookieSameSiteLaxMode,
@@ -173,4 +241,152 @@ func ReadChallenge(c *zip.Ctx, fromBody string) string {
 		return fromBody
 	}
 	return c.Fiber().Cookies(challengeCookie)
+}
+
+// enrollPayload is the server-pinned state carried by a KindEnroll challenge.
+// It remembers the original non-credential authorize request and whether a
+// strong 2FA factor was actually enrolled and verified during THIS ceremony.
+type enrollPayload struct {
+	Source   string           `json:"source"`             // "login" | "federation"
+	Login    *loginForm       `json:"login,omitempty"`    // sanitized authorize passthrough (no password/code)
+	Fed      *fedResumeParams `json:"fed,omitempty"`      // original federated authorize params
+	Enrolled bool             `json:"enrolled,omitempty"` // set true only after verified factor enrollment
+}
+
+// sanitizeEnrollForm strips all credential fields from f, preserving only the
+// OAuth/device grant routing parameters needed to finish sign-in after enrollment.
+func sanitizeEnrollForm(f *loginForm) *loginForm {
+	if f == nil {
+		return nil
+	}
+	return &loginForm{
+		Application:         f.Application,
+		Organization:        f.Organization,
+		Type:                f.Type,
+		UserCode:            f.UserCode,
+		Deny:                f.Deny,
+		ClientId:            f.ClientId,
+		RedirectUri:         f.RedirectUri,
+		State:               f.State,
+		Scope:               f.Scope,
+		Nonce:               f.Nonce,
+		CodeChallenge:       f.CodeChallenge,
+		CodeChallengeMethod: f.CodeChallengeMethod,
+		Resource:            f.Resource,
+	}
+}
+
+type enrollCtxKey struct{}
+
+// WithEnrollChallenge attaches a verified KindEnroll challenge to ctx.
+func WithEnrollChallenge(ctx context.Context, ch *schema.LoginChallenge) context.Context {
+	return context.WithValue(ctx, enrollCtxKey{}, ch)
+}
+
+// EnrollChallengeFrom returns the KindEnroll challenge attached to ctx, or nil.
+func EnrollChallengeFrom(ctx context.Context) *schema.LoginChallenge {
+	ch, _ := ctx.Value(enrollCtxKey{}).(*schema.LoginChallenge)
+	return ch
+}
+
+// EnrollOffers reports whether ch permits enrolling mfaType.
+func EnrollOffers(ch *schema.LoginChallenge, mfaType string) bool {
+	return ch != nil && offers(ch, mfaType)
+}
+
+// ResolveEnrollChallenge authenticates an enrollment-only challenge token from
+// Authorization: Bearer <id>, X-MFA-Challenge, a non-forgeable challenge cookie,
+// or the JSON body's "challenge" field. The returned user is always resolved
+// from ch.Subject on the server — never from any request parameter.
+func ResolveEnrollChallenge(c *zip.Ctx, db orm.DB) (*schema.User, *schema.LoginChallenge, error) {
+	ctx := c.Context()
+	now := nowFunc()
+	id := enrollTokenFrom(c)
+	if id == "" {
+		return nil, nil, ErrChallenge
+	}
+	ch, err := PeekChallenge(ctx, db, id, KindEnroll, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	owner, name, ok := strings.Cut(ch.Subject, "/")
+	if !ok || owner == "" || name == "" {
+		return nil, nil, ErrChallenge
+	}
+	u, err := store.GetUserByName(ctx, db, owner, name)
+	if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+		return nil, nil, ErrChallenge
+	}
+	return u, ch, nil
+}
+
+// enrollTokenFrom extracts a candidate KindEnroll id from explicit credentials
+// first (Bearer, X-MFA-Challenge, JSON body "challenge"), falling back to the
+// browser challenge cookie only when the request is not cross-site forgeable.
+func enrollTokenFrom(c *zip.Ctx) string {
+	if b := httpx.Bearer(c); b != "" && !strings.Contains(b, ".") {
+		return b
+	}
+	if h := strings.TrimSpace(c.Header("X-MFA-Challenge")); h != "" {
+		return h
+	}
+	if body := c.Body(); len(body) > 0 {
+		var probe struct {
+			Challenge string `json:"challenge"`
+		}
+		if json.Unmarshal(body, &probe) == nil && strings.TrimSpace(probe.Challenge) != "" {
+			return strings.TrimSpace(probe.Challenge)
+		}
+	}
+	if ck := c.Fiber().Cookies(challengeCookie); ck != "" {
+		if !sessions.Forgeable(sessions.RequestOf(c.Fiber())) {
+			return ck
+		}
+	}
+	return ""
+}
+
+// passwordChangePayload is the server-pinned state carried by a
+// KindPasswordChange challenge.
+type passwordChangePayload struct {
+	Source string           `json:"source"`          // "login" | "federation"
+	Login  *loginForm       `json:"login,omitempty"` // sanitized authorize passthrough
+	Fed    *fedResumeParams `json:"fed,omitempty"`   // original federated authorize params
+	Done   bool             `json:"done,omitempty"`  // set true once PUT /v1/iam/password updates password
+}
+
+// MarkPasswordChangeComplete records on a live KindPasswordChange challenge
+// that the user has set a fresh password during this ceremony.
+func MarkPasswordChangeComplete(ctx context.Context, db orm.DB, id string) error {
+	return UpdateChallengePayload(ctx, db, id, KindPasswordChange, nowFunc(), func(ch *schema.LoginChallenge) error {
+		var p passwordChangePayload
+		if ch.Payload != "" {
+			_ = json.Unmarshal([]byte(ch.Payload), &p)
+		}
+		p.Done = true
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		ch.Payload = string(raw)
+		return nil
+	})
+}
+
+// MarkEnrollComplete records on a live KindEnroll challenge that the user has
+// enrolled and verified a required 2FA factor during this ceremony.
+func MarkEnrollComplete(ctx context.Context, db orm.DB, id string) error {
+	return UpdateChallengePayload(ctx, db, id, KindEnroll, nowFunc(), func(ch *schema.LoginChallenge) error {
+		var p enrollPayload
+		if ch.Payload != "" {
+			_ = json.Unmarshal([]byte(ch.Payload), &p)
+		}
+		p.Enrolled = true
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		ch.Payload = string(raw)
+		return nil
+	})
 }
