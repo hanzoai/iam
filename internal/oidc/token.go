@@ -349,7 +349,11 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
-	resp, err := machineToken(ctx, db, c, app, iss, forgeScoped(app, param(c, "scope")), resourceOf(c), "cc", now)
+	scope, err := machineScope(app, param(c, "scope"))
+	if err != nil {
+		return tokenError(c, 400, "invalid_scope", err.Error())
+	}
+	resp, err := machineToken(ctx, db, c, app, iss, scope, resourceOf(c), "cc", now)
 	if err != nil {
 		return mintError(c, err)
 	}

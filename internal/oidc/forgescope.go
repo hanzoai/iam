@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"errors"
 	"strings"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -59,4 +60,55 @@ func forgeScoped(app *schema.Application, scope string) string {
 		out = append(out, s)
 	}
 	return strings.Join(out, " ")
+}
+
+// machineScope resolves the OAuth scope for a machine grant (client_credentials
+// or jwt-bearer workload) against the application's declared Scopes.
+//
+// When an application declares no Scopes, legacy forgeScoped behavior applies
+// so existing unrestricted service identities continue unchanged.
+// When an application declares Scopes, those scopes are its hard ceiling:
+//   - omitting `scope` defaults to the application's declared scopes (RFC 6749 §3.3)
+//     so a caller cannot escape restriction by leaving `scope` empty;
+//   - requesting scopes narrows strictly to the held subset (read:X admitted
+//     under held write:X); requesting only unheld scopes fails closed.
+func machineScope(app *schema.Application, asked string) (string, error) {
+	var declared []string
+	held := map[string]bool{}
+	if app != nil {
+		for _, s := range app.Scopes {
+			if s == nil {
+				continue
+			}
+			name := strings.TrimSpace(s.Name)
+			if name == "" || held[name] {
+				continue
+			}
+			held[name] = true
+			declared = append(declared, name)
+		}
+	}
+	if len(declared) == 0 {
+		return forgeScoped(app, asked), nil
+	}
+	fields := strings.Fields(asked)
+	if len(fields) == 0 {
+		return strings.Join(declared, " "), nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range fields {
+		if seen[s] {
+			continue
+		}
+		if !held[s] && !(strings.HasPrefix(s, "read:") && held["write:"+s[len("read:"):]]) {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return "", errors.New("requested scope is not permitted for this application")
+	}
+	return strings.Join(out, " "), nil
 }
