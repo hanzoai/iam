@@ -509,6 +509,52 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 	return loginGrant(c, db, user, resumeForm)
 }
 
+// resendMfa sends the delivered factor's code for an OPEN KindMfa challenge
+// again, and answers NextMfa with the offer as it now stands.
+//
+// The challenge is peeked, never taken: nothing is proven and nothing is spent, so
+// the code that arrives still answers the same challenge through finishMfa. The
+// account comes from the challenge's subject, never from the body, for the same
+// reason the finish reads it there. The offer is rebuilt from the challenge's own
+// list — the factors the gate offered when it held the sign-in — so a resend can
+// never widen what was offered; deliver then drops the factor whose send failed,
+// exactly as the gate does, and a code already in flight keeps it.
+//
+// Before this there was no way to ask for the code again: a text that never
+// arrived left the person on a screen that said one had been sent, with nothing
+// to do but start over.
+func resendMfa(c *zip.Ctx, db orm.DB, id string) error {
+	ctx := c.Context()
+	now := nowFunc()
+	ch, err := PeekChallenge(ctx, db, id, KindMfa, now)
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	owner, name, _ := strings.Cut(ch.Subject, "/")
+	user, err := store.GetUserByName(ctx, db, owner, name)
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	if user == nil {
+		return httpx.Err(c, ErrChallenge.Error())
+	}
+	offered := make(map[string]bool, len(ch.Offered))
+	for _, t := range ch.Offered {
+		offered[t] = true
+	}
+	allow := make([]*schema.MfaProps, 0, len(ch.Offered))
+	for _, p := range factor.AllProps(user) {
+		if offered[p.MfaType] {
+			allow = append(allow, p)
+		}
+	}
+	allow = deliver(c, db, user, allow, now)
+	if len(allow) == 0 {
+		return httpx.Err(c, "a second factor is required and its code could not be sent")
+	}
+	return httpx.Ok(c, NextMfa, allow)
+}
+
 // finishMfa answers an outstanding challenge. The user is loaded from the
 // CHALLENGE's subject — never from the request — so a body naming another account
 // cannot redirect the ceremony. The right answer spends the challenge, so a passcode

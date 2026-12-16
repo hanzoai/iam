@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"hanzo.ai/orm"
 	"github.com/pquerna/otp/totp"
+	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/mfa/factor"
@@ -727,5 +727,85 @@ func TestEmailOnlyAccountIsNotAskedTwice(t *testing.T) {
 	}
 	if code, _ := m["data"].(string); code == "" || code == NextMfa || code == RequiredMfa {
 		t.Fatalf("data = %#v, want an authorization code — the factor that was already proven was demanded again", m["data"])
+	}
+}
+
+// TestTextedFactorCanBeSentAgain — the screen that said "we sent a code" had no
+// way to ask for another. A resend names the open challenge and nothing else: it
+// proves nothing, spends nothing, sends the code again over the factor the gate
+// chose, and answers the same NextMfa, so the code that then arrives still
+// finishes the same challenge. Inside the resend interval the code already in
+// flight is kept and the factor stays on offer rather than being dropped.
+func TestTextedFactorCanBeSentAgain(t *testing.T) {
+	db := openTestDB(t)
+	app := newApp(t, db)
+	f := &fakeSender{}
+	bindSender(t, f)
+	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret"})
+	seedUser(t, db, "dana", "dana@hanzo.ai", "pw")
+	u := userRow(t, db, "dana")
+	u.Phone = "+14155550199"
+	factor.Add(u, factor.SMS, "")
+	if err := factor.Prefer(u, factor.SMS); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := do(t, app, jsonReq("POST", PathLogin, map[string]string{
+		"organization": "hanzo", "username": "dana", "password": "pw", "type": "code", "clientId": "hanzo-app",
+	}))
+	if m := decode(t, body); m["data"] != NextMfa {
+		t.Fatalf("data = %#v, want %q", m["data"], NextMfa)
+	}
+	if len(f.sent) != 1 {
+		t.Fatalf("the challenge sent %d messages, want 1", len(f.sent))
+	}
+	challenge := challengeOf(t, resp)
+
+	// Asked again inside the interval: the first code is kept (nothing new is sent),
+	// the factor is still offered, and the challenge is still open.
+	_, body2 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge, "resend": true,
+	}))
+	m2 := decode(t, body2)
+	if m2["data"] != NextMfa {
+		t.Fatalf("resend answered %#v, want %q: %v", m2["data"], NextMfa, m2["msg"])
+	}
+	if list, _ := m2["data2"].([]any); len(list) != 1 {
+		t.Fatalf("resend dropped the texted factor inside the interval: %#v", m2["data2"])
+	}
+	if len(f.sent) != 1 {
+		t.Fatalf("a resend inside the interval sent %d messages, want the first to stand", len(f.sent))
+	}
+	if tokens(t, db) != 0 {
+		t.Fatal("a resend minted a token")
+	}
+
+	// Asked again after the interval: a fresh code goes out, and it answers the SAME
+	// challenge.
+	nowFunc = func() time.Time { return time.Now().Add(otp.ResendInterval + time.Second) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	_, body3 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge, "resend": true,
+	}))
+	if m3 := decode(t, body3); m3["data"] != NextMfa {
+		t.Fatalf("second resend answered %#v, want %q: %v", m3["data"], NextMfa, m3["msg"])
+	}
+	if len(f.sent) != 2 {
+		t.Fatalf("a resend after the interval sent %d messages in all, want 2", len(f.sent))
+	}
+	code := codeIn(t, f.sent[1].Body)
+	_, body4 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge,
+		"mfaType": factor.SMS, "passcode": code,
+	}))
+	m4 := decode(t, body4)
+	if m4["status"] != "ok" {
+		t.Fatalf("the resent code was refused: %v", m4["msg"])
+	}
+	if got, _ := m4["data"].(string); got == "" || got == NextMfa {
+		t.Fatalf("data = %#v, want an authorization code", m4["data"])
 	}
 }
