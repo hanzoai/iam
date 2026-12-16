@@ -422,16 +422,12 @@ func completeFederationSignIn(c *zip.Ctx, db orm.DB, app *schema.Application, pr
 	}
 	mandatory := factor.Mandatory(org, user)
 	strongOnly := factor.StrongOnly(user)
-	hasPasskey := false
-	if mandatory {
+	if (factor.Enabled(user) || mandatory) && !remembered(c, user, now) {
 		n, err := factor.PasskeyCount(ctx, db, user)
 		if err != nil {
 			return fedFault(c, st, "passkeys for "+user.Owner+"/"+user.Name, err)
 		}
-		hasPasskey = n > 0
-	}
-	if (factor.Enabled(user) || mandatory) && !remembered(c, user, now) {
-		return federationChallenge(c, db, st, user, p, org, strongOnly, hasPasskey, now)
+		return federationChallenge(c, db, st, user, p, org, strongOnly, n > 0, now)
 	}
 	if user.NeedUpdatePassword {
 		return federationPasswordChange(c, db, st, user, p, now)

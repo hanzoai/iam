@@ -15,6 +15,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	wan "github.com/go-webauthn/webauthn/webauthn"
 	"hanzo.ai/orm"
+	fiber "zap-proto.io/fiber/v3"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
@@ -227,6 +228,35 @@ func count(ctx context.Context, db orm.DB, user *schema.User, cred *wan.Credenti
 	_ = row.UpdateCtx(ctx)
 }
 
+// webauthnAssertCookie holds an in-flight second-factor WebAuthn assertion
+// challenge separately from challengeCookie so cancelling a passkey prompt does
+// not clobber the active KindMfa/KindFederation challenge.
+const webauthnAssertCookie = "__Host-hanzo_webauthn"
+
+func setWebauthnAssertCookie(c *zip.Ctx, id string) {
+	c.Fiber().Cookie(&fiber.Cookie{
+		Name:     webauthnAssertCookie,
+		Value:    id,
+		Path:     "/",
+		MaxAge:   int(challengeTTL / time.Second),
+		HTTPOnly: true,
+		Secure:   true,
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
+}
+
+func clearWebauthnAssertCookie(c *zip.Ctx) {
+	c.Fiber().Cookie(&fiber.Cookie{
+		Name:     webauthnAssertCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HTTPOnly: true,
+		Secure:   true,
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
+}
+
 // hold files the ceremony's own state — the library session, which carries the
 // challenge bytes, the relying party id, the allowed credentials and the user
 // verification requirement — on a single-use LoginChallenge row, and hands the
@@ -247,7 +277,11 @@ func holdWithOffered(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *w
 	if err != nil {
 		return err
 	}
-	SetChallenge(c, id)
+	if kind == KindAssert && len(offered) == 2 {
+		setWebauthnAssertCookie(c, id)
+	} else {
+		SetChallenge(c, id)
+	}
 	return nil
 }
 
@@ -262,11 +296,26 @@ func holdWithOffered(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *w
 func resume(c *zip.Ctx, db orm.DB, kind string) (*schema.User, wan.SessionData, []string, error) {
 	ctx := c.Context()
 	var s wan.SessionData
-	ch, err := TakeChallenge(ctx, db, ReadChallenge(c, ""), kind, nowFunc())
+	id := ""
+	usedWebauthnCookie := false
+	if kind == KindAssert {
+		if ck := c.Fiber().Cookies(webauthnAssertCookie); ck != "" {
+			id = ck
+			usedWebauthnCookie = true
+		}
+	}
+	if id == "" {
+		id = ReadChallenge(c, "")
+	}
+	ch, err := TakeChallenge(ctx, db, id, kind, nowFunc())
 	if err != nil {
 		return nil, s, nil, err
 	}
-	ClearChallenge(c)
+	if usedWebauthnCookie {
+		clearWebauthnAssertCookie(c)
+	} else {
+		ClearChallenge(c)
+	}
 	if err := json.Unmarshal([]byte(ch.Payload), &s); err != nil {
 		return nil, s, nil, ErrChallenge
 	}
@@ -535,6 +584,7 @@ func assertFinish(db orm.DB) zip.Handler {
 			if err != nil || parent.Subject != user.Owner+"/"+user.Name {
 				return httpx.Err(c, ErrChallenge.Error())
 			}
+			ClearChallenge(c)
 			if parentKind == KindFederation {
 				var p fedResumeParams
 				if err := json.Unmarshal([]byte(parent.Payload), &p); err != nil {
@@ -568,6 +618,11 @@ func assertFinish(db orm.DB) zip.Handler {
 			af := assertForm(c)
 			if done, err := enrollAfterProof(c, db, user, parent, enrollPayload{Source: "login", Login: sanitizeEnrollForm(&af)}, nowFunc()); done || err != nil {
 				return err
+			}
+			if c.Query("enableMfaRemember") == "true" {
+				if err := remember(c, db, user); err != nil {
+					return httpx.Err(c, err.Error())
+				}
 			}
 			if gated, err := passwordGate(c, db, user, &af, nowFunc()); err != nil {
 				return httpx.Err(c, err.Error())

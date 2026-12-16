@@ -113,14 +113,11 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 		return passwordGate(c, db, user, form, now)
 	}
 
-	hasPasskey := false
-	if mandatory {
-		n, err := factor.PasskeyCount(ctx, db, user)
-		if err != nil {
-			return true, err
-		}
-		hasPasskey = n > 0
+	n, err := factor.PasskeyCount(ctx, db, user)
+	if err != nil {
+		return true, err
 	}
+	hasPasskey := n > 0
 
 	allow := allowListFor(user, org, verificationType, strongOnly, hasPasskey)
 	if len(allow) == 0 && mandatory && verificationType == factor.SMS {
@@ -253,6 +250,13 @@ func nothingToAsk(c *zip.Ctx, db orm.DB, user *schema.User, verificationType str
 		}
 	}
 	if !factor.Has(user, user.PreferredMfaType) {
+		if user.PreferredMfaType == factor.WebAuthn {
+			if n, err := factor.PasskeyCount(c.Context(), db, user); err != nil {
+				return true, err
+			} else if n > 0 {
+				return false, nil
+			}
+		}
 		return true, mintEnrollResponse(c, db, user, []string{factor.App, factor.WebAuthn}, enrollPayload{
 			Source: "login",
 			Login:  sanitizeEnrollForm(form),
@@ -278,7 +282,7 @@ func allowListFor(user *schema.User, org *schema.Organization, verificationType 
 	if org != nil {
 		hours = org.MfaRememberInHours
 	}
-	allow := []*schema.MfaProps{}
+	byType := make(map[string]*schema.MfaProps, 4)
 	for _, p := range factor.AllProps(user) {
 		if !p.Enabled || p.MfaType == verificationType {
 			continue
@@ -290,15 +294,32 @@ func allowListFor(user *schema.User, org *schema.Organization, verificationType 
 			continue
 		}
 		p.MfaRememberInHours = hours
-		allow = append(allow, p)
+		byType[p.MfaType] = p
 	}
 	if hasPasskey && verificationType != factor.WebAuthn {
-		allow = append(allow, &schema.MfaProps{
+		byType[factor.WebAuthn] = &schema.MfaProps{
 			MfaType:            factor.WebAuthn,
 			Enabled:            true,
-			IsPreferred:        len(allow) == 0,
+			IsPreferred:        user != nil && user.PreferredMfaType == factor.WebAuthn,
 			MfaRememberInHours: hours,
-		})
+		}
+	}
+	order := []string{factor.WebAuthn, factor.App, factor.SMS, factor.Email}
+	allow := make([]*schema.MfaProps, 0, len(byType))
+	if user != nil && user.PreferredMfaType != "" {
+		if p, ok := byType[user.PreferredMfaType]; ok {
+			p.IsPreferred = true
+			allow = append(allow, p)
+			delete(byType, user.PreferredMfaType)
+		}
+	}
+	for _, t := range order {
+		if p, ok := byType[t]; ok {
+			allow = append(allow, p)
+		}
+	}
+	if len(allow) == 1 {
+		allow[0].IsPreferred = true
 	}
 	return allow
 }
