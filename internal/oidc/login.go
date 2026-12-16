@@ -87,6 +87,10 @@ type loginForm struct {
 	RecoveryCode      string `json:"recoveryCode"`
 	EnableMfaRemember bool   `json:"enableMfaRemember"`
 	Challenge         string `json:"challenge"`
+	// Resend asks for the open challenge's delivered code to be sent again. It
+	// answers nothing: the challenge stays open, no factor is proven, and the reply
+	// is the same NextMfa the gate first gave, so the screen can stay where it is.
+	Resend bool `json:"resend"`
 }
 
 // typeDeviceDeny is the login verb that refuses a device authorization. It is a
@@ -123,6 +127,9 @@ func loginHandler(db orm.DB) zip.Handler {
 		// answer. The principal comes from the challenge, never from the body.
 		if f.Username == "" && f.Password == "" {
 			if id := ReadChallenge(c, f.Challenge); id != "" {
+				if f.Resend {
+					return resendMfa(c, db, id)
+				}
 				return finishChallenge(c, db, id, f)
 			}
 			// SINGLE SIGN-ON. A code request carrying no credential but a LIVE session
