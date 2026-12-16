@@ -119,6 +119,7 @@ func loginHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "invalid request body")
 		}
 		adoptQuery(c, &f)
+		f.Code = strings.TrimSpace(f.Code)
 		if f.Type == typeDeviceDeny {
 			f.Type, f.Deny = "device", true
 		}
@@ -434,7 +435,7 @@ func verificationChannel(identifier string) string {
 // refusal is the same opaque false, so nothing here tells a caller which addresses
 // have accounts.
 func codeLogin(ctx context.Context, db orm.DB, f loginForm, user *schema.User) (bool, error) {
-	app, err := store.GetApplicationByClientId(ctx, db, f.ClientId)
+	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
 	if err != nil {
 		return false, err
 	}

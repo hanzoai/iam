@@ -511,6 +511,7 @@ func ConsumeFor(ctx context.Context, db orm.DB, purpose string, user *schema.Use
 	if user == nil {
 		return false, nil
 	}
+	code = strings.TrimSpace(code)
 	rec, err := live(ctx, db, user.Owner, receiver, purpose, code, now)
 	if err != nil || rec == nil {
 		return false, err
@@ -534,6 +535,7 @@ func ConsumeFor(ctx context.Context, db orm.DB, purpose string, user *schema.Use
 // between a stranger and somebody else's address, so the guesses are bounded by
 // the same [MaxAttempts].
 func Prove(ctx context.Context, db orm.DB, owner, receiver, code string, now time.Time) (bool, error) {
+	code = strings.TrimSpace(code)
 	rec, err := live(ctx, db, owner, receiver, PurposeCode, code, now)
 	if err != nil || rec == nil || rec.User != "" {
 		return false, err
@@ -547,6 +549,7 @@ func Prove(ctx context.Context, db orm.DB, owner, receiver, code string, now tim
 // proven before it asks the person for anything more; the act that follows
 // spends the code with [Prove].
 func Check(ctx context.Context, db orm.DB, owner, receiver, code string, now time.Time) (bool, error) {
+	code = strings.TrimSpace(code)
 	rec, err := live(ctx, db, owner, receiver, PurposeCode, code, now)
 	if err != nil || rec == nil || rec.User != "" {
 		return false, err

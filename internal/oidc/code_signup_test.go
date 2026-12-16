@@ -201,3 +201,49 @@ func TestPutTerms_RecordsTheCallersAcceptanceAndNobodyElses(t *testing.T) {
 		t.Fatal("somebody else's row was touched")
 	}
 }
+
+func TestCodeLogin_ResolvesAppByApplicationWithoutClientIdAndTrimsCode(t *testing.T) {
+	const addr = "ada@example.com"
+	app, db, sent := codeSignupServer(t, true)
+	seedUserInOrg(t, db, "hanzo", "ada", addr, "correct horse battery staple")
+	code := sentCode(t, app, sent, addr)
+
+	// No clientId in body or query — only application, matching password login's
+	// ResolveApp fallback — plus surrounding whitespace on the pasted code.
+	_, raw := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"organization": "hanzo", "username": addr, "code": " " + code + "\n",
+		"application": "hanzo-cloud",
+		"redirectUri": testRedirect, "scope": "openid", "type": "code",
+	}))
+	m := decode(t, raw)
+	if g, _ := m["data"].(string); m["status"] != "ok" || g == "" || g == SignupRequired {
+		t.Fatalf("code login with application only (no clientId) failed: %v", m)
+	}
+}
+
+func TestCodeSignup_ResolvesAppByApplicationWithoutClientId(t *testing.T) {
+	const addr = "fresh-app-only@example.com"
+	app, _, sent := codeSignupServer(t, true)
+	code := sentCode(t, app, sent, addr)
+
+	_, raw := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"organization": "hanzo", "username": addr, "code": " " + code + " ",
+		"application": "hanzo-cloud",
+		"redirectUri": testRedirect, "scope": "openid", "type": "code",
+	}))
+	m := decode(t, raw)
+	if m["status"] != "ok" || m["data"] != SignupRequired {
+		t.Fatalf("code signup probe with application only failed: want ok/%s, got %v", SignupRequired, m)
+	}
+
+	_, raw = do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"organization": "hanzo", "username": addr, "code": code,
+		"application": "hanzo-cloud",
+		"create": true, "terms": "2026-09", "aup": "2026-09",
+		"redirectUri": testRedirect, "scope": "openid", "type": "code",
+	}))
+	m = decode(t, raw)
+	if g, _ := m["data"].(string); m["status"] != "ok" || g == "" || g == SignupRequired {
+		t.Fatalf("code signup create with application only failed: %v", m)
+	}
+}
