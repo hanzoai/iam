@@ -89,8 +89,8 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 		var uri string
 		switch typ {
 		case otp.Email:
-			if !isEmailValid(dest) {
-				return httpx.Err(c, "email is invalid")
+			if err := schema.ValidateEmail(dest); err != nil {
+				return httpx.Err(c, err.Error())
 			}
 			uri = Landing(app, c.Header("Origin"))
 			// Match sign-in and /v1/iam/auth/identifier (including shared-app org

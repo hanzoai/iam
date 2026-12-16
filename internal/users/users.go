@@ -365,6 +365,11 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 	// sign-in identifier too, and store.GetUserByEmail compares the canonical form.
 	// A row written in any other spelling is a row nobody can sign in to by address.
 	u.Email = store.NormalizeEmail(u.Email)
+	if u.Email != "" {
+		if err := schema.ValidateEmail(u.Email); err != nil {
+			return nil, zip.ErrBadRequest(err.Error())
+		}
+	}
 	// The stable opaque identity (the OIDC `sub`) is ALWAYS minted server-side; a
 	// client-supplied Id is DISCARDED. Id keys the token `sub` AND the authz
 	// principal, so a caller allowed to PIN it could set it to a victim's UUID and,
@@ -607,6 +612,14 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 	u := &in.User
 	u.Owner, u.Name = owner, name
 	u.Email = store.NormalizeEmail(u.Email)
+	// Reject invalid or disposable domains when assigning a new email address.
+	// Leaving an already-stored address untouched remains allowed so admins can
+	// suspend or edit legacy rows without being blocked by prior data.
+	if u.Email != "" && u.Email != store.NormalizeEmail(existing.Email) {
+		if err := schema.ValidateEmail(u.Email); err != nil {
+			return nil, zip.ErrBadRequest(err.Error())
+		}
+	}
 	// How the account signs in — its password, its address, its phone — changes
 	// only under Credentials.
 	if what := credentialChange(existing, u, in.Password); what != "" {

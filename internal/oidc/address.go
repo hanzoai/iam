@@ -163,6 +163,10 @@ func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 			return httpx.Bad(400, "clientId is required", ""), nil
 		case channel == "":
 			return httpx.Bad(400, "the address must be an email address or a phone number", ""), nil
+		case channel == otp.Email:
+			if err := schema.ValidateEmail(address); err != nil {
+				return httpx.Bad(http.StatusBadRequest, err.Error(), ""), nil
+			}
 		}
 
 		app, err := store.GetApplicationByClientId(ctx, db, in.ClientId)

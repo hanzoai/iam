@@ -70,6 +70,12 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 		f.Organization != app.Organization || store.LooksLikePhone(f.Username) {
 		return httpx.Err(c, errCodeRefused)
 	}
+	if err := schema.ValidateEmail(f.Username); err != nil {
+		if errors.Is(err, schema.ErrDisposableEmail) {
+			return httpx.Err(c, err.Error())
+		}
+		return httpx.Err(c, errCodeRefused)
+	}
 	now := nowFunc()
 
 	if !f.Create {
@@ -156,13 +162,13 @@ func createWithCode(ctx context.Context, db orm.DB, app *schema.Application, add
 // termsBody is the wire shape of PUT /v1/iam/terms. The credentials ride the
 // request headers so this stays a typed op, and `json:"-"` keeps them off the body.
 type termsBody struct {
-	Terms     string `json:"terms" url:"-"`
-	AUP       string `json:"aup" url:"-"`
-	Cookie    string `json:"-" header:"Cookie"`
-	Auth      string `json:"-" header:"Authorization"`
-	Site      string `json:"-" header:"Sec-Fetch-Site"`
-	Origin    string `json:"-" header:"Origin"`
-	Host      string `json:"-" header:"Host"`
+	Terms      string `json:"terms" url:"-"`
+	AUP        string `json:"aup" url:"-"`
+	Cookie     string `json:"-" header:"Cookie"`
+	Auth       string `json:"-" header:"Authorization"`
+	Site       string `json:"-" header:"Sec-Fetch-Site"`
+	Origin     string `json:"-" header:"Origin"`
+	Host       string `json:"-" header:"Host"`
 	Type       string `json:"-" header:"Content-Type"`
 	Connecting string `json:"-" header:"CF-Connecting-IP"`
 	Forwarded  string `json:"-" header:"X-Forwarded-For"`
