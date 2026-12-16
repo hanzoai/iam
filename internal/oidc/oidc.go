@@ -152,6 +152,7 @@ func Route(r *zip.Group, db orm.DB) {
 	// `provider`; this registers the fixed return endpoint the IdP redirects to.
 	routeFederation(r.Group(""), db)
 	routeFederationMfa(r.Group(""), db)
+	routeLoginFactors(r.Group(""), db)
 	// The two halves of the linking law: connect a provider to the account you
 	// already hold, and disconnect one.
 	routeLink(r.Group(""), db)

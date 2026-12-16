@@ -78,6 +78,19 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 		return true, err
 	}
 	if len(missing) > 0 {
+		allow, err := proofBeforeEnroll(c, db, user, org, verificationType, now)
+		if recoveryOnly(user, err) {
+			return true, holdFor(c, db, user, verificationType, nil, true, now)
+		}
+		if errors.Is(err, errUnanswerable) || errors.Is(err, errUnsent) {
+			return true, httpx.Err(c, err.Error())
+		}
+		if err != nil {
+			return true, err
+		}
+		if len(allow) > 0 {
+			return true, holdFor(c, db, user, verificationType, allow, true, now)
+		}
 		return true, mintEnrollResponse(c, db, user, missing, enrollPayload{
 			Source: "login",
 			Login:  sanitizeEnrollForm(form),
@@ -110,21 +123,18 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 	}
 
 	allow := allowListFor(user, org, verificationType, strongOnly, hasPasskey)
+	if len(allow) == 0 && mandatory && verificationType == factor.SMS {
+		allow = emailAfterText(user, org)
+	}
 	if len(allow) == 0 {
 		if mandatory {
 			if verificationType == factor.WebAuthn || verificationType == factor.App {
 				return passwordGate(c, db, user, form, now)
 			}
-			// E.g. single-factor SMS code login on an SMS-only account in a
-			// mandatory 2FA org: a lone SMS code is only one factor, so require
-			// enrolling TOTP or a WebAuthn passkey rather than waiving 2FA.
-			if verificationType == factor.SMS {
-				return true, mintEnrollResponse(c, db, user, []string{factor.App, factor.WebAuthn}, enrollPayload{
-					Source: "login",
-					Login:  sanitizeEnrollForm(form),
-				}, now)
+			if recoveryOnly(user, errUnanswerable) {
+				return true, holdFor(c, db, user, verificationType, nil, false, now)
 			}
-			return true, httpx.Err(c, "a second factor is required and none of yours can be used right now")
+			return true, httpx.Err(c, errUnanswerable.Error())
 		}
 		gated, err := nothingToAsk(c, db, user, verificationType, form, now)
 		if gated || err != nil {
@@ -138,17 +148,30 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 	// send key and the verify key the same value: both are factor.Destination.
 	allow = deliver(c, db, user, allow, now)
 	if len(allow) == 0 {
-		return true, httpx.Err(c, "a second factor is required and its code could not be sent")
+		if recoveryOnly(user, errUnsent) {
+			return true, holdFor(c, db, user, verificationType, nil, false, now)
+		}
+		return true, httpx.Err(c, errUnsent.Error())
 	}
+	return true, holdFor(c, db, user, verificationType, allow, false, now)
+}
 
-	id, err := MintChallenge(ctx, db, KindMfa, user.Owner+"/"+user.Name, verificationType, offeredTypes(allow), now)
+// holdFor parks a sign-in until one of allow answers it. enroll marks one that leads to
+// enrollment rather than to a session.
+func holdFor(c *zip.Ctx, db orm.DB, user *schema.User, proven string, allow []*schema.MfaProps, enroll bool, now time.Time) error {
+	id, err := fileChallenge(c.Context(), db, schema.LoginChallenge{
+		Kind: KindMfa, Subject: user.Owner + "/" + user.Name, Payload: proven, Offered: offeredTypes(allow), Enroll: enroll,
+	}, challengeTTL, now)
 	if err != nil {
-		return true, err
+		return err
 	}
 	SetChallenge(c, id)
+	if allow == nil {
+		allow = []*schema.MfaProps{}
+	}
 	// data is the STRING "NextMfa"; data2 carries the factors. No code is minted
 	// here — that is the whole point of the gate.
-	return true, httpx.Ok(c, NextMfa, allow)
+	return httpx.Ok(c, NextMfa, allow)
 }
 
 // passwordGate diverts a sign-in when user.NeedUpdatePassword is set: mints a
@@ -183,6 +206,10 @@ func mintPasswordChangeResponse(c *zip.Ctx, db orm.DB, user *schema.User, payloa
 // mintEnrollResponse mints a KindEnroll challenge, sets the challenge cookie,
 // and answers RequiredMfa with data2 carrying the enrollment challenge metadata.
 func mintEnrollResponse(c *zip.Ctx, db orm.DB, user *schema.User, methods []string, payload enrollPayload, now time.Time) error {
+	var err error
+	if payload.Held, err = heldFactors(c.Context(), db, user); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -217,16 +244,19 @@ func mintEnrollResponse(c *zip.Ctx, db orm.DB, user *schema.User, methods []stri
 // back rather than answering it. Returning "gated, no answer written" here left the
 // request hanging on an empty 200.
 func nothingToAsk(c *zip.Ctx, db orm.DB, user *schema.User, verificationType string, form *loginForm, now time.Time) (bool, error) {
+	for _, t := range factor.Held(user) {
+		if t != verificationType {
+			if recoveryOnly(user, errUnanswerable) {
+				return true, holdFor(c, db, user, verificationType, nil, false, now)
+			}
+			return true, httpx.Err(c, errUnanswerable.Error())
+		}
+	}
 	if !factor.Has(user, user.PreferredMfaType) {
 		return true, mintEnrollResponse(c, db, user, []string{factor.App, factor.WebAuthn}, enrollPayload{
 			Source: "login",
 			Login:  sanitizeEnrollForm(form),
 		}, now)
-	}
-	for _, t := range factor.Held(user) {
-		if t != verificationType {
-			return true, httpx.Err(c, "a second factor is required and none of yours can be used right now")
-		}
 	}
 	return false, nil
 }
@@ -316,7 +346,9 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 		return allow
 	}
 	dest := factor.Destination(user, target)
-	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil {
+	// Asked again inside the resend interval, the code already out is the code to
+	// enter: that factor stays on offer.
+	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil || errors.Is(err, otp.ErrTooSoon) {
 		return allow
 	}
 	kept := make([]*schema.MfaProps, 0, len(allow))
@@ -479,29 +511,17 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 
 // finishMfa answers an outstanding challenge. The user is loaded from the
 // CHALLENGE's subject — never from the request — so a body naming another account
-// cannot redirect the ceremony. Taking the challenge spends it, so a passcode
-// replayed against the same id loses. On success it completes the ORIGINAL sign-in
+// cannot redirect the ceremony. The right answer spends the challenge, so a passcode
+// replayed against the same id loses; a wrong one may be tried again (answerHeld). On success it completes the ORIGINAL sign-in
 // through the same loginGrant every other path uses, so a second factor over a
 // device approval reaches approveDevice, not a token.
 func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
-	ctx := c.Context()
-	ch, err := TakeChallenge(ctx, db, id, KindMfa, nowFunc())
-	if err != nil {
-		return httpx.Err(c, err.Error())
+	ch, user, err := answerHeld(c, db, id, KindMfa, f.MfaType, f.Passcode, f.RecoveryCode)
+	if err != nil || user == nil {
+		return err
 	}
-	ClearChallenge(c)
-
-	owner, name, _ := strings.Cut(ch.Subject, "/")
-	user, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil {
-		return httpx.Err(c, err.Error())
-	}
-	if user == nil {
-		return httpx.Err(c, ErrChallenge.Error())
-	}
-
-	if err := proveFactor(ctx, db, user, ch, f.MfaType, f.Passcode, f.RecoveryCode); err != nil {
-		return httpx.Err(c, err.Error())
+	if done, err := enrollAfterProof(c, db, user, ch, enrollPayload{Source: "login", Login: sanitizeEnrollForm(&f)}, nowFunc()); done || err != nil {
+		return err
 	}
 
 	if f.EnableMfaRemember {
@@ -523,27 +543,15 @@ func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 // delivered code and the federated path refused it, so an account holding only an
 // emailed or texted factor could answer one login and not the other.
 //
-// A nil return means the factor is proven; the error is the message to return.
+// A nil return means the factor is proven. A refusal is the message to return; any
+// other error is the store's, and nothing was decided. recovery is the stored code
+// the presented one matched (factor.MatchRecovery), "" for none.
 //
-// SECOND-FACTOR THROTTLE (F-D1 INFO): the passcode/recovery verify below has no
-// DEDICATED per-account counter, and — correcting an earlier note — the PASSWORD
-// lockout does NOT stand in for one. The MFA threat model assumes the password is
-// already KNOWN (that is the whole reason a second factor exists), and a CORRECT
-// password RESETS the lockout counter rather than tripping it (users.Authenticate),
-// so an attacker who holds the password can mint FRESH single-use challenges without
-// ever tripping the lockout. What actually makes online iteration of the 10^6 TOTP space
-// infeasible is independent of the lockout: (1) each fresh challenge costs one
-// deliberately-slow argon2id password verify, and (2) the 30-second TOTP step makes
-// the current code a MOVING target — the ~1-3 codes valid in any window cannot be
-// enumerated within that window at argon2id-throttled rates. The challenge itself is
-// single-use and burned ATOMICALLY (TakeChallenge holds the row lock, GetForUpdate),
-// so one captured passcode cannot be double-spent by racing finishMfa calls. A
-// delivered code carries its own counter (otp.Consume spends the record after five
-// misses). A dedicated second-factor counter (its own window + atomic increment,
-// mirroring internal/users/lockout.go) remains an available defense-in-depth
-// addition; it is not required to close an online-guessing oracle under the model
-// above.
-func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.LoginChallenge, mfaType, passcode, recoveryCode string) error {
+// It neither counts nor spends: answerHeld does both, in the transaction db is and
+// under the account's lock, and bounds wrong answers per sign-in (maxTries) and per
+// account (maxMisses). A delivered code carries its own counter besides (otp.Consume
+// spends the record after five misses).
+func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.LoginChallenge, mfaType, passcode, recovery string) error {
 	switch {
 	case passcode != "":
 		// Answer only what the challenge OFFERED. Checking merely that the answering
@@ -552,13 +560,22 @@ func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.L
 		// choice of TOTP silently degraded to possession of a mailbox — the exact threat
 		// TOTP is chosen to survive.
 		if !offers(ch, mfaType) {
-			return errors.New("invalid multi-factor authentication type")
+			return wrongAnswer("invalid multi-factor authentication type")
 		}
 		switch mfaType {
 		case factor.App:
-			if !factor.Verify(user.TotpSecret, passcode) {
-				return errors.New("the multi-factor authentication code is incorrect")
+			step, ok := factor.Step(user.TotpSecret, passcode, time.Now())
+			if ok {
+				spent, err := spentStep(ctx, db, ch.Subject, step)
+				if err != nil {
+					return err
+				}
+				ok = !spent
 			}
+			if !ok {
+				return wrongAnswer("the multi-factor authentication code is incorrect")
+			}
+			ch.Step = step
 		case factor.SMS, factor.Email:
 			// A texted or emailed second factor is a delivered code, verified by the same
 			// one-time machinery a code SIGN-IN uses: spent on success, counted on a miss.
@@ -572,27 +589,30 @@ func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.L
 				return err
 			}
 			if !ok {
-				return errors.New("the multi-factor authentication code is incorrect")
+				return wrongAnswer("the multi-factor authentication code is incorrect")
 			}
 		default:
-			return errors.New("invalid multi-factor authentication type")
+			return wrongAnswer("invalid multi-factor authentication type")
 		}
-	case recoveryCode != "":
+	default:
 		// A recovery code is one-time: the hit is removed and the row written whether or
 		// not the rest of the sign-in succeeds, so a code cannot be spent twice. It is
 		// answerable against ANY challenge — it is the way back in when no offered factor
 		// can be produced, which is the whole reason it exists.
-		if !factor.UseRecovery(user, recoveryCode) {
-			return errors.New("the recovery code is incorrect")
+		if !factor.SpendRecovery(user, recovery) {
+			return wrongAnswer("the recovery code is incorrect")
 		}
 		if err := factor.Save(ctx, db, user); err != nil {
 			return err
 		}
-	default:
-		return errors.New("missing passcode or recovery code")
 	}
 	return nil
 }
+
+// wrongAnswer is a wrong answer, as the person is told it.
+type wrongAnswer string
+
+func (r wrongAnswer) Error() string { return string(r) }
 
 // offers reports whether the challenge was minted offering mfaType. The offer is
 // read from the CHALLENGE ROW, not recomputed: the factors are decided once, when
@@ -697,9 +717,12 @@ func remember(c *zip.Ctx, db orm.DB, user *schema.User) error {
 	window := time.Duration(hours) * time.Hour
 	// Written with the SAME format `remembered` parses — a mismatch here is a
 	// permanent skip or a permanent challenge, silently.
-	user.MfaRememberDeadline = nowFunc().UTC().Add(window).Format(time.RFC3339)
-	user.MfaRememberDigest = digest
-	if err := factor.Save(ctx, db, user); err != nil {
+	_, err = updateUser(ctx, db, user.Owner, user.Name, func(_ orm.DB, fresh *schema.User) error {
+		fresh.MfaRememberDeadline = nowFunc().UTC().Add(window).Format(time.RFC3339)
+		fresh.MfaRememberDigest = digest
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	setRemember(c, token, window)

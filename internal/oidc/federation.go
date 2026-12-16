@@ -405,6 +405,19 @@ func completeFederationSignIn(c *zip.Ctx, db orm.DB, app *schema.Application, pr
 		return fedFault(c, st, "mfa policy for "+user.Owner+"/"+user.Name, err)
 	}
 	if len(missing) > 0 {
+		allow, err := proofBeforeEnroll(c, db, user, org, "", now)
+		if recoveryOnly(user, err) {
+			return federationHold(c, db, st, user, p, nil, true, now)
+		}
+		if errors.Is(err, errUnanswerable) || errors.Is(err, errUnsent) {
+			return fedErrorRedirect(c, st, "access_denied", err.Error())
+		}
+		if err != nil {
+			return fedFault(c, st, "second factors of "+user.Owner+"/"+user.Name, err)
+		}
+		if len(allow) > 0 {
+			return federationHold(c, db, st, user, p, allow, true, now)
+		}
 		return federationEnroll(c, db, st, user, p, missing, now)
 	}
 	mandatory := factor.Mandatory(org, user)
@@ -586,15 +599,23 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 // factor on the offer gets its code sent here for the same reason it does there: the
 // resume page has no destination to name and must not be given one.
 func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, org *schema.Organization, strongOnly, hasPasskey bool, now time.Time) error {
+	allow := deliver(c, db, user, allowListFor(user, org, "", strongOnly, hasPasskey), now)
+	if len(allow) == 0 && !recoveryOnly(user, errUnsent) {
+		return fedErrorRedirect(c, st, "access_denied", "your second factor could not be sent")
+	}
+	return federationHold(c, db, st, user, p, allow, false, now)
+}
+
+// federationHold parks the sign-in until one of allow answers it. enroll marks one
+// that leads to enrollment rather than to a session.
+func federationHold(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, allow []*schema.MfaProps, enroll bool, now time.Time) error {
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return fedFault(c, st, "challenge payload", err)
 	}
-	allow := deliver(c, db, user, allowListFor(user, org, "", strongOnly, hasPasskey), now)
-	if len(allow) == 0 {
-		return fedErrorRedirect(c, st, "access_denied", "your second factor could not be sent")
-	}
-	id, err := MintChallenge(c.Context(), db, KindFederation, user.Owner+"/"+user.Name, string(payload), offeredTypes(allow), now)
+	id, err := fileChallenge(c.Context(), db, schema.LoginChallenge{
+		Kind: KindFederation, Subject: user.Owner + "/" + user.Name, Payload: string(payload), Offered: offeredTypes(allow), Enroll: enroll,
+	}, challengeTTL, now)
 	if err != nil {
 		return fedFault(c, st, "challenge mint", err)
 	}
@@ -611,7 +632,11 @@ func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user
 // enrollment-only KindEnroll challenge cookie and redirects to /login/mfa?enroll=1
 // without minting a code, opening a session, or writing a federation link.
 func federationEnroll(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, missing []string, now time.Time) error {
-	payload, err := json.Marshal(enrollPayload{Source: "federation", Fed: &p})
+	held, err := heldFactors(c.Context(), db, user)
+	if err != nil {
+		return fedFault(c, st, "second factors of "+user.Owner+"/"+user.Name, err)
+	}
+	payload, err := json.Marshal(enrollPayload{Source: "federation", Fed: &p, Held: held})
 	if err != nil {
 		return fedFault(c, st, "enroll payload", err)
 	}

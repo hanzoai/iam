@@ -1405,6 +1405,29 @@ A code sent to an address no account holds is filed with `User == ""` under the 
 - `create: true` + `terms` + `aup` (version labels): re-check no row holds the address, `otp.Prove` (spends), make a passwordless account (verified, normal-user, never SuperAdmin, `Charter` founds the personal org like `provisionFederatedUser`), record `schema.Terms` (versions, time, method `email-code`, IP), then `afterFirstFactor` — the one minting tail.
 - `PUT /v1/iam/terms` (caller-scoped) records the same for a federated first sign-in, method `signed-in`. The record lives in the preferences blob under `terms`; the preferences merge refuses the key and `Update` carries it from the stored row.
 
+## A held sign-in lets the person choose its second step
+
+`/v1/iam/login/factors` (`internal/oidc/mfa_choice.go`) is the held sign-in's view of
+its second step, for both kinds (password/code and federated), on the challenge
+cookie alone. GET lists the offered factors: `sent`, a masked `hint`, `retryIn`. POST
+`{mfaType}` sends a code over one. A request names a factor, never a destination.
+A wrong answer is `factor_refused` and may be tried again, five per sign-in and ten
+per account in fifteen minutes; every other refusal is `login_required`, the sign-in
+is over. Five sends per sign-in, thirty seconds apart.
+
+The decision is made under the ACCOUNT's row lock (`answerHeld`), so parallel answers
+are counted one at a time. A recovery code is not stopped by the account count, and
+neither it nor an authenticator code finishes two sign-ins. A code killed by wrong
+guesses still counts toward the thirty seconds.
+
+Adding a factor proves one already held first (`enroll_gate.go`): when the account
+owes enrollment but holds any other factor, the sign-in is held for that one with
+`Enroll` set, and answering it leads to `RequiredMfa`, never to a session. An
+enrollment ends if the account's factors change while it is open (`EnrollCurrent`). A
+sign-in begun by a texted code finishes with a code to the account's confirmed email.
+When none of the account's factors can be asked for, the sign-in is still held for a
+recovery code, with an empty offer.
+
 ## internal/otp is the one-time code; internal/mfa/factor is the second factor
 
 Two words that are easy to braid and must not be. `otp` is a secret SENT to an

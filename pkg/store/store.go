@@ -1228,6 +1228,36 @@ func GetLatestVerificationRecordFor(ctx context.Context, db orm.DB, owner, recei
 	return nil, nil
 }
 
+// RecentVerificationRecords lists the records filed for receiver within owner after
+// since (unix), spent or not — what the resend interval is measured against.
+func RecentVerificationRecords(ctx context.Context, db orm.DB, owner, receiver, purpose string, since int64) ([]*schema.VerificationRecord, error) {
+	if owner == "" || receiver == "" {
+		return nil, nil
+	}
+	recs, err := orm.TypedQuery[schema.VerificationRecord](db).
+		Filter("Owner=", owner).Filter("Receiver=", receiver).
+		Filter("Time>", since).GetAll(ctx)
+	if err != nil && err != orm.ErrNotFound {
+		return nil, err
+	}
+	out := make([]*schema.VerificationRecord, 0, len(recs))
+	for _, rec := range recs {
+		if rec.Purpose == purpose {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// LockUser reads u's stored row under a lock held until tx ends, so every decision
+// about one account's credentials is made one at a time.
+func LockUser(tx orm.DB, u *schema.User) (*schema.User, error) {
+	if u == nil {
+		return nil, orm.ErrNotFound
+	}
+	return orm.GetForUpdate[schema.User](tx, u.Key().Encode())
+}
+
 // PersistFederationState creates a fresh in-flight federation transaction. The
 // id is (owner, name); the caller sets Name to the opaque `state` token before
 // persisting. Mirrors PersistToken — the orm.Model is preserved while the

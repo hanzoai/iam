@@ -391,14 +391,30 @@ func registerFinish(db orm.DB) zip.Handler {
 		if !verified(cred) {
 			return httpx.Err(c, "the passkey must be released by a fingerprint, face or PIN")
 		}
-		if err := write(ctx, db, user, cred); err != nil {
+		enrollID := ""
+		if len(offered) > 0 {
+			enrollID = offered[0]
+		}
+		err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+			if enrollID == "" {
+				return write(ctx, tx, user, cred)
+			}
+			fresh, err := store.LockUser(tx, user)
+			if err != nil {
+				return err
+			}
+			if err := EnrollCurrent(ctx, tx, &schema.LoginChallenge{Name: enrollID}, fresh); err != nil {
+				return err
+			}
+			if err := write(ctx, tx, user, cred); err != nil {
+				return err
+			}
+			return MarkEnrollComplete(ctx, tx, enrollID, factor.WebAuthn)
+		})
+		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if len(offered) > 0 && offered[0] != "" {
-			enrollID := offered[0]
-			if err := MarkEnrollComplete(ctx, db, enrollID); err != nil {
-				return httpx.Err(c, err.Error())
-			}
+		if enrollID != "" {
 			SetChallengeTTL(c, enrollID, enrollTTL)
 			return httpx.Ok(c, schema.CredentialName(cred.ID), map[string]any{
 				"challenge": enrollID,
@@ -524,6 +540,9 @@ func assertFinish(db orm.DB) zip.Handler {
 				if err := json.Unmarshal([]byte(parent.Payload), &p); err != nil {
 					return httpx.Err(c, "internal error")
 				}
+				if done, err := enrollAfterProof(c, db, user, parent, enrollPayload{Source: "federation", Fed: &p}, nowFunc()); done || err != nil {
+					return err
+				}
 				app, err := store.GetApplicationByClientId(ctx, db, p.ClientId)
 				if err != nil || app == nil {
 					return httpx.Err(c, "the client application is unavailable")
@@ -547,6 +566,9 @@ func assertFinish(db orm.DB) zip.Handler {
 				return httpx.Ok(c, loc)
 			}
 			af := assertForm(c)
+			if done, err := enrollAfterProof(c, db, user, parent, enrollPayload{Source: "login", Login: sanitizeEnrollForm(&af)}, nowFunc()); done || err != nil {
+				return err
+			}
 			if gated, err := passwordGate(c, db, user, &af, nowFunc()); err != nil {
 				return httpx.Err(c, err.Error())
 			} else if gated {
