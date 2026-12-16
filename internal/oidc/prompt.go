@@ -183,6 +183,11 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 	if user == nil {
 		return "", errLoginRequired
 	}
+	// A pre-existing session established before mandatory 2FA took effect must
+	// not mint fresh grants silently: divert to interactive sign-in/enrollment.
+	if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
+		return "", errLoginRequired
+	}
 
 	// max_age: the relying party is asking for a sign-in no older than N seconds.
 	// Answering it from a session older than that would be a lie told silently,

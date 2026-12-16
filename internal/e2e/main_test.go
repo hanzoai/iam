@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/oidc"
 )
 
@@ -15,6 +16,7 @@ import (
 // issuer installed accepts none.
 func TestMain(m *testing.M) {
 	os.Setenv("IAM_ISSUER", "https://hanzo.id")
+	os.Setenv(factor.EnvRequire2FAOrgs, "")
 	os.Unsetenv("IAM_ISSUER_MAP")
 	os.Unsetenv("IAM_DEV_HOST_RELATIVE")
 	if err := oidc.InitIssuerResolver(); err != nil {

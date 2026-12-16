@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -80,6 +81,10 @@ type passwordBody struct {
 	// Password is the new credential. It must satisfy the platform floor and the
 	// organization's own complexity options.
 	Password string `json:"password" url:"-"`
+	// Challenge is a short-lived KindPasswordChange challenge issued when an
+	// account flagged needUpdatePassword=true signs in and must set a fresh
+	// password before receiving a full session or token.
+	Challenge string `json:"challenge" url:"-"`
 
 	// The two credentials a signed-in caller can present, bound from the request
 	// headers so this stays a typed op. `json:"-"` keeps them off the body and out
@@ -89,12 +94,40 @@ type passwordBody struct {
 	// holds a session cookie, an API client holds a bearer. Resolving only one of
 	// them would silently take password change away from the other. Site, Origin,
 	// Host and Type are what the cookie is judged by (sessions.Forgeable).
-	Cookie string `json:"-" header:"Cookie"`
-	Auth   string `json:"-" header:"Authorization"`
-	Site   string `json:"-" header:"Sec-Fetch-Site"`
-	Origin string `json:"-" header:"Origin"`
-	Host   string `json:"-" header:"Host"`
-	Type   string `json:"-" header:"Content-Type"`
+	Cookie       string `json:"-" header:"Cookie"`
+	Auth         string `json:"-" header:"Authorization"`
+	MfaChallenge string `json:"-" header:"X-MFA-Challenge"`
+	Site         string `json:"-" header:"Sec-Fetch-Site"`
+	Origin       string `json:"-" header:"Origin"`
+	Host         string `json:"-" header:"Host"`
+	Type         string `json:"-" header:"Content-Type"`
+}
+
+func challengeCookieFrom(header string) string {
+	for _, c := range readCookies(header) {
+		if c.Name == challengeCookie {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+func passwordChallengeID(in *passwordBody) string {
+	if c := strings.TrimSpace(in.Challenge); c != "" {
+		return c
+	}
+	if b := httpx.BearerValue(in.Auth); b != "" && !strings.Contains(b, ".") {
+		return b
+	}
+	if h := strings.TrimSpace(in.MfaChallenge); h != "" {
+		return h
+	}
+	if ck := challengeCookieFrom(in.Cookie); ck != "" {
+		if !sessions.Forgeable(sessions.Request{Method: http.MethodPut, Site: in.Site, Origin: in.Origin, Host: in.Host, Type: in.Type}) {
+			return ck
+		}
+	}
+	return ""
 }
 
 // asker is what this PUT presents to say who is asking.
@@ -140,12 +173,14 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		if in.Password == "" {
 			return httpx.Bad(400, "password cannot be empty", ""), nil
 		}
-		if (in.Code == "") == (in.OldPassword == "") {
+		if in.Code != "" && in.OldPassword != "" {
 			return httpx.Bad(400, "send either the current password or a verification code, not both", ""), nil
 		}
 
 		var user *schema.User
-		if in.Code != "" {
+		var pwChallengeID string
+		switch {
+		case in.Code != "":
 			var err error
 			if user, err = codeSubject(ctx, db, *in); err != nil {
 				return httpx.Bad(400, err.Error(), ""), nil
@@ -153,7 +188,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			if user == nil {
 				return httpx.Bad(400, errPasswordCode, ""), nil
 			}
-		} else {
+		case in.OldPassword != "":
 			owner, name, err := callerFrom(ctx, db, in.asker())
 			if err != nil {
 				return callerAnswer(err), nil
@@ -174,6 +209,24 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			if !ok {
 				return httpx.Bad(400, "the current password is incorrect", ""), nil
 			}
+		default:
+			cid := passwordChallengeID(in)
+			if cid == "" {
+				return httpx.Bad(400, "send either the current password or a verification code, not both", ""), nil
+			}
+			ch, err := PeekChallenge(ctx, db, cid, KindPasswordChange, nowFunc())
+			if err != nil {
+				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
+			}
+			owner, name, ok := strings.Cut(ch.Subject, "/")
+			if !ok || owner == "" || name == "" {
+				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
+			}
+			user, err = store.GetUserByName(ctx, db, owner, name)
+			if err != nil || user == nil || user.IsForbidden || user.IsDeleted || user.Machine() {
+				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
+			}
+			pwChallengeID = ch.Name
 		}
 
 		// Complexity is the org's, floored by the platform's — the same rule signup
@@ -212,13 +265,22 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			u.PasswordSalt = ""
 			u.SigninWrongTimes = 0
 			u.LastSigninWrongTime = ""
+			u.NeedUpdatePassword = false
+			now := provisionNow()
+			u.LastChangePasswordTime = now
 			if in.Code != "" && u.Email != "" && store.NormalizeEmail(in.Username) == store.NormalizeEmail(u.Email) {
 				u.EmailVerified = true
 			}
-			u.UpdatedTime = provisionNow()
+			u.UpdatedTime = now
 			return nil
 		}); err != nil {
 			return httpx.Bad(400, err.Error(), ""), nil
+		}
+		if pwChallengeID != "" {
+			if err := MarkPasswordChangeComplete(ctx, db, pwChallengeID); err != nil {
+				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
+			}
+			return httpx.Good(map[string]any{"challenge": pwChallengeID, "passwordUpdated": true}), nil
 		}
 		return httpx.Good(nil), nil
 	}

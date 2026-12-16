@@ -18,6 +18,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -234,11 +235,15 @@ func count(ctx context.Context, db orm.DB, user *schema.User, cred *wan.Credenti
 // The subject rides INSIDE the row, so the finish learns whom it is acting for
 // from the burned challenge and never from the request.
 func hold(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *wan.SessionData) error {
+	return holdWithOffered(c, db, kind, user, s, nil)
+}
+
+func holdWithOffered(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *wan.SessionData, offered []string) error {
 	payload, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	id, err := MintChallenge(c.Context(), db, kind, user.Owner+"/"+user.Name, string(payload), nil, nowFunc())
+	id, err := MintChallenge(c.Context(), db, kind, user.Owner+"/"+user.Name, string(payload), offered, nowFunc())
 	if err != nil {
 		return err
 	}
@@ -247,30 +252,30 @@ func hold(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *wan.SessionD
 }
 
 // resume spends the outstanding ceremony and returns the person it was minted for
-// together with the session that pins it.
+// together with the session that pins it and any linked ceremony metadata.
 //
 // Taking the challenge SPENDS it, atomically, so an assertion captured off the wire
 // and replayed against the same id loses the race to the row lock. The subject is
 // read from the burned row, so a body naming another account cannot redirect the
 // ceremony, and the kind is demanded, so a challenge minted to enroll a passkey can
 // never be answered as a sign-in.
-func resume(c *zip.Ctx, db orm.DB, kind string) (*schema.User, wan.SessionData, error) {
+func resume(c *zip.Ctx, db orm.DB, kind string) (*schema.User, wan.SessionData, []string, error) {
 	ctx := c.Context()
 	var s wan.SessionData
 	ch, err := TakeChallenge(ctx, db, ReadChallenge(c, ""), kind, nowFunc())
 	if err != nil {
-		return nil, s, err
+		return nil, s, nil, err
 	}
 	ClearChallenge(c)
 	if err := json.Unmarshal([]byte(ch.Payload), &s); err != nil {
-		return nil, s, ErrChallenge
+		return nil, s, nil, ErrChallenge
 	}
 	owner, name, _ := strings.Cut(ch.Subject, "/")
 	user, err := store.GetUserByName(ctx, db, owner, name)
 	if err != nil || user == nil {
-		return nil, s, ErrChallenge
+		return nil, s, nil, ErrChallenge
 	}
-	return user, s, nil
+	return user, s, ch.Offered, nil
 }
 
 // verified reports whether the authenticator actually verified the person — the UV
@@ -297,13 +302,26 @@ func verified(cred *wan.Credential) bool { return cred.Flags.UserVerified }
 func registerBegin(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
+		var user *schema.User
+		var enrollID string
 		owner, name, err := callerOf(ctx, c, db)
 		if err != nil {
-			return refuseCaller(c, err, "please sign in first")
-		}
-		user, err := store.GetUserByName(ctx, db, owner, name)
-		if err != nil || user == nil {
-			return httpx.Err(c, "please sign in first")
+			if errors.Is(err, sessions.ErrForgeable) {
+				return refuseCaller(c, err, "please sign in first")
+			}
+			// Also accept an enrollment-only KindEnroll challenge so users subject
+			// to mandatory 2FA can register their first WebAuthn passkey before any
+			// full session or access token exists.
+			eu, ech, eerr := ResolveEnrollChallenge(c, db)
+			if eerr != nil || eu == nil || !EnrollOffers(ech, factor.WebAuthn) {
+				return refuseCaller(c, err, "please sign in first")
+			}
+			user, enrollID = eu, ech.Name
+		} else {
+			user, err = store.GetUserByName(ctx, db, owner, name)
+			if err != nil || user == nil {
+				return httpx.Err(c, "please sign in first")
+			}
 		}
 		rp, err := relyingParty(c.Host())
 		if err != nil {
@@ -322,7 +340,11 @@ func registerBegin(db orm.DB) zip.Handler {
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if err := hold(c, db, KindRegister, user, session); err != nil {
+		var offered []string
+		if enrollID != "" {
+			offered = []string{enrollID}
+		}
+		if err := holdWithOffered(c, db, KindRegister, user, session, offered); err != nil {
 			return httpx.Err(c, err.Error())
 		}
 		return c.JSON(200, creation)
@@ -343,7 +365,7 @@ func registerFinish(db orm.DB) zip.Handler {
 		if sessions.Forgeable(sessions.RequestOf(c.Fiber())) {
 			return httpx.Fail(c, http.StatusForbidden, sessions.ErrForgeable.Error(), "")
 		}
-		user, session, err := resume(c, db, KindRegister)
+		user, session, offered, err := resume(c, db, KindRegister)
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
@@ -372,6 +394,17 @@ func registerFinish(db orm.DB) zip.Handler {
 		if err := write(ctx, db, user, cred); err != nil {
 			return httpx.Err(c, err.Error())
 		}
+		if len(offered) > 0 && offered[0] != "" {
+			enrollID := offered[0]
+			if err := MarkEnrollComplete(ctx, db, enrollID); err != nil {
+				return httpx.Err(c, err.Error())
+			}
+			SetChallengeTTL(c, enrollID, enrollTTL)
+			return httpx.Ok(c, schema.CredentialName(cred.ID), map[string]any{
+				"challenge": enrollID,
+				"enrolled":  true,
+			})
+		}
 		return httpx.Ok(c, schema.CredentialName(cred.ID))
 	}
 }
@@ -385,17 +418,48 @@ func registerFinish(db orm.DB) zip.Handler {
 func assertBegin(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
+		var user *schema.User
+		var offered []string
+
 		owner, name := strings.TrimSpace(c.Query("owner")), strings.TrimSpace(c.Query("name"))
-		if owner == "" || name == "" {
-			return httpx.Err(c, errNoPasskey)
-		}
-		// The same resolver every other endpoint uses: name first, then email. Signup
-		// never asks for a username, so the identifier a customer actually has is
-		// their email — a name-only lookup answers "no passkey" for an account
-		// that has one, and the refusal is indistinguishable from the real thing.
-		user, err := resolveInOrg(ctx, db, owner, name)
-		if err != nil || user == nil {
-			return httpx.Err(c, errNoPasskey)
+		if owner == "" && name == "" {
+			// Second-factor WebAuthn assertion for an active KindMfa or
+			// KindFederation challenge that offered WebAuthn.
+			cid := strings.TrimSpace(c.Header("X-MFA-Challenge"))
+			if cid == "" {
+				cid = ReadChallenge(c, "")
+			}
+			now := nowFunc()
+			var parent *schema.LoginChallenge
+			for _, kind := range []string{KindMfa, KindFederation} {
+				if ch, err := PeekChallenge(ctx, db, cid, kind, now); err == nil && offers(ch, factor.WebAuthn) {
+					parent = ch
+					break
+				}
+			}
+			if parent == nil {
+				return httpx.Err(c, errNoPasskey)
+			}
+			po, pn, _ := strings.Cut(parent.Subject, "/")
+			u, err := store.GetUserByName(ctx, db, po, pn)
+			if err != nil || u == nil {
+				return httpx.Err(c, errNoPasskey)
+			}
+			user = u
+			offered = []string{parent.Kind, parent.Name}
+		} else {
+			if owner == "" || name == "" {
+				return httpx.Err(c, errNoPasskey)
+			}
+			// The same resolver every other endpoint uses: name first, then email. Signup
+			// never asks for a username, so the identifier a customer actually has is
+			// their email — a name-only lookup answers "no passkey" for an account
+			// that has one, and the refusal is indistinguishable from the real thing.
+			u, err := resolveInOrg(ctx, db, owner, name)
+			if err != nil || u == nil {
+				return httpx.Err(c, errNoPasskey)
+			}
+			user = u
 		}
 		rp, err := relyingParty(c.Host())
 		if err != nil {
@@ -409,7 +473,7 @@ func assertBegin(db orm.DB) zip.Handler {
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if err := hold(c, db, KindAssert, user, session); err != nil {
+		if err := holdWithOffered(c, db, KindAssert, user, session, offered); err != nil {
 			return httpx.Err(c, err.Error())
 		}
 		return c.JSON(200, assertion)
@@ -423,7 +487,7 @@ func assertBegin(db orm.DB) zip.Handler {
 func assertFinish(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
-		user, session, err := resume(c, db, KindAssert)
+		user, session, offered, err := resume(c, db, KindAssert)
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
@@ -448,19 +512,59 @@ func assertFinish(db orm.DB) zip.Handler {
 		}
 		count(ctx, db, user, cred)
 
+		// Completing an outstanding KindMfa or KindFederation second-factor challenge.
+		if len(offered) == 2 && offered[0] != "" && offered[1] != "" {
+			parentKind, parentID := offered[0], offered[1]
+			parent, err := TakeChallenge(ctx, db, parentID, parentKind, nowFunc())
+			if err != nil || parent.Subject != user.Owner+"/"+user.Name {
+				return httpx.Err(c, ErrChallenge.Error())
+			}
+			if parentKind == KindFederation {
+				var p fedResumeParams
+				if err := json.Unmarshal([]byte(parent.Payload), &p); err != nil {
+					return httpx.Err(c, "internal error")
+				}
+				app, err := store.GetApplicationByClientId(ctx, db, p.ClientId)
+				if err != nil || app == nil {
+					return httpx.Err(c, "the client application is unavailable")
+				}
+				if !app.IsRedirectUriValid(p.RedirectUri) {
+					return httpx.Err(c, "invalid redirect_uri")
+				}
+				if user.NeedUpdatePassword {
+					return mintPasswordChangeResponse(c, db, user, passwordChangePayload{Source: "federation", Fed: &p}, nowFunc())
+				}
+				loc, err := federationMint(c, db, app, user, p, nowFunc())
+				if err != nil {
+					if err == errPKCERequired {
+						return httpx.Err(c, "PKCE is required for public clients")
+					}
+					if errors.Is(err, errAddressHeld) {
+						return httpx.Err(c, msgAddressHeld)
+					}
+					return httpx.Err(c, "internal error")
+				}
+				return httpx.Ok(c, loc)
+			}
+			af := assertForm(c)
+			if gated, err := passwordGate(c, db, user, &af, nowFunc()); err != nil {
+				return httpx.Err(c, err.Error())
+			} else if gated {
+				return nil
+			}
+			return loginGrant(c, db, user, af)
+		}
+
 		f := assertForm(c)
 		// The second-factor gate belongs HERE — after the passkey proves the identity,
-		// before any code or session exists. It is this package's ONE gate, called
-		// rather than restated: an organization that demands a second factor must not
-		// find that demand skippable by arriving at a different endpoint. A
-		// signature proves none of the offerable factors, so the gate is told "" and
-		// may ask for any of them; it answers the request itself and the person
-		// finishes at the login endpoint, exactly as every other endpoint does.
+		// before any code or session exists. Passing factor.WebAuthn tells the gate
+		// a UV=true passkey was just verified (satisfying mandatory 2FA for passkey-only
+		// accounts while still challenging accounts that also enabled TOTP).
 		org, err := store.GetOrganizationByName(ctx, db, user.Owner)
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		gated, err := Gate(c, db, user, org, "")
+		gated, err := gateWithLogin(c, db, user, org, factor.WebAuthn, &f)
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}

@@ -8,11 +8,12 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"os"
 	"strings"
 
-	"hanzo.ai/orm"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -35,9 +36,21 @@ import (
 // The factor types, verbatim from v1 (object/mfa.go:42-48). "app" is TOTP — the
 // name is v1's and it is in the serialized payload, so it does not get "improved".
 const (
-	App   = "app"
-	SMS   = "sms"
-	Email = "email"
+	App      = "app"
+	SMS      = "sms"
+	Email    = "email"
+	WebAuthn = "webauthn"
+)
+
+// EnvRequire2FAOrgs names the comma-separated organizations whose human users
+// MUST hold a strong second factor (TOTP authenticator app or WebAuthn passkey).
+// When unset, DefaultRequire2FAOrgs ("admin,hanzo") applies — fail-closed out
+// of the box even when Organization.MfaItems is null or empty in the store.
+// Explicitly setting the variable to "" disables the built-in default org list
+// (per-organization MfaItems still apply).
+const (
+	EnvRequire2FAOrgs     = "IAM_REQUIRE_2FA_ORGS"
+	DefaultRequire2FAOrgs = "admin,hanzo"
 )
 
 // Types lists the factors this package can project, in v1's order. It bounds
@@ -281,23 +294,254 @@ func Destination(u *schema.User, mfaType string) string {
 // works with no notify bound at all.
 func Delivered(mfaType string) bool { return mfaType == SMS || mfaType == Email }
 
+// OrgRequires2FA reports whether orgName is in the mandatory strong-2FA org
+// list configured by EnvRequire2FAOrgs (defaulting to DefaultRequire2FAOrgs
+// "admin,hanzo" when unset).
+func OrgRequires2FA(orgName string) bool {
+	want := strings.ToLower(strings.TrimSpace(orgName))
+	if want == "" {
+		return false
+	}
+	raw, ok := os.LookupEnv(EnvRequire2FAOrgs)
+	if !ok {
+		raw = DefaultRequire2FAOrgs
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if strings.ToLower(strings.TrimSpace(part)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// PasskeyCount returns the number of registered WebAuthn passkeys for u.
+func PasskeyCount(ctx context.Context, db orm.DB, u *schema.User) (int, error) {
+	if u == nil || db == nil {
+		return 0, nil
+	}
+	return orm.TypedQuery[schema.WebauthnCredential](db).
+		Filter("User=", u.Owner+"/"+u.Name).Count(ctx)
+}
+
+// HasStrong reports whether u holds a strong 2FA factor (TOTP authenticator app
+// or at least one registered WebAuthn passkey).
+func HasStrong(ctx context.Context, db orm.DB, u *schema.User) (bool, error) {
+	if u == nil {
+		return false, nil
+	}
+	if Has(u, App) {
+		return true, nil
+	}
+	n, err := PasskeyCount(ctx, db, u)
+	return n > 0, err
+}
+
+// HasEnrolled2FA reports whether u holds an acceptable 2FA factor for mandatory
+// 2FA orgs: TOTP authenticator app, WebAuthn passkey, or verified phone SMS
+// (MfaPhoneEnabled with a phone number on file). Email OTP alone never
+// satisfies mandatory 2FA.
+func HasEnrolled2FA(ctx context.Context, db orm.DB, u *schema.User) (bool, error) {
+	if u == nil {
+		return false, nil
+	}
+	if Has(u, App) || (u.MfaPhoneEnabled && Destination(u, SMS) != "") {
+		return true, nil
+	}
+	n, err := PasskeyCount(ctx, db, u)
+	return n > 0, err
+}
+
+// StrongOnly reports whether u is governed by the mandatory 2FA org list
+// (where email OTP alone cannot satisfy or bypass the second factor).
+// Machine identities are excluded.
+func StrongOnly(u *schema.User) bool {
+	return u != nil && !u.Machine() && OrgRequires2FA(u.Owner)
+}
+
+// Mandatory reports whether u is subject to mandatory 2FA — either via
+// EnvRequire2FAOrgs ("admin,hanzo" by default) or an Organization/User MfaItem
+// with rule == "Required". Machine identities (service accounts, applications)
+// are never subject to human 2FA.
+func Mandatory(org *schema.Organization, u *schema.User) bool {
+	if u == nil || u.Machine() {
+		return false
+	}
+	if OrgRequires2FA(u.Owner) {
+		return true
+	}
+	for _, item := range effectiveItems(org, u) {
+		if item != nil && strings.EqualFold(item.Rule, "Required") {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiredFactors returns the factor types u may enroll to satisfy missing
+// mandatory 2FA requirements. An empty slice means u is compliant and does not
+// need enrollment. Machine identities always return nil.
+func RequiredFactors(ctx context.Context, db orm.DB, org *schema.Organization, u *schema.User) ([]string, error) {
+	if u == nil || u.Machine() {
+		return nil, nil
+	}
+	passkeysLoaded := false
+	passkeys := 0
+	hasPasskey := func() (bool, error) {
+		if !passkeysLoaded {
+			n, err := PasskeyCount(ctx, db, u)
+			if err != nil {
+				return false, err
+			}
+			passkeys = n
+			passkeysLoaded = true
+		}
+		return passkeys > 0, nil
+	}
+	hasStrong := func() (bool, error) {
+		if Has(u, App) {
+			return true, nil
+		}
+		return hasPasskey()
+	}
+
+	var missing []string
+	addMissing := func(types ...string) {
+		for _, t := range types {
+			found := false
+			for _, m := range missing {
+				if m == t {
+					found = true
+					break
+				}
+			}
+			if !found {
+				missing = append(missing, t)
+			}
+		}
+	}
+
+	// Built-in / env-configured mandatory 2FA orgs (default: admin,hanzo) apply
+	// fail-closed regardless of org.MfaItems or u.MfaItems. TOTP, WebAuthn
+	// passkey, or enabled SMS phone 2FA satisfies the policy; email alone does not.
+	if OrgRequires2FA(u.Owner) {
+		ok, err := hasStrong()
+		if err != nil {
+			return nil, err
+		}
+		if !ok && !(u.MfaPhoneEnabled && Destination(u, SMS) != "") {
+			addMissing(App, WebAuthn)
+			if Destination(u, SMS) != "" {
+				addMissing(SMS)
+			}
+		}
+	}
+
+	for _, item := range effectiveItems(org, u) {
+		if item == nil || !strings.EqualFold(item.Rule, "Required") {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Name)) {
+		case Email:
+			if !u.MfaEmailEnabled {
+				addMissing(Email)
+			}
+		case SMS:
+			if !u.MfaPhoneEnabled {
+				// A strictly stronger factor (TOTP or WebAuthn passkey) satisfies
+				// an SMS requirement so phone-less users can enroll TOTP/Passkey.
+				ok, err := hasStrong()
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					if Destination(u, SMS) != "" {
+						addMissing(SMS)
+					}
+					addMissing(App, WebAuthn)
+				}
+			}
+		case WebAuthn:
+			ok, err := hasPasskey()
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				addMissing(WebAuthn)
+			}
+		case App, "any", "2fa", "":
+			ok, err := hasStrong()
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				addMissing(App, WebAuthn)
+			}
+		}
+	}
+	return missing, nil
+}
+
+// NeedsEnroll reports whether u is missing a mandatory 2FA factor.
+func NeedsEnroll(ctx context.Context, db orm.DB, org *schema.Organization, u *schema.User) (bool, error) {
+	missing, err := RequiredFactors(ctx, db, org, u)
+	return len(missing) > 0, err
+}
+
+// CanRemovePasskey reports whether u remains compliant with mandatory 2FA if
+// remainingPasskeys passkeys remain after a deletion.
+func CanRemovePasskey(org *schema.Organization, u *schema.User, remainingPasskeys int) bool {
+	if u == nil || u.Machine() || remainingPasskeys > 0 {
+		return true
+	}
+	if OrgRequires2FA(u.Owner) && !Has(u, App) && !(u.MfaPhoneEnabled && Destination(u, SMS) != "") {
+		return false
+	}
+	for _, item := range effectiveItems(org, u) {
+		if item == nil || !strings.EqualFold(item.Rule, "Required") {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Name)) {
+		case WebAuthn:
+			return false
+		case SMS:
+			if !u.MfaPhoneEnabled && !Has(u, App) {
+				return false
+			}
+		case App, "any", "2fa", "":
+			if !Has(u, App) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func effectiveItems(org *schema.Organization, u *schema.User) []*schema.MfaItem {
+	if u != nil && len(u.MfaItems) > 0 {
+		return u.MfaItems
+	}
+	if org != nil {
+		return org.MfaItems
+	}
+	return nil
+}
+
 // Prompt reports whether the organization REQUIRES a factor the user has not
 // enrolled yet — the sign-in must divert to enrollment before it can finish. The
 // user's own MfaItems override the org's entirely when present (not merge: v1
 // object/organization.go:770-792), so a per-user policy is a replacement.
 func Prompt(org *schema.Organization, u *schema.User) bool {
-	if org == nil || u == nil {
+	if u == nil || u.Machine() {
 		return false
 	}
-	items := org.MfaItems
-	if len(u.MfaItems) > 0 {
-		items = u.MfaItems
+	if OrgRequires2FA(u.Owner) && u.TotpSecret == "" {
+		return true
 	}
-	for _, item := range items {
-		if item == nil || item.Rule != "Required" {
+	for _, item := range effectiveItems(org, u) {
+		if item == nil || !strings.EqualFold(item.Rule, "Required") {
 			continue
 		}
-		switch item.Name {
+		switch strings.ToLower(strings.TrimSpace(item.Name)) {
 		case Email:
 			if !u.MfaEmailEnabled {
 				return true
@@ -306,7 +550,7 @@ func Prompt(org *schema.Organization, u *schema.User) bool {
 			if !u.MfaPhoneEnabled {
 				return true
 			}
-		case App:
+		case App, "any", "2fa", "":
 			if u.TotpSecret == "" {
 				return true
 			}
