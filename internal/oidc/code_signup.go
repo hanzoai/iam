@@ -60,7 +60,7 @@ var errCodeRefused = "the code is incorrect or has expired"
 // one tail every first factor reaches.
 func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	ctx := c.Context()
-	app, err := store.GetApplicationByClientId(ctx, db, f.ClientId)
+	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
