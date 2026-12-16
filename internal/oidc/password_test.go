@@ -53,6 +53,8 @@ func recoveryServer(t *testing.T) (*zip.App, orm.DB) {
 // would have received.
 func deliveredCode(t *testing.T, app *zip.App, db orm.DB, dest, typ string) string {
 	t.Helper()
+	sent := &fakeSender{}
+	bindSender(t, sent)
 	if status, env := sendCode(t, app, map[string]string{
 		"dest": dest, "type": typ, "applicationId": "admin/conf",
 	}); status != 200 || env["status"] != "ok" {
@@ -62,7 +64,7 @@ func deliveredCode(t *testing.T, app *zip.App, db orm.DB, dest, typ string) stri
 	if err != nil || rec == nil {
 		t.Fatalf("the send persisted no code for %s: %v", dest, err)
 	}
-	return rec.Code
+	return sent.newest(t)
 }
 
 // signInWith reports what POST /v1/iam/login says about a password: whether it
