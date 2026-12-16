@@ -357,6 +357,23 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 	return deliverOver(c, db, user, allow, "", now)
 }
 
+// deliveredOver is the factor a code goes over: target when the offer holds it and
+// it is one that is delivered, else the account's preference, else the first on
+// offer. "" when the offer holds none.
+func deliveredOver(user *schema.User, allow []*schema.MfaProps, target string) string {
+	first := ""
+	for _, p := range allow {
+		switch {
+		case !factor.Delivered(p.MfaType):
+		case p.MfaType == target:
+			return target
+		case first == "" || p.MfaType == user.PreferredMfaType:
+			first = p.MfaType
+		}
+	}
+	return first
+}
+
 // deliverOver is deliver with the delivered factor CHOSEN: target names the
 // factor to send over, or "" for the account's preference. A target that is not
 // a delivered factor on offer is not honoured — the offer is the gate's, never the
@@ -367,29 +384,13 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 // preference. Copies, because the offer's entries are the account's own factor
 // rows and an answer-time mark must never be written back.
 func deliverOver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps, target string, now time.Time) []*schema.MfaProps {
-	offered := false
-	for _, p := range allow {
-		if p.MfaType == target && factor.Delivered(p.MfaType) {
-			offered = true
-		}
-	}
-	if !offered {
-		target = ""
-		for _, p := range allow {
-			if !factor.Delivered(p.MfaType) {
-				continue
-			}
-			if target == "" || p.MfaType == user.PreferredMfaType {
-				target = p.MfaType
-			}
-		}
-	}
+	target = deliveredOver(user, allow, target)
 	out := make([]*schema.MfaProps, 0, len(allow))
 	for _, p := range allow {
 		cp := *p
 		cp.Sent = false
 		if factor.Delivered(p.MfaType) {
-			cp.Destination = maskDestination(factor.Destination(user, p.MfaType))
+			cp.Destination = mask(p.MfaType, factor.Destination(user, p.MfaType))
 		}
 		out = append(out, &cp)
 	}
@@ -565,27 +566,6 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 	return loginGrant(c, db, user, resumeForm)
 }
 
-// maskDestination shows enough of an address to recognise it and no more: the
-// first character and the domain of an email, the last four digits of a number.
-func maskDestination(d string) string {
-	if d == "" {
-		return ""
-	}
-	if at := strings.LastIndex(d, "@"); at > 0 {
-		return d[:1] + "•••" + d[at:]
-	}
-	digits := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, d)
-	if len(digits) <= 4 {
-		return "••••"
-	}
-	return "+" + strings.Repeat("•", len(digits)-4) + digits[len(digits)-4:]
-}
-
 // resendMfa sends a delivered factor's code for an OPEN KindMfa challenge again
 // — over the factor the body names when it is a delivered factor on offer (so a
 // person whose text never arrives can ask for the email instead), else the one the
@@ -605,17 +585,13 @@ func maskDestination(d string) string {
 func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 	ctx := c.Context()
 	now := nowFunc()
-	ch, err := PeekChallenge(ctx, db, id, KindMfa, now)
-	if err != nil {
-		return httpx.Err(c, err.Error())
+	ch, err := held(ctx, db, id, now)
+	if err != nil || ch.Kind != KindMfa {
+		return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
 	}
-	owner, name, _ := strings.Cut(ch.Subject, "/")
-	user, err := store.GetUserByName(ctx, db, owner, name)
+	user, err := subject(ctx, db, ch)
 	if err != nil {
-		return httpx.Err(c, err.Error())
-	}
-	if user == nil {
-		return httpx.Err(c, ErrChallenge.Error())
+		return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
 	}
 	offered := make(map[string]bool, len(ch.Offered))
 	for _, t := range ch.Offered {
@@ -625,6 +601,14 @@ func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 	for _, p := range factor.AllProps(user) {
 		if offered[p.MfaType] {
 			allow = append(allow, p)
+		}
+	}
+	// A new code is charged to the sign-in; the one already out is not.
+	if target := deliveredOver(user, allow, over); target != "" {
+		if _, retry := otp.Outstanding(ctx, db, user.Owner, factor.Destination(user, target), now); retry <= 0 {
+			if _, err := countSend(ctx, db, id, now); err != nil {
+				return httpx.Err(c, err.Error())
+			}
 		}
 	}
 	allow = deliverOver(c, db, user, allow, over, now)

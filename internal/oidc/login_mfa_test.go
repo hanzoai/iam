@@ -858,7 +858,7 @@ func TestTextedFactorCanBeSentByEmailInstead(t *testing.T) {
 		p := x.(map[string]any)
 		switch p["mfaType"] {
 		case factor.SMS:
-			if p["destination"] != "+•••••••0177" {
+			if p["destination"] != "•••• 77" {
 				t.Fatalf("texted destination = %#v", p["destination"])
 			}
 		case factor.Email:
