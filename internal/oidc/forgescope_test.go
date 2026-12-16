@@ -148,3 +148,66 @@ func TestForgeScope_code(t *testing.T) {
 		t.Errorf("code scope = %q, want openid read:repository", row.Scope)
 	}
 }
+
+func TestMachineScope_DefaultsToDeclaredScopesWhenOmittedAndRefusesEscape(t *testing.T) {
+	c := newCluster(t, "cluster-key-1")
+	c.trust(t, map[string]string{"hanzo-build:scoped-app": "hanzo"})
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{
+		clientID: "hanzo-scoped-app",
+		secret:   "s",
+		grants:   []string{"client_credentials", grantTypeAssertion},
+		scopes:   []string{"read:repository", "read:package"},
+	})
+
+	// 1. Workload jwt-bearer with NO scope parameter defaults to declared scopes
+	//    (caller cannot escape restriction by omitting scope).
+	status, tok := present(t, app,
+		c.assertion(t, "cluster-key-1", "system:serviceaccount:hanzo-build:scoped-app", audience(), time.Hour),
+		nil)
+	if status != 200 {
+		t.Fatalf("workload default scope status = %d; body=%v", status, tok)
+	}
+	if got := scopeOfToken(t, db, tok); got != "read:repository read:package" {
+		t.Errorf("workload default scope = %q, want %q", got, "read:repository read:package")
+	}
+
+	// 2. Workload jwt-bearer narrowing to a subset succeeds.
+	status, tok = present(t, app,
+		c.assertion(t, "cluster-key-1", "system:serviceaccount:hanzo-build:scoped-app", audience(), time.Hour),
+		url.Values{"scope": {"read:repository"}})
+	if status != 200 {
+		t.Fatalf("workload narrowed scope status = %d; body=%v", status, tok)
+	}
+	if got := scopeOfToken(t, db, tok); got != "read:repository" {
+		t.Errorf("workload narrowed scope = %q, want %q", got, "read:repository")
+	}
+
+	// 3. Workload jwt-bearer asking only for unheld scopes (e.g. openid) fails closed.
+	status, body := present(t, app,
+		c.assertion(t, "cluster-key-1", "system:serviceaccount:hanzo-build:scoped-app", audience(), time.Hour),
+		url.Values{"scope": {"openid profile"}})
+	if status != 400 || body["error"] != "invalid_scope" {
+		t.Fatalf("workload unheld scope = %d %v, want 400 invalid_scope", status, body)
+	}
+
+	// 4. client_credentials with NO scope parameter also defaults to declared scopes.
+	resp, ccTok := postToken(t, app, url.Values{
+		"grant_type": {"client_credentials"}, "client_id": {"hanzo-scoped-app"}, "client_secret": {"s"},
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("client_credentials default scope status = %d; body=%v", resp.StatusCode, ccTok)
+	}
+	if got := scopeOfToken(t, db, ccTok); got != "read:repository read:package" {
+		t.Errorf("client_credentials default scope = %q, want %q", got, "read:repository read:package")
+	}
+
+	// 5. client_credentials asking only for unheld scopes fails closed.
+	resp, ccErr := postToken(t, app, url.Values{
+		"grant_type": {"client_credentials"}, "client_id": {"hanzo-scoped-app"}, "client_secret": {"s"},
+		"scope": {"openid"},
+	})
+	if resp.StatusCode != 400 || ccErr["error"] != "invalid_scope" {
+		t.Fatalf("client_credentials unheld scope = %d %v, want 400 invalid_scope", resp.StatusCode, ccErr)
+	}
+}

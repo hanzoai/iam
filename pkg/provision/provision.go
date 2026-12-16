@@ -245,6 +245,9 @@ type App struct {
 	// type-derived set is a silent revocation of every grant the type does not
 	// name.
 	Grants []string `yaml:"grants"`
+	// Scopes declares the application's OAuth scope ceiling. Omitted when empty
+	// so existing applications preserve their current scopes on reconcile.
+	Scopes []string `yaml:"scopes"`
 	// CodeSignin offers sign-in by an emailed or texted one-time code beside the
 	// password. A POINTER so saying nothing preserves the app's current setting
 	// rather than turning the method off — see Client.EnableCodeSignin.
@@ -287,8 +290,9 @@ type Client struct {
 	Name         string   `json:"name"`
 	ClientId     string   `json:"clientId"`
 	DisplayName  string   `json:"displayName"`
-	GrantTypes   []string `json:"grantTypes"`
-	RedirectUris []string `json:"redirectUris"`
+	GrantTypes   []string  `json:"grantTypes"`
+	RedirectUris []string  `json:"redirectUris"`
+	Scopes       *[]string `json:"scopes,omitempty"`
 	// Public is the whole point of `type`: a browser, CLI or desktop client
 	// ships to the user, so it cannot keep a secret and must prove itself with
 	// PKCE. IAM reads "no stored secret" as exactly that, so declaring it here
@@ -524,6 +528,12 @@ func deriveApp(org Org, a App) (Client, error) {
 		IsShared:             shared,
 		EnableSignUp:         a.SignUp,
 		SigninUrl:            a.Signin,
+	}
+	if len(a.Scopes) > 0 {
+		sc := union(nil, a.Scopes)
+		if len(sc) > 0 {
+			c.Scopes = &sc
+		}
 	}
 	if c.RedirectUris == nil && a.Type != TypeService {
 		return Client{}, fmt.Errorf("provision: app %s declares no hosts and type %q needs a redirect", id, a.Type)

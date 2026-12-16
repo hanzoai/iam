@@ -206,7 +206,11 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 
 	// 4) Mint what client_credentials would mint for this application — same
 	//    signer, same claims, azp = the app — and record who obtained it.
-	resp, err := machineToken(ctx, db, c, app, iss, forgeScoped(app, param(c, "scope")), resourceOf(c), "wl", now)
+	scope, err := machineScope(app, param(c, "scope"))
+	if err != nil {
+		return tokenError(c, 400, "invalid_scope", err.Error())
+	}
+	resp, err := machineToken(ctx, db, c, app, iss, scope, resourceOf(c), "wl", now)
 	if err != nil {
 		return mintError(c, err)
 	}

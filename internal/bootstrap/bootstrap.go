@@ -166,7 +166,11 @@ type registration struct {
 	ClientSecret string   `json:"clientSecret" url:"-"`
 	GrantTypes   []string `json:"grantTypes"`
 	RedirectUris []string `json:"redirectUris"`
-	DisplayName  string   `json:"displayName" url:"-"`
+	// Scopes declares the application's OAuth scope ceiling (e.g.
+	// ["read:repository", "read:package"]). A POINTER so omitting it preserves
+	// what the application already holds rather than clearing it on reconcile.
+	Scopes      *[]string `json:"scopes,omitempty"`
+	DisplayName string    `json:"displayName" url:"-"`
 	Cert         string   `json:"cert" url:"-"`
 	// Public declares a client that CANNOT hold a credential — a browser SPA,
 	// a CLI, a desktop app. It proves itself with PKCE instead, and the token
@@ -308,6 +312,9 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			if len(in.RedirectUris) > 0 {
 				existing.RedirectUris = in.RedirectUris
 			}
+			if in.Scopes != nil {
+				existing.Scopes = scopeItems(*in.Scopes)
+			}
 			if in.Cert != "" {
 				existing.Cert = in.Cert
 			}
@@ -363,6 +370,9 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			a.ClientId, a.ClientSecret = in.ClientId, in.ClientSecret
 			a.Organization, a.DisplayName = in.Organization, pick(in.DisplayName, in.Name)
 			a.GrantTypes, a.RedirectUris, a.Cert = in.GrantTypes, in.RedirectUris, in.Cert
+			if in.Scopes != nil {
+				a.Scopes = scopeItems(*in.Scopes)
+			}
 			a.EnablePassword = true
 			a.ExpireInHours = ttl(in.ExpireInHours, schema.DefaultExpireInHours)
 			a.RefreshExpireInHours = ttl(in.RefreshExpireInHours, 0)
@@ -722,3 +732,18 @@ func randomSecret() string {
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// scopeItems turns declared scope names into deduplicated schema.ScopeItem entries.
+func scopeItems(names []string) []*schema.ScopeItem {
+	seen := make(map[string]bool, len(names))
+	out := make([]*schema.ScopeItem, 0, len(names))
+	for _, raw := range names {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, &schema.ScopeItem{Name: s})
+	}
+	return out
+}
