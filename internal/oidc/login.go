@@ -87,9 +87,11 @@ type loginForm struct {
 	RecoveryCode      string `json:"recoveryCode"`
 	EnableMfaRemember bool   `json:"enableMfaRemember"`
 	Challenge         string `json:"challenge"`
-	// Resend asks for the open challenge's delivered code to be sent again. It
-	// answers nothing: the challenge stays open, no factor is proven, and the reply
-	// is the same NextMfa the gate first gave, so the screen can stay where it is.
+	// Resend asks for the open challenge's delivered code to be sent again — over
+	// MfaType when that names a delivered factor on offer, else over the factor the
+	// gate chose. It answers nothing: the challenge stays open, no factor is proven,
+	// and the reply is the same NextMfa the gate first gave, so the screen can stay
+	// where it is.
 	Resend bool `json:"resend"`
 }
 
@@ -128,7 +130,7 @@ func loginHandler(db orm.DB) zip.Handler {
 		if f.Username == "" && f.Password == "" {
 			if id := ReadChallenge(c, f.Challenge); id != "" {
 				if f.Resend {
-					return resendMfa(c, db, id)
+					return resendMfa(c, db, id, f.MfaType)
 				}
 				return finishChallenge(c, db, id, f)
 			}
