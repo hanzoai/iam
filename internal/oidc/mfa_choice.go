@@ -27,7 +27,11 @@ import (
 //
 // Public, before the Guard: the challenge cookie is the whole authority, and it is
 // authority over this one sign-in only.
-const PathLoginFactors = "/v1/iam/login/factors"
+const (
+	PathLoginFactors = "/v1/iam/login/factors"
+	PathMfaChallenge = "/v1/iam/mfa/challenge"
+	PathMfaSend      = "/v1/iam/mfa/send"
+)
 
 const (
 	// maxTries is how many answers one held sign-in accepts. A mistyped digit is a
@@ -53,6 +57,8 @@ var (
 func routeLoginFactors(r *zip.Group, db orm.DB) {
 	r.Raw(http.MethodGet, PathLoginFactors, loginFactorsHandler(db))
 	r.Raw(http.MethodPost, PathLoginFactors, loginFactorSendHandler(db))
+	r.Raw(http.MethodGet, PathMfaChallenge, mfaChallengeHandler(db))
+	r.Raw(http.MethodPost, PathMfaSend, mfaSendHandler(db))
 }
 
 // heldFactor is one way to answer a held sign-in, as its page draws it.
@@ -62,6 +68,8 @@ type heldFactor struct {
 	MfaRememberInHours int    `json:"mfaRememberInHours"`
 	// Sent reports that a code for this factor is out and can still be entered.
 	Sent bool `json:"sent"`
+	// Destination is the privacy-masked address/number (e.g. "z•••@hanzo.ai", "+•••••••1234").
+	Destination string `json:"destination,omitempty"`
 	// Hint names the destination without disclosing it: the last two digits of a
 	// number, the first letter and domain of an address.
 	Hint string `json:"hint,omitempty"`
@@ -163,14 +171,22 @@ func loginFactorSendHandler(db orm.DB) zip.Handler {
 }
 
 func answerFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time.Time) error {
+	list, err := buildHeldFactors(c, db, ch, now, false)
+	if err != nil {
+		return err
+	}
+	return httpx.Ok(c, list)
+}
+
+func buildHeldFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time.Time, includeDestination bool) ([]heldFactor, error) {
 	ctx := c.Context()
 	user, err := subject(ctx, db, ch)
 	if err != nil {
-		return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+		return nil, httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
 	}
 	org, err := store.GetOrganizationByName(ctx, db, user.Owner)
 	if err != nil {
-		return httpx.Err(c, err.Error())
+		return nil, httpx.Err(c, err.Error())
 	}
 	hours := 0
 	// A federated resume takes no "don't ask again", so it offers none.
@@ -178,18 +194,97 @@ func answerFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time.Ti
 		hours = org.MfaRememberInHours
 	}
 	list := make([]heldFactor, 0, len(ch.Offered))
-	for _, t := range ch.Offered {
-		h := heldFactor{MfaType: t, IsPreferred: t == user.PreferredMfaType, MfaRememberInHours: hours}
+	for i, t := range ch.Offered {
+		isPref := t == user.PreferredMfaType || (user.PreferredMfaType == "" && i == 0 && len(ch.Offered) == 1)
+		h := heldFactor{MfaType: t, IsPreferred: isPref, MfaRememberInHours: hours}
 		if factor.Delivered(t) {
 			dest := factor.Destination(user, t)
 			var retry time.Duration
 			h.Sent, retry = otp.Outstanding(ctx, db, user.Owner, dest, now)
 			h.RetryIn = int((retry + time.Second - 1) / time.Second)
 			h.Hint = mask(t, dest)
+			if includeDestination {
+				masked := maskDestination(dest)
+				h.Destination = masked
+				if masked != "" {
+					h.Hint = masked
+				}
+			}
 		}
 		list = append(list, h)
 	}
-	return httpx.Ok(c, list)
+	return list, nil
+}
+
+// mfaChallengeHandler non-destructively inspects an active KindMfa or
+// KindFederation challenge from the __Host-hanzo_challenge cookie and returns
+// { kind, factors } with preferred-first ordering, sent status, and masked hints.
+func mfaChallengeHandler(db orm.DB) zip.Handler {
+	return func(c *zip.Ctx) error {
+		c.SetHeader("Cache-Control", "no-store")
+		ctx, now := c.Context(), nowFunc()
+		id := c.Fiber().Cookies(challengeCookie)
+		ch, err := held(ctx, db, id, now)
+		if err != nil {
+			return httpx.ErrCode(c, err.Error(), CodeLoginRequired)
+		}
+		list, err := buildHeldFactors(c, db, ch, now, true)
+		if err != nil {
+			return err
+		}
+		return httpx.Ok(c, map[string]any{
+			"kind":    ch.Kind,
+			"factors": list,
+		})
+	}
+}
+
+// mfaSendHandler issues an on-demand OTP for an offered delivered factor (sms | email)
+// on an active KindMfa or KindFederation challenge using strictly the server-resolved
+// destination, respecting otp.ErrTooSoon.
+func mfaSendHandler(db orm.DB) zip.Handler {
+	return func(c *zip.Ctx) error {
+		c.SetHeader("Cache-Control", "no-store")
+		var f factorSendForm
+		if err := c.Bind(&f); err != nil {
+			return httpx.Err(c, "invalid request body")
+		}
+		ctx, now := c.Context(), nowFunc()
+		id := ReadChallenge(c, f.Challenge)
+		ch, err := held(ctx, db, id, now)
+		if err != nil {
+			return httpx.ErrCode(c, err.Error(), CodeLoginRequired)
+		}
+		if !factor.Delivered(f.MfaType) || !offers(ch, f.MfaType) {
+			return httpx.Err(c, "invalid multi-factor authentication type")
+		}
+		user, err := subject(ctx, db, ch)
+		if err != nil {
+			return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+		}
+		dest := factor.Destination(user, f.MfaType)
+		if dest == "" || !otp.DeliveryConfigured() {
+			return httpx.Err(c, "that code could not be sent")
+		}
+		if _, retry := otp.Outstanding(ctx, db, user.Owner, dest, now); retry > 0 {
+			return httpx.Err(c, otp.ErrTooSoon.Error())
+		}
+		if ch, err = countSend(ctx, db, id, now); err != nil {
+			return httpx.Err(c, err.Error())
+		}
+		if err := otp.Issue(ctx, db, user.Owner, dest, c.Fiber().IP(), user, now); err != nil {
+			if errors.Is(err, otp.ErrTooSoon) {
+				return httpx.Err(c, err.Error())
+			}
+			return httpx.Err(c, "that code could not be sent")
+		}
+		SetChallenge(c, id)
+		return httpx.Ok(c, map[string]any{
+			"mfaType":     f.MfaType,
+			"sent":        true,
+			"destination": maskDestination(dest),
+		})
+	}
 }
 
 // mask names a destination to the person who owns it and to nobody else.
