@@ -47,6 +47,11 @@ func heldFactors(ctx context.Context, db orm.DB, user *schema.User) ([]string, e
 // proofBeforeEnroll lists the held factors that must answer before enrollment, with
 // any code sent. Empty means there is none to ask for. proven is the factor this
 // sign-in already used, "" for a password, a provider or a wallet.
+//
+// A sign-in begun by a texted code always owes one: a phone number alone adds
+// nothing, so an account holding nothing else answers at its confirmed address. One
+// begun by an emailed code owes none, because that mailbox already recovers the
+// account.
 func proofBeforeEnroll(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, proven string, now time.Time) ([]*schema.MfaProps, error) {
 	list, err := heldFactors(c.Context(), db, user)
 	if err != nil {
@@ -57,10 +62,15 @@ func proofBeforeEnroll(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Org
 		owed = owed || t != proven
 		passkey = passkey || t == factor.WebAuthn
 	}
-	if !owed {
+	var allow []*schema.MfaProps
+	switch {
+	case owed:
+		allow = allowListFor(user, org, proven, false, passkey)
+	case proven == factor.SMS:
+		allow = emailAfterText(user, org)
+	default:
 		return nil, nil
 	}
-	allow := allowListFor(user, org, proven, false, passkey)
 	if len(allow) == 0 {
 		return nil, errUnanswerable
 	}
@@ -106,13 +116,25 @@ func enrollAfterProof(c *zip.Ctx, db orm.DB, user *schema.User, ch *schema.Login
 	return true, mintEnrollResponse(c, db, user, missing, payload, now)
 }
 
+// recoveryOnly reports whether a sign-in none of the account's factors can answer may
+// still be held for a recovery code.
+func recoveryOnly(user *schema.User, err error) bool {
+	return len(user.RecoveryCodes) > 0 && (errors.Is(err, errUnanswerable) || errors.Is(err, errUnsent))
+}
+
 // EnrollCurrent reports whether the account still holds exactly the factors it held
 // when ch was issued. Call it with the account locked: an enrollment left open cannot
 // replace or sit beside a factor its owner has since set up.
 func EnrollCurrent(ctx context.Context, db orm.DB, ch *schema.LoginChallenge, user *schema.User) error {
-	fresh, err := PeekChallenge(ctx, db, ch.Name, KindEnroll, nowFunc())
+	fresh, err := orm.Get[schema.LoginChallenge](db, challengeOwner+"/"+ch.Name)
+	if errors.Is(err, orm.ErrNotFound) {
+		return ErrChallenge
+	}
 	if err != nil {
 		return err
+	}
+	if fresh.Used || fresh.Kind != KindEnroll || nowFunc().Unix() > fresh.ExpireIn {
+		return ErrChallenge
 	}
 	var p enrollPayload
 	if err := json.Unmarshal([]byte(fresh.Payload), &p); err != nil {

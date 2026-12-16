@@ -155,15 +155,34 @@ func HashRecoveryCodes(plain []string) ([]string, error) {
 // constant — the same rule the password path lives by. A legacy hit is spent and
 // removed like any other, so the plaintext dies on first use.
 func UseRecovery(u *schema.User, code string) bool {
+	return SpendRecovery(u, MatchRecovery(u, code))
+}
+
+// MatchRecovery returns the stored recovery code that code matches, "" for none. It
+// is the slow half of [UseRecovery], and it changes nothing.
+func MatchRecovery(u *schema.User, code string) string {
 	if u == nil || code == "" {
+		return ""
+	}
+	for _, stored := range u.RecoveryCodes {
+		if recoveryMatches(stored, code) {
+			return stored
+		}
+	}
+	return ""
+}
+
+// SpendRecovery removes a stored recovery code from u, reporting whether u still had
+// it. Two requests that matched one code spend it once.
+func SpendRecovery(u *schema.User, stored string) bool {
+	if u == nil || stored == "" {
 		return false
 	}
-	for i, stored := range u.RecoveryCodes {
-		if !recoveryMatches(stored, code) {
-			continue
+	for i, have := range u.RecoveryCodes {
+		if have == stored {
+			u.RecoveryCodes = append(u.RecoveryCodes[:i:i], u.RecoveryCodes[i+1:]...)
+			return true
 		}
-		u.RecoveryCodes = append(u.RecoveryCodes[:i:i], u.RecoveryCodes[i+1:]...)
-		return true
 	}
 	return false
 }

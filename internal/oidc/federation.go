@@ -406,6 +406,9 @@ func completeFederationSignIn(c *zip.Ctx, db orm.DB, app *schema.Application, pr
 	}
 	if len(missing) > 0 {
 		allow, err := proofBeforeEnroll(c, db, user, org, "", now)
+		if recoveryOnly(user, err) {
+			return federationHold(c, db, st, user, p, nil, true, now)
+		}
 		if errors.Is(err, errUnanswerable) || errors.Is(err, errUnsent) {
 			return fedErrorRedirect(c, st, "access_denied", err.Error())
 		}
@@ -597,7 +600,7 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 // resume page has no destination to name and must not be given one.
 func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, org *schema.Organization, strongOnly, hasPasskey bool, now time.Time) error {
 	allow := deliver(c, db, user, allowListFor(user, org, "", strongOnly, hasPasskey), now)
-	if len(allow) == 0 {
+	if len(allow) == 0 && !recoveryOnly(user, errUnsent) {
 		return fedErrorRedirect(c, st, "access_denied", "your second factor could not be sent")
 	}
 	return federationHold(c, db, st, user, p, allow, false, now)

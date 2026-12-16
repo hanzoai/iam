@@ -282,19 +282,33 @@ func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode
 	if err != nil {
 		return end(ErrChallenge)
 	}
+	// Comparing a recovery code is slow by design, so it is matched here and only
+	// spent under the lock, where the code it matched must still be unspent.
+	match := ""
+	if passcode == "" {
+		match = factor.MatchRecovery(known, recoveryCode)
+	}
 	var (
 		ch      *schema.LoginChallenge
 		user    *schema.User
-		refused error
+		refused wrongAnswer
 	)
 	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
-		refused = nil
+		// A fault of the store's is returned as it came, so the transaction is tried
+		// again; only a missing or finished row ends the sign-in.
+		refused = ""
 		var err error
-		if user, err = store.LockUser(tx, known); err != nil || user.IsForbidden || user.IsDeleted {
+		if user, err = store.LockUser(tx, known); err != nil {
+			return err
+		}
+		if user.IsForbidden || user.IsDeleted {
 			return ErrChallenge
 		}
 		ch, err = orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
-		if err != nil || !live(ch, now) || ch.Kind != kind {
+		if err != nil {
+			return err
+		}
+		if !live(ch, now) || ch.Kind != kind {
 			return ErrChallenge
 		}
 		// A recovery code is too long to guess, so the account's count does not stop
@@ -310,17 +324,23 @@ func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode
 		}
 		ch.Tries++
 		ch.TriedAt = now.Unix()
-		refused = proveFactor(ctx, tx, user, ch, mfaType, passcode, recoveryCode)
-		ch.Used = refused == nil
+		err = proveFactor(ctx, tx, user, ch, mfaType, passcode, match)
+		if err != nil && !errors.As(err, &refused) {
+			return err
+		}
+		ch.Used = err == nil
 		return ch.UpdateCtx(ctx)
 	})
 	if errors.Is(err, errTries) {
 		return end(errTries)
 	}
-	if err != nil {
+	if errors.Is(err, ErrChallenge) || errors.Is(err, orm.ErrNotFound) {
 		return end(ErrChallenge)
 	}
-	if refused != nil {
+	if err != nil {
+		return nil, nil, httpx.ErrCode(c, "that could not be checked; try again", CodeFactorRefused)
+	}
+	if refused != "" {
 		if ch.Tries >= maxTries {
 			return end(errTries)
 		}

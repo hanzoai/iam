@@ -1425,6 +1425,8 @@ owes enrollment but holds any other factor, the sign-in is held for that one wit
 `Enroll` set, and answering it leads to `RequiredMfa`, never to a session. An
 enrollment ends if the account's factors change while it is open (`EnrollCurrent`). A
 sign-in begun by a texted code finishes with a code to the account's confirmed email.
+When none of the account's factors can be asked for, the sign-in is still held for a
+recovery code, with an empty offer.
 
 ## internal/otp is the one-time code; internal/mfa/factor is the second factor
 

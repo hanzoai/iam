@@ -235,3 +235,91 @@ func TestSends_publicCodeKeepsTheInterval(t *testing.T) {
 		t.Fatalf("guessing bought a fresh message: %d sent", n)
 	}
 }
+
+// textFirst signs alice in with a texted code, holding exactly what set says.
+func textFirst(t *testing.T, set func(*schema.User)) (map[string]any, orm.DB) {
+	t.Helper()
+	unsetEnv(t, factor.EnvRequire2FAOrgs)
+	db := openTestDB(t)
+	app := newApp(t, db)
+	f := &fakeSender{}
+	bindSender(t, f)
+	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	u := userRow(t, db, "alice")
+	u.Phone = "+14155550142"
+	set(u)
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := otp.Issue(context.Background(), db, "hanzo", u.Phone, "", u, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return decode(t, mustBody(t, app, map[string]any{
+		"organization": "hanzo", "username": u.Phone, "code": f.newest(t), "type": "code", "clientId": "hanzo-app",
+	})), db
+}
+
+// A phone number alone opens neither a session nor enrollment, whatever the account
+// holds.
+func TestTextedCode_aloneAddsNothing(t *testing.T) {
+	for name, set := range map[string]func(*schema.User){
+		"nothing held, address unconfirmed": func(*schema.User) {},
+		"nothing held, address confirmed":   func(u *schema.User) { u.EmailVerified = true },
+		"text held, address confirmed": func(u *schema.User) {
+			u.EmailVerified = true
+			factor.Add(u, factor.SMS, "")
+			_ = factor.Prefer(u, factor.SMS)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, db := textFirst(t, set)
+			if m["data"] == RequiredMfa || tokens(t, db) != 0 {
+				t.Fatalf("a texted code alone answered %v", m)
+			}
+			if u := userRow(t, db, "alice"); u.EmailVerified && m["data"] != NextMfa {
+				t.Fatalf("a confirmed address was not asked for: %v", m)
+			}
+		})
+	}
+}
+
+// When none of the account's factors can be asked for, its recovery code still is.
+func TestRecoveryCode_answersWhenNothingElseCan(t *testing.T) {
+	unsetEnv(t, factor.EnvRequire2FAOrgs)
+	db := openTestDB(t)
+	app := newApp(t, db)
+	bindSender(t, &counter{})
+	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret"})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	u := userRow(t, db, "alice")
+	factor.Add(u, factor.SMS, "") // and no number on file
+	if err := factor.Prefer(u, factor.SMS); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func() (map[string]any, string) {
+		resp, b := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+			"organization": "hanzo", "username": "alice", "password": "pw", "type": "code", "clientId": "hanzo-app",
+		}))
+		m := decode(t, b)
+		if m["data"] != NextMfa {
+			return m, ""
+		}
+		return m, challengeOf(t, resp)
+	}
+	if m, _ := signIn(); m["status"] == "ok" {
+		t.Fatalf("no factor and no recovery code was let through: %v", m)
+	}
+	giveRecovery(t, db, "recover-me")
+	m, id := signIn()
+	if id == "" {
+		t.Fatalf("a recovery code was not asked for: %v", m)
+	}
+	m = decode(t, mustBody(t, app, map[string]any{"type": "code", "clientId": "hanzo-app", "challenge": id, "recoveryCode": "recover-me"}))
+	if m["status"] != "ok" || m["data"] != RequiredMfa || tokens(t, db) != 0 {
+		t.Fatalf("recovery on an account that still owes enrollment answered %v", m)
+	}
+}
