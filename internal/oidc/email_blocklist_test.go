@@ -164,19 +164,15 @@ func TestSendVerificationCode_RejectsDisposableAndAnonymousEmails(t *testing.T) 
 
 func TestCodeSignup_RejectsDisposableEmailEvenWithCode(t *testing.T) {
 	const addr = "hanzo-recon-01@skidder.wtf"
-	app, db, _ := codeSignupServer(t, true)
+	app, db, sent := codeSignupServer(t, true)
 
 	// Simulate an already-stored code to verify codeSignup fails closed on its own.
 	if err := otp.Issue(tctx(), db, "hanzo", addr, "127.0.0.1", nil, time.Now()); err != nil {
 		t.Fatalf("seed code: %v", err)
 	}
-	rec, err := store.GetLatestVerificationRecord(tctx(), db, "hanzo", addr)
-	if err != nil || rec == nil {
-		t.Fatalf("seeded code missing: %v", err)
-	}
 
 	for _, extra := range []map[string]any{nil, accepted} {
-		m := codeLoginReq(t, app, addr, rec.Code, extra)
+		m := codeLoginReq(t, app, addr, sent.newest(t), extra)
 		if m["status"] != "error" || m["msg"] != schema.ErrDisposableEmail.Error() {
 			t.Fatalf("codeLoginReq(%q, %v) = %v, want error %q", addr, extra, m, schema.ErrDisposableEmail.Error())
 		}

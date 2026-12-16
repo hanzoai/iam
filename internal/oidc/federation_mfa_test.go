@@ -15,7 +15,6 @@ import (
 
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
-	"hanzo.ai/iam/pkg/store"
 )
 
 // The federated-login second-factor gate, driven through the REAL registered routes
@@ -345,7 +344,8 @@ func TestFederationMfa_DeliveredFactorResumes(t *testing.T) {
 // an emailed code.
 func TestFederationMfa_RefusesAFactorItDidNotOffer(t *testing.T) {
 	app, db := newServer(t)
-	bindSender(t, &fakeSender{})
+	sent := &fakeSender{}
+	bindSender(t, sent)
 	seedApp(t, db, appOpts{clientID: "webapp", redirectURIs: []string{testRedirect}})
 	fedEnroll(t, db, "alice", "alice@example.com") // authenticator only
 
@@ -361,12 +361,8 @@ func TestFederationMfa_RefusesAFactorItDidNotOffer(t *testing.T) {
 	if err := otp.Issue(context.Background(), db, "hanzo", "alice@example.com", "", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.GetLatestVerificationRecord(context.Background(), db, "hanzo", "alice@example.com")
-	if err != nil || rec == nil {
-		t.Fatalf("seed code not persisted: %v", err)
-	}
 
-	req := jsonReq("POST", PathFederationMfa, map[string]string{"mfaType": factor.Email, "passcode": rec.Code})
+	req := jsonReq("POST", PathFederationMfa, map[string]string{"mfaType": factor.Email, "passcode": sent.newest(t)})
 	req.Header.Set("Cookie", challengeCookie+"="+challengeOf(t, resp))
 	_, body := do(t, app, req)
 	if mm := decode(t, body); mm["status"] != "error" {

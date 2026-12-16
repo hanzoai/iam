@@ -7,9 +7,10 @@ import "hanzo.ai/orm"
 
 // VerificationRecord is a one-time verification code (email/SMS OTP) issued for
 // signup, sign-in, password reset, or MFA — the v2 form of the v1 the legacy surface
-// `verification` row. It is verify-only credential material: Code is the secret
-// the caller must echo back, so the send endpoint returns only a status and
-// never the record.
+// `verification` row. It holds no code: Digest is a keyed digest of the one
+// that was delivered (internal/otp), which checks a submitted code and cannot be
+// read back into it. The send endpoint returns only a status and never the
+// record.
 //
 // The natural key is (Owner, Name): Owner is the organization, Name a generated
 // unique id. Receiver — the email/phone the code was sent to — is the indexed
@@ -29,7 +30,7 @@ type VerificationRecord struct {
 	Provider   string `json:"provider,omitempty"` // delivery provider name; "demo" when none
 	Type       string `json:"type"`               // "email" | "phone"
 	Receiver   string `json:"receiver" orm:"index"`
-	Code       string `json:"code"`
+	Digest     string `json:"digest,omitempty"`
 	Time       int64  `json:"time"`
 	IsUsed     bool   `json:"isUsed"`
 	// Purpose is what the code may be spent for. "" is the general code — sign-in,

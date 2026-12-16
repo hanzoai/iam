@@ -24,6 +24,15 @@ func (f *fakeSender) Send(_ context.Context, m otp.Message) error {
 	return f.err
 }
 
+// newest is the code in the last message sent.
+func (f *fakeSender) newest(t *testing.T) string {
+	t.Helper()
+	if len(f.sent) == 0 {
+		t.Fatal("no message was sent")
+	}
+	return codeIn(t, f.sent[len(f.sent)-1].Body)
+}
+
 // bindSender installs s for the duration of one test and unbinds after, so these
 // tests can run in any order. Nothing binds a sender at package init, so unbound is
 // the state to return to.

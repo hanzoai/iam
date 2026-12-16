@@ -17,7 +17,6 @@ import (
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/pkg/schema"
-	"hanzo.ai/iam/pkg/store"
 )
 
 // The MFA gate at login, driven through the REAL registered router. The contract is
@@ -390,7 +389,8 @@ func TestPasscodeRefusedWhenItRepeatsTheUsedFactor(t *testing.T) {
 func TestChallengeRefusesAFactorItDidNotOffer(t *testing.T) {
 	db := openTestDB(t)
 	app := newApp(t, db)
-	bindSender(t, &fakeSender{})
+	sent := &fakeSender{}
+	bindSender(t, sent)
 	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret"})
 	secret := enrolled(t, db, "alice", "pw")
 	_ = secret
@@ -415,14 +415,10 @@ func TestChallengeRefusesAFactorItDidNotOffer(t *testing.T) {
 	if err := otp.Issue(context.Background(), db, "lux", "alice@hanzo.ai", "", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.GetLatestVerificationRecord(context.Background(), db, "lux", "alice@hanzo.ai")
-	if err != nil || rec == nil {
-		t.Fatalf("seed code not persisted: %v", err)
-	}
 
 	_, body2 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
 		"type": "code", "clientId": "hanzo-app", "challenge": challengeOf(t, resp),
-		"mfaType": factor.Email, "passcode": rec.Code,
+		"mfaType": factor.Email, "passcode": sent.newest(t),
 	}))
 	if m2 := decode(t, body2); m2["status"] != "error" {
 		t.Fatalf("an emailed code answered an authenticator-only challenge: %#v", m2)
@@ -720,13 +716,9 @@ func TestEmailOnlyAccountIsNotAskedTwice(t *testing.T) {
 	if err := otp.Issue(context.Background(), db, "hanzo", "erin@hanzo.ai", "", u, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.GetLatestVerificationRecord(context.Background(), db, "hanzo", "erin@hanzo.ai")
-	if err != nil || rec == nil {
-		t.Fatalf("code not persisted: %v", err)
-	}
 
 	_, body := do(t, app, jsonReq("POST", PathLogin, map[string]string{
-		"organization": "hanzo", "username": "erin@hanzo.ai", "code": rec.Code,
+		"organization": "hanzo", "username": "erin@hanzo.ai", "code": f.newest(t),
 		"type": "code", "clientId": "hanzo-app",
 	}))
 	m := decode(t, body)

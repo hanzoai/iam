@@ -231,7 +231,8 @@ func TestLogin_ABareRosterRowNamesNobody(t *testing.T) {
 // The password grant and the code-proved reset keep to the org's own accounts:
 // only a shared app's interactive sign-in reaches the roster.
 func TestLogin_PasswordGrantAndResetStayOffTheRoster(t *testing.T) {
-	bindSender(t, &fakeSender{})
+	sent := &fakeSender{}
+	bindSender(t, sent)
 	app, db := newServer(t)
 	a := seedApp(t, db, appOpts{clientID: "client-patrol", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
 	a.Organization = "client"
@@ -263,18 +264,15 @@ func TestLogin_PasswordGrantAndResetStayOffTheRoster(t *testing.T) {
 	}); status != 200 || env["status"] != "ok" {
 		t.Fatalf("send a code: %d %v", status, env)
 	}
-	rec, err := store.GetLatestVerificationRecord(tctx(), db, "agency", "josh@agency.example")
-	if err != nil || rec == nil {
-		t.Fatalf("no code persisted: %v", err)
-	}
+	code := sent.newest(t)
 	status, env := putPassword(t, app, "", `{"organization":"client","username":"josh@agency.example",`+
-		`"code":"`+rec.Code+`","password":"a new one"}`)
+		`"code":"`+code+`","password":"a new one"}`)
 	if status == 200 && env["status"] == "ok" {
 		t.Fatalf("a reset naming client reached its member: %v", env)
 	}
 	// The control: the same code is good where josh lives.
 	status, env = putPassword(t, app, "", `{"organization":"agency","username":"josh@agency.example",`+
-		`"code":"`+rec.Code+`","password":"a new one"}`)
+		`"code":"`+code+`","password":"a new one"}`)
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("the control reset at home was refused: %d %v", status, env)
 	}

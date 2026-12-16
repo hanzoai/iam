@@ -22,7 +22,9 @@ package otp
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -338,6 +340,10 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	if outstanding != nil && now.Unix()-outstanding.Time < int64(ResendInterval/time.Second) {
 		return ErrTooSoon
 	}
+	key, err := digestKey(ctx, db)
+	if err != nil {
+		return err
+	}
 	code, err := generate(Length)
 	if err != nil {
 		return err
@@ -353,7 +359,6 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 		RemoteAddr:  remoteAddr,
 		Type:        Channel(dest),
 		Receiver:    receiver,
-		Code:        code,
 		Provider:    "demo",
 		Purpose:     purpose,
 		Time:        now.Unix(),
@@ -362,6 +367,7 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	if user != nil {
 		rec.User = user.Owner + "/" + user.Name
 	}
+	rec.Digest = digest(key, rec, code)
 	if outstanding != nil {
 		outstanding.IsUsed = true
 		if err := outstanding.UpdateCtx(ctx); err != nil {
@@ -473,6 +479,10 @@ func Check(ctx context.Context, db orm.DB, owner, receiver, code string, now tim
 // correct submissions both spend one code.
 func spend(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, code string, now time.Time, retire bool) (bool, error) {
 	storageID := rec.Key().Encode()
+	key, err := digestKey(ctx, db)
+	if err != nil {
+		return false, err
+	}
 
 	var accepted bool
 	txErr := db.RunInTransaction(ctx, func(tx orm.DB) error {
@@ -485,7 +495,7 @@ func spend(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, code 
 		if fresh.IsUsed || now.Unix()-fresh.Time > int64(TTL/time.Second) {
 			return nil
 		}
-		if cred.ConstantTimeEqual(fresh.Code, code) {
+		if fresh.Digest != "" && cred.ConstantTimeEqual(fresh.Digest, digest(key, fresh, code)) {
 			if !retire {
 				accepted = true
 				return nil
@@ -510,6 +520,37 @@ func spend(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, code 
 		return false, txErr
 	}
 	return accepted, nil
+}
+
+// digestKey is the secret a filed code is digested under, derived from the
+// platform signing cert's private key the way the session cookie's MAC key is
+// (sessions.SessionKey): the same on every replica, nothing new to provision, and
+// never in the store. Domain-separated, so it equals no other key derived from
+// that cert. Without a signing key there is no digest, so no code is issued and
+// none is accepted.
+func digestKey(ctx context.Context, db orm.DB) ([]byte, error) {
+	cert, err := store.PlatformSigningCert(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if cert == nil || cert.PrivateKey == "" {
+		return nil, errors.New("otp: no platform signing key to digest a code under")
+	}
+	sum := sha256.Sum256([]byte("iam.otp.code.v1\x00" + cert.PrivateKey))
+	return sum[:], nil
+}
+
+// digest is what a record holds in place of its code: an HMAC over the code and
+// the record it belongs to. It is keyed because six digits are a million guesses,
+// which makes a plain hash of one readable by anybody who can read the row. It
+// covers the record's identity, account, purpose and address, so a digest copied
+// to another record matches nothing there.
+func digest(key []byte, rec *schema.VerificationRecord, code string) string {
+	m := hmac.New(sha256.New, key)
+	for _, part := range []string{rec.Owner, rec.Name, rec.User, rec.Purpose, rec.Receiver, code} {
+		fmt.Fprintf(m, "%d:%s", len(part), part)
+	}
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 // live resolves the newest unspent, unexpired record for receiver WITHIN owner,

@@ -15,11 +15,29 @@ import (
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
+// openDB opens a store holding the platform signing cert, whose mounted key the
+// code digests are derived from.
 func openDB(t *testing.T) orm.DB {
+	t.Helper()
+	db := openKeyless(t)
+	c := orm.New[schema.Cert](db)
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-test", "RS256"
+	c.SetId("admin/cert-test")
+	if err := c.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed cert: %v", err)
+	}
+	keyring.Set("cert-test", "test signing key")
+	t.Cleanup(func() { keyring.Forget("cert-test") })
+	return db
+}
+
+// openKeyless opens a store with no signing cert.
+func openKeyless(t *testing.T) orm.DB {
 	t.Helper()
 	_ = schema.Kinds()
 	db, err := orm.OpenSQLite(&ormdb.SQLiteDBConfig{
@@ -40,6 +58,11 @@ type recorder struct{ sent []string }
 func (r *recorder) Send(_ context.Context, m Message) error {
 	r.sent = append(r.sent, strings.Join([]string{m.Org, m.Channel, m.To, sixDigits.FindString(m.Body)}, ":"))
 	return nil
+}
+
+// code is the code in the i'th message sent.
+func (r *recorder) code(i int) string {
+	return r.sent[i][strings.LastIndex(r.sent[i], ":")+1:]
 }
 
 // sixDigits finds the code inside a worded message — where a person reads it, and the
@@ -169,18 +192,15 @@ func TestWrongGuessesAreBounded(t *testing.T) {
 // them apart answers "that address has a code outstanding" to anyone who asks.
 func TestExpiredCodeIsRefused(t *testing.T) {
 	db := openDB(t)
-	bind(t, &recorder{})
+	r := &recorder{}
+	bind(t, r)
 	now := time.Now()
 
 	ada := account(t, db, "hanzo", "ada", "ada@example.com", "")
 	if err := Issue(context.Background(), db, "hanzo", "ada@example.com", "", ada, now); err != nil {
 		t.Fatalf("issue: %v", err)
 	}
-	rec, err := store.GetLatestVerificationRecord(context.Background(), db, "hanzo", "ada@example.com")
-	if err != nil || rec == nil {
-		t.Fatalf("record not persisted: %v", err)
-	}
-	if ok, _ := Consume(context.Background(), db, ada, "ada@example.com", rec.Code, now.Add(TTL+time.Second)); ok {
+	if ok, _ := Consume(context.Background(), db, ada, "ada@example.com", r.code(0), now.Add(TTL+time.Second)); ok {
 		t.Fatal("a code outlived its TTL")
 	}
 }
@@ -303,8 +323,11 @@ func TestIssueLinkWording(t *testing.T) {
 				t.Errorf("sent %+v\nwant %+v", got, want)
 			}
 			rec, err := store.GetLatestVerificationRecord(context.Background(), db, "hanzo", Receiver(tc.dest))
-			if err != nil || rec == nil || rec.Code != code {
-				t.Fatalf("filed record %+v (err %v) does not hold the delivered code %q", rec, err, code)
+			if err != nil || rec == nil {
+				t.Fatalf("no record filed: %v", err)
+			}
+			if ok, err := Prove(context.Background(), db, "hanzo", tc.dest, code, time.Now()); err != nil || !ok {
+				t.Fatalf("the filed record does not accept the delivered code %q: ok=%v err=%v", code, ok, err)
 			}
 		})
 	}

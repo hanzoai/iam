@@ -54,7 +54,8 @@ func TestSendVerificationCode_PersistsAndVerifies(t *testing.T) {
 	// gates the endpoint, so these persist/verify tests bind a sender the way any
 	// real deployment does. Unbound, the endpoint refuses rather than answering ok,
 	// which is its own test below.
-	bindSender(t, &fakeSender{})
+	sent := &fakeSender{}
+	bindSender(t, sent)
 	app, db := newServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret"})
 	seedOrg(t, db, "hanzo")
@@ -78,9 +79,7 @@ func TestSendVerificationCode_PersistsAndVerifies(t *testing.T) {
 	if rec.Type != "email" || rec.IsUsed {
 		t.Errorf("record type/used = %q/%v, want email/false", rec.Type, rec.IsUsed)
 	}
-	if len(rec.Code) != otp.Length {
-		t.Errorf("code = %q, want %d digits", rec.Code, otp.Length)
-	}
+	code := sent.newest(t)
 	if rec.User != "hanzo/alice" {
 		t.Errorf("record.User = %q, want hanzo/alice (resolved from the dest)", rec.User)
 	}
@@ -91,13 +90,13 @@ func TestSendVerificationCode_PersistsAndVerifies(t *testing.T) {
 	if ok, _ := otp.Consume(ctx, db, alice, "alice@hanzo.ai", "000000", time.Now()); ok {
 		t.Error("a wrong code must not verify")
 	}
-	if ok, _ := otp.Consume(ctx, db, alice, "nobody@hanzo.ai", rec.Code, time.Now()); ok {
+	if ok, _ := otp.Consume(ctx, db, alice, "nobody@hanzo.ai", code, time.Now()); ok {
 		t.Error("a code must not verify for a different receiver")
 	}
-	if ok, _ := otp.Prove(ctx, db, "elsewhere", "alice@hanzo.ai", rec.Code, time.Now()); ok {
+	if ok, _ := otp.Prove(ctx, db, "elsewhere", "alice@hanzo.ai", code, time.Now()); ok {
 		t.Error("a code must not verify for another organization holding the same address")
 	}
-	if ok, err := otp.Consume(ctx, db, alice, "alice@hanzo.ai", rec.Code, time.Now()); err != nil || !ok {
+	if ok, err := otp.Consume(ctx, db, alice, "alice@hanzo.ai", code, time.Now()); err != nil || !ok {
 		t.Fatalf("correct code must verify: ok=%v err=%v", ok, err)
 	}
 }
@@ -404,7 +403,7 @@ func TestSendVerificationCode_Link(t *testing.T) {
 			if err != nil || rec == nil {
 				t.Fatalf("no record filed: %v", err)
 			}
-			code := rec.Code
+			code := codeIn(t, m.Body)
 
 			if !tc.link {
 				if m.Body != plain(code) {

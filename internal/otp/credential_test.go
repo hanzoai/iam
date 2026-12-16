@@ -31,11 +31,17 @@ func file(t *testing.T, db orm.DB, owner, receiver, user, code string, now time.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AddVerificationRecord(ctx, db, &schema.VerificationRecord{
+	key, err := digestKey(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filed := &schema.VerificationRecord{
 		Owner: owner, Name: id, CreatedTime: now.UTC().Format(time.RFC3339),
-		Type: Channel(receiver), Receiver: Receiver(receiver), Code: code,
+		Type: Channel(receiver), Receiver: Receiver(receiver),
 		User: user, Time: now.Unix(),
-	}); err != nil {
+	}
+	filed.Digest = digest(key, filed, code)
+	if err := store.AddVerificationRecord(ctx, db, filed); err != nil {
 		t.Fatalf("file a code: %v", err)
 	}
 	rec, err := store.GetLatestVerificationRecord(ctx, db, owner, Receiver(receiver))
@@ -215,7 +221,7 @@ func TestOnlyTheNewestCodeForAnAddressIsRedeemable(t *testing.T) {
 	if err := Issue(ctx, db, "hanzo", "ada@example.com", "", ada, start.Add(time.Second)); err != ErrTooSoon {
 		t.Fatalf("an immediate reissue = %v, want ErrTooSoon", err)
 	}
-	if again, _ := store.GetLatestVerificationRecord(ctx, db, "hanzo", "ada@example.com"); again == nil || again.Code != first.Code {
+	if again, _ := store.GetLatestVerificationRecord(ctx, db, "hanzo", "ada@example.com"); again == nil || again.Name != first.Name {
 		t.Fatal("a refused reissue must leave the outstanding code alone")
 	}
 
@@ -226,13 +232,13 @@ func TestOnlyTheNewestCodeForAnAddressIsRedeemable(t *testing.T) {
 		t.Fatalf("reissue after the window: %v", err)
 	}
 	second, _ := store.GetLatestVerificationRecord(ctx, db, "hanzo", "ada@example.com")
-	if second == nil || second.Code == first.Code {
+	if second == nil || second.Name == first.Name {
 		t.Fatal("the reissue did not mint a new code")
 	}
-	if ok, _ := Consume(ctx, db, ada, "ada@example.com", first.Code, later); ok {
+	if ok, _ := Consume(ctx, db, ada, "ada@example.com", r.code(0), later); ok {
 		t.Error("the retired code still verified — two live codes for one address")
 	}
-	if ok, err := Consume(ctx, db, ada, "ada@example.com", second.Code, later); err != nil || !ok {
+	if ok, err := Consume(ctx, db, ada, "ada@example.com", r.code(1), later); err != nil || !ok {
 		t.Fatalf("the code actually delivered must verify: ok=%v err=%v", ok, err)
 	}
 }
