@@ -809,3 +809,98 @@ func TestTextedFactorCanBeSentAgain(t *testing.T) {
 		t.Fatalf("data = %#v, want an authorization code", m4["data"])
 	}
 }
+
+// TestTextedFactorCanBeSentByEmailInstead — a person whose text never arrives asks
+// for the code by email on the same screen. The resend names the factor; IAM sends
+// over it only because it is a delivered factor the gate OFFERED, marks it as the
+// one sent, and the emailed code finishes the same challenge. Naming a factor not
+// on offer changes nothing: the offer is the gate's.
+func TestTextedFactorCanBeSentByEmailInstead(t *testing.T) {
+	db := openTestDB(t)
+	app := newApp(t, db)
+	f := &fakeSender{}
+	bindSender(t, f)
+	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret"})
+	seedUser(t, db, "erin", "erin@hanzo.ai", "pw")
+	u := userRow(t, db, "erin")
+	u.Phone = "+14155550177"
+	factor.Add(u, factor.SMS, "")
+	factor.Add(u, factor.Email, "")
+	if err := factor.Prefer(u, factor.SMS); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := do(t, app, jsonReq("POST", PathLogin, map[string]string{
+		"organization": "hanzo", "username": "erin", "password": "pw", "type": "code", "clientId": "hanzo-app",
+	}))
+	m := decode(t, body)
+	if m["data"] != NextMfa || len(f.sent) != 1 || f.sent[0].Channel != otp.Phone {
+		t.Fatalf("first step: data=%#v sent=%d — the preferred (texted) factor must be the one sent", m["data"], len(f.sent))
+	}
+	sentOf := func(m map[string]any) map[string]bool {
+		out := map[string]bool{}
+		list, _ := m["data2"].([]any)
+		for _, x := range list {
+			p, _ := x.(map[string]any)
+			out[p["mfaType"].(string)], _ = p["sent"].(bool)
+		}
+		return out
+	}
+	if s := sentOf(m); !s[factor.SMS] || s[factor.Email] {
+		t.Fatalf("the answer must mark the texted factor sent and the email not: %#v", s)
+	}
+	// Each delivered factor names where its code goes, masked: enough to choose by,
+	// never the whole address.
+	for _, x := range m["data2"].([]any) {
+		p := x.(map[string]any)
+		switch p["mfaType"] {
+		case factor.SMS:
+			if p["destination"] != "+•••••••0177" {
+				t.Fatalf("texted destination = %#v", p["destination"])
+			}
+		case factor.Email:
+			if p["destination"] != "e•••@hanzo.ai" {
+				t.Fatalf("emailed destination = %#v", p["destination"])
+			}
+		}
+	}
+	challenge := challengeOf(t, resp)
+
+	// A factor the gate did not offer is not sent over.
+	_, bodyX := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge, "resend": true, "mfaType": "carrier-pigeon",
+	}))
+	if mx := decode(t, bodyX); mx["data"] != NextMfa || len(f.sent) != 1 {
+		t.Fatalf("an unoffered factor sent something: data=%#v sent=%d", mx["data"], len(f.sent))
+	}
+
+	// By email instead: a code goes to the address, the email factor is the sent one.
+	_, body2 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge, "resend": true, "mfaType": factor.Email,
+	}))
+	m2 := decode(t, body2)
+	if m2["data"] != NextMfa {
+		t.Fatalf("resend by email answered %#v: %v", m2["data"], m2["msg"])
+	}
+	if len(f.sent) != 2 || f.sent[1].Channel != otp.Email || f.sent[1].To != "erin@hanzo.ai" {
+		t.Fatalf("the email was not sent: %+v", f.sent)
+	}
+	if s := sentOf(m2); !s[factor.Email] || s[factor.SMS] {
+		t.Fatalf("after the email resend the email factor must be the sent one: %#v", s)
+	}
+	code := codeIn(t, f.sent[1].Body)
+	_, body3 := do(t, app, jsonReq("POST", PathLogin, map[string]any{
+		"type": "code", "clientId": "hanzo-app", "challenge": challenge,
+		"mfaType": factor.Email, "passcode": code,
+	}))
+	m3 := decode(t, body3)
+	if m3["status"] != "ok" {
+		t.Fatalf("the emailed code was refused: %v", m3["msg"])
+	}
+	if got, _ := m3["data"].(string); got == "" || got == NextMfa {
+		t.Fatalf("data = %#v, want an authorization code", m3["data"])
+	}
+}

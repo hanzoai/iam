@@ -333,26 +333,61 @@ func offeredTypes(allow []*schema.MfaProps) []string {
 // screen asks for a number that will never arrive, and the person cannot tell that
 // from having mistyped it.
 func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps, now time.Time) []*schema.MfaProps {
-	target := ""
+	return deliverOver(c, db, user, allow, "", now)
+}
+
+// deliverOver is deliver with the delivered factor CHOSEN: target names the
+// factor to send over, or "" for the account's preference. A target that is not
+// a delivered factor on offer is not honoured — the offer is the gate's, never the
+// request's — and the preference is used instead.
+//
+// The answer is a COPY of the offer with Sent marked on the factor whose code
+// went out, so the screen can say which code exists instead of guessing from the
+// preference. Copies, because the offer's entries are the account's own factor
+// rows and an answer-time mark must never be written back.
+func deliverOver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps, target string, now time.Time) []*schema.MfaProps {
+	offered := false
 	for _, p := range allow {
-		if !factor.Delivered(p.MfaType) {
-			continue
-		}
-		if target == "" || p.MfaType == user.PreferredMfaType {
-			target = p.MfaType
+		if p.MfaType == target && factor.Delivered(p.MfaType) {
+			offered = true
 		}
 	}
+	if !offered {
+		target = ""
+		for _, p := range allow {
+			if !factor.Delivered(p.MfaType) {
+				continue
+			}
+			if target == "" || p.MfaType == user.PreferredMfaType {
+				target = p.MfaType
+			}
+		}
+	}
+	out := make([]*schema.MfaProps, 0, len(allow))
+	for _, p := range allow {
+		cp := *p
+		cp.Sent = false
+		if factor.Delivered(p.MfaType) {
+			cp.Destination = maskDestination(factor.Destination(user, p.MfaType))
+		}
+		out = append(out, &cp)
+	}
 	if target == "" {
-		return allow
+		return out
 	}
 	dest := factor.Destination(user, target)
 	// Asked again inside the resend interval, the code already out is the code to
-	// enter: that factor stays on offer.
+	// enter: that factor stays on offer, and it is the one that was sent.
 	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil || errors.Is(err, otp.ErrTooSoon) {
-		return allow
+		for _, p := range out {
+			if p.MfaType == target {
+				p.Sent = true
+			}
+		}
+		return out
 	}
-	kept := make([]*schema.MfaProps, 0, len(allow))
-	for _, p := range allow {
+	kept := make([]*schema.MfaProps, 0, len(out))
+	for _, p := range out {
 		if p.MfaType != target {
 			kept = append(kept, p)
 		}
@@ -509,8 +544,31 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 	return loginGrant(c, db, user, resumeForm)
 }
 
-// resendMfa sends the delivered factor's code for an OPEN KindMfa challenge
-// again, and answers NextMfa with the offer as it now stands.
+// maskDestination shows enough of an address to recognise it and no more: the
+// first character and the domain of an email, the last four digits of a number.
+func maskDestination(d string) string {
+	if d == "" {
+		return ""
+	}
+	if at := strings.LastIndex(d, "@"); at > 0 {
+		return d[:1] + "•••" + d[at:]
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, d)
+	if len(digits) <= 4 {
+		return "••••"
+	}
+	return "+" + strings.Repeat("•", len(digits)-4) + digits[len(digits)-4:]
+}
+
+// resendMfa sends a delivered factor's code for an OPEN KindMfa challenge again
+// — over the factor the body names when it is a delivered factor on offer (so a
+// person whose text never arrives can ask for the email instead), else the one the
+// gate chose — and answers NextMfa with the offer as it now stands.
 //
 // The challenge is peeked, never taken: nothing is proven and nothing is spent, so
 // the code that arrives still answers the same challenge through finishMfa. The
@@ -523,7 +581,7 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 // Before this there was no way to ask for the code again: a text that never
 // arrived left the person on a screen that said one had been sent, with nothing
 // to do but start over.
-func resendMfa(c *zip.Ctx, db orm.DB, id string) error {
+func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 	ctx := c.Context()
 	now := nowFunc()
 	ch, err := PeekChallenge(ctx, db, id, KindMfa, now)
@@ -548,7 +606,7 @@ func resendMfa(c *zip.Ctx, db orm.DB, id string) error {
 			allow = append(allow, p)
 		}
 	}
-	allow = deliver(c, db, user, allow, now)
+	allow = deliverOver(c, db, user, allow, over, now)
 	if len(allow) == 0 {
 		return httpx.Err(c, "a second factor is required and its code could not be sent")
 	}
