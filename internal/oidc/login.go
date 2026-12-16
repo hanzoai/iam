@@ -130,6 +130,9 @@ func loginHandler(db orm.DB) zip.Handler {
 		if f.Username == "" && f.Password == "" {
 			if id := ReadChallenge(c, f.Challenge); id != "" {
 				if f.Resend {
+					if forgedSend(c, f.Challenge) {
+						return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+					}
 					return resendMfa(c, db, id, f.MfaType)
 				}
 				return finishChallenge(c, db, id, f)

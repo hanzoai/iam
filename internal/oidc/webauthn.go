@@ -281,6 +281,10 @@ func holdWithOffered(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *w
 		setWebauthnAssertCookie(c, id)
 	} else {
 		SetChallenge(c, id)
+		if kind == KindAssert {
+			// A second-step prompt left behind must not answer for this ceremony.
+			clearWebauthnAssertCookie(c)
+		}
 	}
 	return nil
 }

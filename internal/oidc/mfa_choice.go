@@ -16,6 +16,7 @@ import (
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -68,7 +69,7 @@ type heldFactor struct {
 	MfaRememberInHours int    `json:"mfaRememberInHours"`
 	// Sent reports that a code for this factor is out and can still be entered.
 	Sent bool `json:"sent"`
-	// Destination is the privacy-masked address/number (e.g. "z•••@hanzo.ai", "+•••••••1234").
+	// Destination is the privacy-masked address/number (e.g. "z•••@hanzo.ai", "•••• 34").
 	Destination string `json:"destination,omitempty"`
 	// Hint names the destination without disclosing it: the last two digits of a
 	// number, the first letter and domain of an address.
@@ -123,6 +124,14 @@ func loginFactorsHandler(db orm.DB) zip.Handler {
 	}
 }
 
+// forgedSend reports whether another page could have caused this request. The
+// challenge cookie rides on any form a sibling host posts here, so a request resting
+// on it alone must be this origin's own; one that names the challenge proves it
+// holds it.
+func forgedSend(c *zip.Ctx, named string) bool {
+	return named == "" && sessions.Forgeable(sessions.RequestOf(c.Fiber()))
+}
+
 type factorSendForm struct {
 	Challenge string `json:"challenge"`
 	MfaType   string `json:"mfaType"`
@@ -138,6 +147,9 @@ func loginFactorSendHandler(db orm.DB) zip.Handler {
 		var f factorSendForm
 		if err := c.Bind(&f); err != nil {
 			return httpx.Err(c, "invalid request body")
+		}
+		if forgedSend(c, f.Challenge) {
+			return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
 		}
 		ctx, now := c.Context(), nowFunc()
 		id := ReadChallenge(c, f.Challenge)
@@ -204,11 +216,7 @@ func buildHeldFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time
 			h.RetryIn = int((retry + time.Second - 1) / time.Second)
 			h.Hint = mask(t, dest)
 			if includeDestination {
-				masked := maskDestination(dest)
-				h.Destination = masked
-				if masked != "" {
-					h.Hint = masked
-				}
+				h.Destination = h.Hint
 			}
 		}
 		list = append(list, h)
@@ -249,6 +257,9 @@ func mfaSendHandler(db orm.DB) zip.Handler {
 		if err := c.Bind(&f); err != nil {
 			return httpx.Err(c, "invalid request body")
 		}
+		if forgedSend(c, f.Challenge) {
+			return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+		}
 		ctx, now := c.Context(), nowFunc()
 		id := ReadChallenge(c, f.Challenge)
 		ch, err := held(ctx, db, id, now)
@@ -282,7 +293,7 @@ func mfaSendHandler(db orm.DB) zip.Handler {
 		return httpx.Ok(c, map[string]any{
 			"mfaType":     f.MfaType,
 			"sent":        true,
-			"destination": maskDestination(dest),
+			"destination": mask(f.MfaType, dest),
 		})
 	}
 }

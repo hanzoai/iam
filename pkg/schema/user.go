@@ -338,7 +338,7 @@ type MfaProps struct {
 	// is an answer-time mark, never stored: deliver sets it on copies.
 	Sent bool `json:"sent,omitempty" orm:"-"`
 	// Destination is where a delivered factor's code goes, masked for the screen
-	// ("+1••••••0134", "z•••@hanzo.ai"), so a person choosing "send by email
+	// ("•••• 34", "z•••@hanzo.ai"), so a person choosing "send by email
 	// instead" sees which address that is. Answer-time only, never stored.
 	Destination string `json:"destination,omitempty" orm:"-"`
 }

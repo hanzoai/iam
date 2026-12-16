@@ -142,8 +142,8 @@ func TestMfaChallengeAndSendFlow(t *testing.T) {
 		if first["mfaRememberInHours"] != float64(24) {
 			t.Fatalf("mfaRememberInHours = %#v, want 24", first["mfaRememberInHours"])
 		}
-		if first["destination"] != "+•••••••1234" {
-			t.Fatalf("sms destination = %#v, want +•••••••1234", first["destination"])
+		if first["destination"] != "•••• 34" {
+			t.Fatalf("sms destination = %#v, want •••• 34", first["destination"])
 		}
 	}
 
