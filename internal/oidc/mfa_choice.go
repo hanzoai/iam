@@ -221,33 +221,12 @@ func countSend(ctx context.Context, db orm.DB, id string, now time.Time) (*schem
 	})
 }
 
-// beginTry charges one answer to the held sign-in BEFORE the answer is checked, so
-// concurrent guesses cannot share one allowance. The caller spends the challenge with
-// TakeChallenge once the answer proves right.
-func beginTry(ctx context.Context, db orm.DB, id, kind string, now time.Time) (*schema.LoginChallenge, error) {
-	ch, err := held(ctx, db, id, now)
-	if err != nil || ch.Kind != kind {
-		return nil, ErrChallenge
-	}
-	n, err := misses(ctx, db, ch.Subject, now)
-	if err != nil {
-		return nil, err
-	}
-	if n >= maxMisses {
-		return nil, errTries
-	}
-	return updateHeld(ctx, db, id, now, func(ch *schema.LoginChallenge) error {
-		ch.Tries++
-		return nil
-	})
-}
-
 // misses counts the wrong answers given for an account inside missWindow. A sign-in
 // that finished counts none: its tries ended in the right answer.
 func misses(ctx context.Context, db orm.DB, subject string, now time.Time) (int, error) {
 	rows, err := orm.TypedQuery[schema.LoginChallenge](db).
 		Filter("Subject=", subject).
-		Filter("CreatedTime>=", now.Add(-missWindow).UTC().Format(time.RFC3339)).
+		Filter("TriedAt>=", now.Add(-missWindow).Unix()).
 		GetAll(ctx)
 	if err != nil && err != orm.ErrNotFound {
 		return 0, err
@@ -283,36 +262,78 @@ func updateHeld(ctx context.Context, db orm.DB, id string, now time.Time, change
 // answerHeld checks one answer to a held sign-in and, when it is right, spends the
 // challenge and returns it with its account. When it is wrong the refusal has been
 // written: CodeFactorRefused while tries remain, CodeLoginRequired when none do.
+//
+// The whole decision is made under the ACCOUNT's lock: concurrent answers, over one
+// held sign-in or many, are counted and judged one at a time.
 func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode string) (*schema.LoginChallenge, *schema.User, error) {
 	ctx, now := c.Context(), nowFunc()
 	end := func(err error) (*schema.LoginChallenge, *schema.User, error) {
 		ClearChallenge(c)
 		return nil, nil, httpx.ErrCode(c, err.Error(), CodeLoginRequired)
 	}
-	if passcode == "" && recoveryCode == "" {
-		if _, err := held(ctx, db, id, now); err != nil {
-			return end(ErrChallenge)
-		}
-		return nil, nil, httpx.ErrCode(c, "missing passcode or recovery code", CodeFactorRefused)
-	}
-	ch, err := beginTry(ctx, db, id, kind, now)
-	if err != nil {
-		return end(err)
-	}
-	user, err := subject(ctx, db, ch)
+	parked, err := held(ctx, db, id, now)
 	if err != nil {
 		return end(ErrChallenge)
 	}
-	if err := proveFactor(ctx, db, user, ch, mfaType, passcode, recoveryCode); err != nil {
+	if passcode == "" && recoveryCode == "" {
+		return nil, nil, httpx.ErrCode(c, "missing passcode or recovery code", CodeFactorRefused)
+	}
+	known, err := subject(ctx, db, parked)
+	if err != nil {
+		return end(ErrChallenge)
+	}
+	var (
+		ch      *schema.LoginChallenge
+		user    *schema.User
+		refused error
+	)
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		refused = nil
+		var err error
+		if user, err = store.LockUser(tx, known); err != nil || user.IsForbidden || user.IsDeleted {
+			return ErrChallenge
+		}
+		ch, err = orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil || !live(ch, now) || ch.Kind != kind {
+			return ErrChallenge
+		}
+		// A recovery code is too long to guess, so the account's count does not stop
+		// one: whoever knows the password must not be able to close the way back in.
+		if passcode != "" {
+			n, err := misses(ctx, tx, ch.Subject, now)
+			if err != nil {
+				return err
+			}
+			if n >= maxMisses {
+				return errTries
+			}
+		}
+		ch.Tries++
+		ch.TriedAt = now.Unix()
+		refused = proveFactor(ctx, tx, user, ch, mfaType, passcode, recoveryCode)
+		ch.Used = refused == nil
+		return ch.UpdateCtx(ctx)
+	})
+	if errors.Is(err, errTries) {
+		return end(errTries)
+	}
+	if err != nil {
+		return end(ErrChallenge)
+	}
+	if refused != nil {
 		if ch.Tries >= maxTries {
 			return end(errTries)
 		}
-		return nil, nil, httpx.ErrCode(c, err.Error(), CodeFactorRefused)
-	}
-	// The burn decides the winner: of two right answers racing, one takes it.
-	if ch, err = TakeChallenge(ctx, db, id, kind, now); err != nil {
-		return end(err)
+		return nil, nil, httpx.ErrCode(c, refused.Error(), CodeFactorRefused)
 	}
 	ClearChallenge(c)
 	return ch, user, nil
+}
+
+// spentStep reports whether subject already finished a sign-in with this
+// authenticator step or a later one.
+func spentStep(ctx context.Context, db orm.DB, subject string, step int64) (bool, error) {
+	n, err := orm.TypedQuery[schema.LoginChallenge](db).
+		Filter("Subject=", subject).Filter("Step>=", step).Count(ctx)
+	return n > 0, err
 }

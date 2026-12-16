@@ -88,6 +88,9 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 		if err := json.Unmarshal([]byte(ch.Payload), &p); err != nil {
 			return httpx.Err(c, "internal error")
 		}
+		if done, err := enrollAfterProof(c, db, user, ch, enrollPayload{Source: "federation", Fed: &p}, nowFunc()); done || err != nil {
+			return err
+		}
 		app, err := store.GetApplicationByClientId(ctx, db, p.ClientId)
 		if err != nil || app == nil {
 			return httpx.Err(c, "the client application is unavailable")

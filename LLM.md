@@ -1415,6 +1415,17 @@ A wrong answer is `factor_refused` and may be tried again, five per sign-in and 
 per account in fifteen minutes; every other refusal is `login_required`, the sign-in
 is over. Five sends per sign-in, thirty seconds apart.
 
+The decision is made under the ACCOUNT's row lock (`answerHeld`), so parallel answers
+are counted one at a time. A recovery code is not stopped by the account count, and
+neither it nor an authenticator code finishes two sign-ins. A code killed by wrong
+guesses still counts toward the thirty seconds.
+
+Adding a factor proves one already held first (`enroll_gate.go`): when the account
+owes enrollment but holds any other factor, the sign-in is held for that one with
+`Enroll` set, and answering it leads to `RequiredMfa`, never to a session. An
+enrollment ends if the account's factors change while it is open (`EnrollCurrent`). A
+sign-in begun by a texted code finishes with a code to the account's confirmed email.
+
 ## internal/otp is the one-time code; internal/mfa/factor is the second factor
 
 Two words that are easy to braid and must not be. `otp` is a secret SENT to an

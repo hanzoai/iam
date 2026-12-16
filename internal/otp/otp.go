@@ -333,13 +333,6 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 		owner = user.Owner
 	}
 	receiver := Receiver(dest)
-	outstanding, err := store.GetLatestVerificationRecordFor(ctx, db, owner, receiver, purpose)
-	if err != nil {
-		return err
-	}
-	if outstanding != nil && now.Unix()-outstanding.Time < int64(ResendInterval/time.Second) {
-		return ErrTooSoon
-	}
 	key, err := digestKey(ctx, db)
 	if err != nil {
 		return err
@@ -368,13 +361,7 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 		rec.User = user.Owner + "/" + user.Name
 	}
 	rec.Digest = digest(key, rec, code)
-	if outstanding != nil {
-		outstanding.IsUsed = true
-		if err := outstanding.UpdateCtx(ctx); err != nil {
-			return err
-		}
-	}
-	if err := store.AddVerificationRecord(ctx, db, rec); err != nil {
+	if err := replace(ctx, db, rec, user, now); err != nil {
 		return err
 	}
 	// The persisted row is read back for the channel and the address: the code that
@@ -393,6 +380,77 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	return nil
 }
 
+// replace stores rec in place of the outstanding code, unless one went out inside
+// [ResendInterval]. The check and the write happen under one lock, so requests made
+// together send one code between them.
+func replace(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, user *schema.User, now time.Time) error {
+	soon := false
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		soon = false
+		if err := lock(ctx, tx, rec.Owner, user); err != nil {
+			return err
+		}
+		wait, err := pause(ctx, tx, rec.Owner, rec.Receiver, rec.Purpose, now)
+		if err != nil {
+			return err
+		}
+		if wait > 0 {
+			soon = true
+			return nil
+		}
+		outstanding, err := store.GetLatestVerificationRecordFor(ctx, tx, rec.Owner, rec.Receiver, rec.Purpose)
+		if err != nil {
+			return err
+		}
+		if outstanding != nil {
+			outstanding.IsUsed = true
+			if err := outstanding.UpdateCtx(ctx); err != nil {
+				return err
+			}
+		}
+		return store.AddVerificationRecord(ctx, tx, rec)
+	})
+	if err == nil && soon {
+		return ErrTooSoon
+	}
+	return err
+}
+
+// lock serializes issuing: on the account a code is for, or on the organization
+// when no account holds the address yet.
+func lock(ctx context.Context, tx orm.DB, owner string, user *schema.User) error {
+	if user != nil {
+		_, err := store.LockUser(tx, user)
+		return err
+	}
+	org, err := store.GetOrganizationByName(ctx, tx, owner)
+	if err != nil || org == nil {
+		return err
+	}
+	_, err = orm.GetForUpdate[schema.Organization](tx, org.Key().Encode())
+	return err
+}
+
+// pause is how long until another code may go to receiver. A code spent by wrong
+// guesses still counts, so guessing does not buy a fresh message; one its owner
+// entered, or one that never went out, does not.
+func pause(ctx context.Context, db orm.DB, owner, receiver, purpose string, now time.Time) (time.Duration, error) {
+	recs, err := store.RecentVerificationRecords(ctx, db, owner, receiver, purpose, now.Add(-ResendInterval).Unix())
+	if err != nil {
+		return 0, err
+	}
+	var wait time.Duration
+	for _, rec := range recs {
+		if rec.IsUsed && rec.Attempts < MaxAttempts {
+			continue
+		}
+		if left := ResendInterval - now.Sub(time.Unix(rec.Time, 0)); left > wait {
+			wait = left
+		}
+	}
+	return wait, nil
+}
+
 // retire spends a filed code that never reached anyone.
 func retire(ctx context.Context, db orm.DB, rec *schema.VerificationRecord) error {
 	filed, err := store.GetLatestVerificationRecordFor(ctx, db, rec.Owner, rec.Receiver, rec.Purpose)
@@ -406,15 +464,16 @@ func retire(ctx context.Context, db orm.DB, rec *schema.VerificationRecord) erro
 // Outstanding reports whether a sign-in code is out to dest for an account of owner
 // and can still be entered, and how long until another may be asked for.
 func Outstanding(ctx context.Context, db orm.DB, owner, dest string, now time.Time) (sent bool, retry time.Duration) {
-	rec, err := store.GetLatestVerificationRecordFor(ctx, db, owner, Receiver(dest), PurposeCode)
-	if err != nil || rec == nil {
+	receiver := Receiver(dest)
+	retry, err := pause(ctx, db, owner, receiver, PurposeCode, now)
+	if err != nil {
 		return false, 0
 	}
-	age := now.Sub(time.Unix(rec.Time, 0))
-	if age < ResendInterval {
-		retry = ResendInterval - age
+	rec, err := store.GetLatestVerificationRecordFor(ctx, db, owner, receiver, PurposeCode)
+	if err != nil || rec == nil {
+		return false, retry
 	}
-	return age <= TTL, retry
+	return now.Sub(time.Unix(rec.Time, 0)) <= TTL, retry
 }
 
 // Consume verifies code against the latest live record for receiver and SPENDS the

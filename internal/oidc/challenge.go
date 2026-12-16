@@ -89,6 +89,10 @@ func MintChallenge(ctx context.Context, db orm.DB, kind, subject, payload string
 
 // MintChallengeTTL persists a fresh challenge with an explicit lifetime ttl.
 func MintChallengeTTL(ctx context.Context, db orm.DB, kind, subject, payload string, offered []string, ttl time.Duration, now time.Time) (string, error) {
+	return fileChallenge(ctx, db, schema.LoginChallenge{Kind: kind, Subject: subject, Payload: payload, Offered: offered}, ttl, now)
+}
+
+func fileChallenge(ctx context.Context, db orm.DB, ch schema.LoginChallenge, ttl time.Duration, now time.Time) (string, error) {
 	id, err := newOpaqueToken()
 	if err != nil {
 		return "", err
@@ -97,10 +101,11 @@ func MintChallengeTTL(ctx context.Context, db orm.DB, kind, subject, payload str
 	c.Owner = challengeOwner
 	c.Name = id
 	c.CreatedTime = now.UTC().Format(time.RFC3339)
-	c.Kind = kind
-	c.Subject = subject
-	c.Payload = payload
-	c.Offered = offered
+	c.Kind = ch.Kind
+	c.Subject = ch.Subject
+	c.Payload = ch.Payload
+	c.Offered = ch.Offered
+	c.Enroll = ch.Enroll
 	c.ExpireIn = now.Add(ttl).Unix()
 	c.SetId(challengeOwner + "/" + id)
 	if err := c.CreateCtx(ctx); err != nil {
@@ -251,6 +256,7 @@ type enrollPayload struct {
 	Login    *loginForm       `json:"login,omitempty"`    // sanitized authorize passthrough (no password/code)
 	Fed      *fedResumeParams `json:"fed,omitempty"`      // original federated authorize params
 	Enrolled bool             `json:"enrolled,omitempty"` // set true only after verified factor enrollment
+	Held     []string         `json:"held,omitempty"`     // the factors the account held when this was issued
 }
 
 // sanitizeEnrollForm strips all credential fields from f, preserving only the
@@ -374,14 +380,15 @@ func MarkPasswordChangeComplete(ctx context.Context, db orm.DB, id string) error
 }
 
 // MarkEnrollComplete records on a live KindEnroll challenge that the user has
-// enrolled and verified a required 2FA factor during this ceremony.
-func MarkEnrollComplete(ctx context.Context, db orm.DB, id string) error {
+// enrolled and verified mfaType during this ceremony.
+func MarkEnrollComplete(ctx context.Context, db orm.DB, id, mfaType string) error {
 	return UpdateChallengePayload(ctx, db, id, KindEnroll, nowFunc(), func(ch *schema.LoginChallenge) error {
 		var p enrollPayload
 		if ch.Payload != "" {
 			_ = json.Unmarshal([]byte(ch.Payload), &p)
 		}
 		p.Enrolled = true
+		p.Held = append(p.Held, mfaType)
 		raw, err := json.Marshal(p)
 		if err != nil {
 			return err

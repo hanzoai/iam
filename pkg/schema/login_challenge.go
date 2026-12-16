@@ -56,4 +56,13 @@ type LoginChallenge struct {
 	// flood a phone.
 	Tries int `json:"tries,omitempty"`
 	Sends int `json:"sends,omitempty"`
+	// TriedAt (unix) is the latest answer: the account's wrong answers are counted by
+	// when they were given, not by when the sign-in began.
+	TriedAt int64 `json:"triedAt,omitempty"`
+	// Step is the authenticator time step that finished this ceremony. A later
+	// sign-in must present a newer one (RFC 6238 §5.2).
+	Step int64 `json:"step,omitempty"`
+	// Enroll marks a ceremony that proves a factor the account already holds BEFORE
+	// another may be added. Finishing it opens enrollment and never a session.
+	Enroll bool `json:"enroll,omitempty"`
 }

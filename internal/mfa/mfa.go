@@ -40,6 +40,7 @@ package mfa
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -278,7 +279,29 @@ func enable(db orm.DB) zip.Handler {
 				return c.JSON(500, errResp("server_error"))
 			}
 		}
-		if err := save(c, db, u); err != nil {
+		if enrollCh == nil {
+			err = save(c, db, u)
+		} else {
+			err = db.RunInTransaction(c.Context(), func(tx orm.DB) error {
+				// An enrollment stands on the factors the account held when it was issued:
+				// if those changed, its authority is over, and nothing is written.
+				locked, err := store.LockUser(tx, u)
+				if err != nil {
+					return err
+				}
+				if err := oidc.EnrollCurrent(c.Context(), tx, enrollCh, locked); err != nil {
+					return err
+				}
+				if err := save(c, tx, u); err != nil {
+					return err
+				}
+				return oidc.MarkEnrollComplete(c.Context(), tx, enrollCh.Name, mfaType)
+			})
+		}
+		if errors.Is(err, oidc.ErrEnrollStale) {
+			return c.JSON(http.StatusUnauthorized, errResp(oidc.ErrEnrollStale.Error()))
+		}
+		if err != nil {
 			return c.JSON(500, errResp("server_error"))
 		}
 		data := map[string]any{"mfaType": mfaType, "preferredMfaType": u.PreferredMfaType}
@@ -286,9 +309,6 @@ func enable(db orm.DB) zip.Handler {
 			data["recoveryCodes"] = plain
 		}
 		if enrollCh != nil {
-			if err := oidc.MarkEnrollComplete(c.Context(), db, enrollCh.Name); err != nil {
-				return c.JSON(500, errResp("server_error"))
-			}
 			data["enrolled"] = true
 			data["challenge"] = enrollCh.Name
 		}

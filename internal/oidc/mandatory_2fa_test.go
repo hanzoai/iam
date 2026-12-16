@@ -151,17 +151,40 @@ func TestMandatory2FA_GooglePlusPhoneWorksAndEnforces2FA(t *testing.T) {
 		t.Fatalf("expected RP redirect with code, got %q", rurl)
 	}
 
-	// 3. Single-factor SMS code login alone on an SMS-only hanzo user MUST NOT
-	// waive 2FA — it diverts to RequiredMfa to enroll TOTP/Passkey.
-	if err := otp.Issue(context.Background(), db, "hanzo", "+14155550100", "", u, time.Now()); err != nil {
+	// 3. A texted code alone on an SMS-only hanzo user MUST NOT waive 2FA, and must
+	// not open enrollment either: with no confirmed address there is nothing to ask.
+	textIn := func() map[string]any {
+		t.Helper()
+		age(t, db, time.Minute)
+		if err := otp.Issue(context.Background(), db, "hanzo", "+14155550100", "", userRow(t, db, "z"), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		_, b := do(t, app, jsonReq("POST", PathLogin, map[string]string{
+			"organization": "hanzo", "username": "+14155550100", "code": f.newest(t),
+			"type": "code", "clientId": "webapp", "redirectUri": testRedirect,
+		}))
+		return decode(t, b)
+	}
+	unconfirmed := userRow(t, db, "z")
+	unconfirmed.EmailVerified = false
+	if err := unconfirmed.UpdateCtx(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	_, smsBody := do(t, app, jsonReq("POST", PathLogin, map[string]string{
-		"organization": "hanzo", "username": "+14155550100", "code": f.newest(t),
-		"type": "code", "clientId": "webapp", "redirectUri": testRedirect,
-	}))
-	if sm := decode(t, smsBody); sm["status"] != "ok" || sm["data"] != RequiredMfa {
-		t.Fatalf("single-factor SMS code login on mandatory-2FA org = %#v, want RequiredMfa", sm)
+	if m := textIn(); m["status"] == "ok" {
+		t.Fatalf("a texted code alone signed in or opened enrollment: %#v", m)
+	}
+	// With a confirmed address, the second step is a code sent there.
+	confirmed := userRow(t, db, "z")
+	confirmed.EmailVerified = true
+	if err := confirmed.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m2 := textIn()
+	if m2["data"] != NextMfa {
+		t.Fatalf("texted code on a mandatory-2FA org = %#v, want NextMfa over email", m2)
+	}
+	if last := f.sent[len(f.sent)-1]; last.Channel != otp.Email {
+		t.Fatalf("second step went over %q, want email", last.Channel)
 	}
 }
 
@@ -212,7 +235,7 @@ func TestMandatory2FA_FederationEnrollAndResume(t *testing.T) {
 	if err := u.UpdateCtx(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := MarkEnrollComplete(context.Background(), db, enrollID); err != nil {
+	if err := MarkEnrollComplete(context.Background(), db, enrollID, factor.App); err != nil {
 		t.Fatal(err)
 	}
 

@@ -6,10 +6,12 @@ package factor
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
@@ -86,6 +88,25 @@ func Verify(secret, passcode string) bool {
 	}
 	return totp.Validate(passcode, secret)
 }
+
+// Step is the time step passcode is valid for, accepting the same adjacent windows
+// [Verify] does. The caller refuses a step the account has already finished with.
+func Step(secret, passcode string, now time.Time) (int64, bool) {
+	if secret == "" || passcode == "" {
+		return 0, false
+	}
+	for _, skew := range []int64{0, -1, 1} {
+		at := now.Unix()/period + skew
+		want, err := totp.GenerateCode(secret, time.Unix(at*period, 0))
+		if err == nil && subtle.ConstantTimeCompare([]byte(want), []byte(strings.TrimSpace(passcode))) == 1 {
+			return at, true
+		}
+	}
+	return 0, false
+}
+
+// period is the RFC 6238 time step in seconds, the default every authenticator uses.
+const period = 30
 
 // recoveryBytes is the entropy behind one recovery code: 20 bytes → 32 base32
 // characters, the same strength as the TOTP secret it backs up.
