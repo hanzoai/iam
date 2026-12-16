@@ -13,6 +13,8 @@ go 1.27.1
 // therefore the only thing that reaches every resolver, proxied or direct.
 retract [v1.0.0, v1.31.37] // Casdoor lineage; moved to github.com/hanzoai/iam-v1
 
+retract v1.34.211 // superseded; use v1.34.212
+
 // Hanzo IAM stack (MIGRATION.md §2) — no base, no consensus engine:
 //
 // Migration-only: linked solely in `go build -tags migration` so `iam compare`
