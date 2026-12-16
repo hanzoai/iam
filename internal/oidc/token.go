@@ -22,6 +22,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -596,6 +597,19 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	// presents its key (afterFirstFactor says the same of the form).
 	if user.Machine() {
 		return tokenError(c, 400, "invalid_grant", "the username or password is incorrect")
+	}
+	// ROPC cannot perform a second-factor challenge or enrollment ceremony.
+	// Refuse any account with MFA enabled or subject to mandatory 2FA so the
+	// password grant can never bypass 2FA.
+	userOrg, err := store.GetOrganizationByName(ctx, db, user.Owner)
+	if err != nil {
+		return tokenError(c, 500, "server_error", "")
+	}
+	if factor.Enabled(user) || factor.Mandatory(userOrg, user) {
+		return tokenError(c, 400, "invalid_grant", "two-factor authentication is required; sign in interactively")
+	}
+	if user.NeedUpdatePassword {
+		return tokenError(c, 400, "invalid_grant", "password update is required before signing in")
 	}
 
 	// Build a fresh grant row (owner/name upfront so newFamilyID has a stable id),

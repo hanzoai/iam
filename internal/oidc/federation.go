@@ -400,13 +400,28 @@ func completeFederationSignIn(c *zip.Ctx, db orm.DB, app *schema.Application, pr
 	if err != nil {
 		return fedFault(c, st, "organization "+user.Owner+" of "+user.Owner+"/"+user.Name, err)
 	}
-	if factor.Prompt(org, user) {
-		// The organization requires a factor this federated user has not enrolled;
-		// a federated login cannot enroll one inline, so it fails closed.
-		return fedErrorRedirect(c, st, "access_denied", "two-factor authentication must be set up before signing in")
+	missing, err := factor.RequiredFactors(ctx, db, org, user)
+	if err != nil {
+		return fedFault(c, st, "mfa policy for "+user.Owner+"/"+user.Name, err)
 	}
-	if factor.Enabled(user) && !remembered(c, user, now) {
-		return federationChallenge(c, db, st, user, p, org, now)
+	if len(missing) > 0 {
+		return federationEnroll(c, db, st, user, p, missing, now)
+	}
+	mandatory := factor.Mandatory(org, user)
+	strongOnly := factor.StrongOnly(user)
+	hasPasskey := false
+	if mandatory {
+		n, err := factor.PasskeyCount(ctx, db, user)
+		if err != nil {
+			return fedFault(c, st, "passkeys for "+user.Owner+"/"+user.Name, err)
+		}
+		hasPasskey = n > 0
+	}
+	if (factor.Enabled(user) || mandatory) && !remembered(c, user, now) {
+		return federationChallenge(c, db, st, user, p, org, strongOnly, hasPasskey, now)
+	}
+	if user.NeedUpdatePassword {
+		return federationPasswordChange(c, db, st, user, p, now)
 	}
 
 	// No second factor owed — complete exactly as before, through the one mint.
@@ -570,12 +585,12 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 // login proves none of the offerable factors, so it excludes nothing. Any delivered
 // factor on the offer gets its code sent here for the same reason it does there: the
 // resume page has no destination to name and must not be given one.
-func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, org *schema.Organization, now time.Time) error {
+func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, org *schema.Organization, strongOnly, hasPasskey bool, now time.Time) error {
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return fedFault(c, st, "challenge payload", err)
 	}
-	allow := deliver(c, db, user, allowList(user, org, ""), now)
+	allow := deliver(c, db, user, allowListFor(user, org, "", strongOnly, hasPasskey), now)
 	if len(allow) == 0 {
 		return fedErrorRedirect(c, st, "access_denied", "your second factor could not be sent")
 	}
@@ -589,6 +604,47 @@ func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user
 	}
 	SetChallenge(c, id)
 	return c.Redirect(302, base+PathMfaVerify)
+}
+
+// federationEnroll parks a federated sign-in for a user subject to mandatory
+// 2FA who has not yet enrolled a required factor. It issues a short-lived,
+// enrollment-only KindEnroll challenge cookie and redirects to /login/mfa?enroll=1
+// without minting a code, opening a session, or writing a federation link.
+func federationEnroll(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, missing []string, now time.Time) error {
+	payload, err := json.Marshal(enrollPayload{Source: "federation", Fed: &p})
+	if err != nil {
+		return fedFault(c, st, "enroll payload", err)
+	}
+	id, err := MintChallengeTTL(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(payload), missing, enrollTTL, now)
+	if err != nil {
+		return fedFault(c, st, "enroll challenge mint", err)
+	}
+	base, err := federationBaseURL(c)
+	if err != nil {
+		return fedFault(c, st, "sign-in origin", err)
+	}
+	SetChallengeTTL(c, id, enrollTTL)
+	return c.Redirect(302, base+PathMfaVerify+"?enroll=1")
+}
+
+// federationPasswordChange parks a federated sign-in for a user flagged
+// NeedUpdatePassword=true so they set a fresh password before any code or
+// session is minted.
+func federationPasswordChange(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, now time.Time) error {
+	payload, err := json.Marshal(passwordChangePayload{Source: "federation", Fed: &p})
+	if err != nil {
+		return fedFault(c, st, "password change payload", err)
+	}
+	id, err := MintChallengeTTL(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(payload), nil, enrollTTL, now)
+	if err != nil {
+		return fedFault(c, st, "password change challenge mint", err)
+	}
+	base, err := federationBaseURL(c)
+	if err != nil {
+		return fedFault(c, st, "sign-in origin", err)
+	}
+	SetChallengeTTL(c, id, enrollTTL)
+	return c.Redirect(302, base+PathMfaVerify+"?password=1")
 }
 
 // fedMintErrorRedirect maps a federationMint error to the RP redirect_uri: a link

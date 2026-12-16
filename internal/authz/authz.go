@@ -477,6 +477,18 @@ func pathAuthorized(path string) bool {
 	return false
 }
 
+// isMfaEnrollRoute reports whether (method, path) is one of the two MFA
+// enrollment endpoints reachable with a short-lived KindEnroll challenge token.
+// Exact method and path match only — never DELETE /v1/iam/mfa, preferred, or
+// any other endpoint.
+func isMfaEnrollRoute(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	p := strings.TrimRight(strings.ToLower(path), "/")
+	return p == "/v1/iam/mfa/setup/initiate" || p == "/v1/iam/mfa/setup/enable"
+}
+
 // refuse writes the Guard's rejection in the envelope the CALLER can actually
 // parse, so one surface answers in one shape.
 //
@@ -566,7 +578,19 @@ func Guard(db orm.DB) zip.Handler {
 		}
 		p, actor, err := resolve(c, db)
 		if err != nil && !errors.Is(err, errImpersonated) {
-			return refuse(c, 401, "authentication required")
+			// A tightly scoped, short-lived KindEnroll challenge permits ONLY
+			// calling the MFA setup initiate/enable endpoints for the challenge's
+			// own subject (no admin/sudo/cross-tenant authority, never any other
+			// route). It flows through the single principal.Bind site below.
+			if isMfaEnrollRoute(c.Method(), c.Path()) {
+				if eu, ch, eerr := oidc.ResolveEnrollChallenge(c, db); eerr == nil && eu != nil && ch != nil {
+					p, actor, err = &principal.Principal{Org: eu.Owner, User: eu.Name}, "", nil
+					c.SetContext(oidc.WithEnrollChallenge(c.Context(), ch))
+				}
+			}
+			if err != nil {
+				return refuse(c, 401, "authentication required")
+			}
 		}
 		// An operator acting as somebody else: every request is a row naming the
 		// operator, filed under the person's org so that tenant reads it, refused

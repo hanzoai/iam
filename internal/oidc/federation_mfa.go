@@ -13,6 +13,8 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -65,8 +67,16 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "invalid request body")
 		}
 		ctx := c.Context()
+		id := ReadChallenge(c, f.Challenge)
+		now := nowFunc()
+		if _, err := PeekChallenge(ctx, db, id, KindEnroll, now); err == nil {
+			return federationEnrollFinish(c, db, id)
+		}
+		if _, err := PeekChallenge(ctx, db, id, KindPasswordChange, now); err == nil {
+			return federationPasswordFinish(c, db, id)
+		}
 
-		ch, err := TakeChallenge(ctx, db, ReadChallenge(c, f.Challenge), KindFederation, nowFunc())
+		ch, err := TakeChallenge(ctx, db, id, KindFederation, now)
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
@@ -103,6 +113,9 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 		if !app.IsRedirectUriValid(p.RedirectUri) {
 			return httpx.Err(c, "invalid redirect_uri")
 		}
+		if user.NeedUpdatePassword {
+			return mintPasswordChangeResponse(c, db, user, passwordChangePayload{Source: "federation", Fed: &p}, nowFunc())
+		}
 		loc, err := federationMint(c, db, app, user, p, nowFunc())
 		if err != nil {
 			if err == errPKCERequired {
@@ -116,4 +129,151 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 		// The SPA navigates the browser to this RP redirect (redirect_uri?code&state).
 		return httpx.Ok(c, loc)
 	}
+}
+
+// federationEnrollFinish completes a federated sign-in that was parked for
+// mandatory 2FA enrollment once the user has enrolled and verified their factor.
+func federationEnrollFinish(c *zip.Ctx, db orm.DB, id string) error {
+	ctx := c.Context()
+	now := nowFunc()
+
+	var user *schema.User
+	var p enrollPayload
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil {
+			return ErrChallenge
+		}
+		if ch.Used || ch.Kind != KindEnroll || now.Unix() > ch.ExpireIn {
+			return ErrChallenge
+		}
+		if err := json.Unmarshal([]byte(ch.Payload), &p); err != nil {
+			return ErrChallenge
+		}
+		if p.Source != "federation" || p.Fed == nil {
+			return ErrChallenge
+		}
+		if !p.Enrolled {
+			return errEnrollIncomplete
+		}
+		owner, name, ok := strings.Cut(ch.Subject, "/")
+		if !ok || owner == "" || name == "" {
+			return ErrChallenge
+		}
+		u, err := store.GetUserByName(ctx, tx, owner, name)
+		if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+			return ErrChallenge
+		}
+		org, err := store.GetOrganizationByName(ctx, tx, u.Owner)
+		if err != nil {
+			return err
+		}
+		needs, err := factor.NeedsEnroll(ctx, tx, org, u)
+		if err != nil {
+			return err
+		}
+		if needs {
+			return errEnrollIncomplete
+		}
+		ch.Used = true
+		if err := ch.UpdateCtx(ctx); err != nil {
+			return ErrChallenge
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	ClearChallenge(c)
+
+	app, err := store.GetApplicationByClientId(ctx, db, p.Fed.ClientId)
+	if err != nil || app == nil {
+		return httpx.Err(c, "the client application is unavailable")
+	}
+	if !app.IsRedirectUriValid(p.Fed.RedirectUri) {
+		return httpx.Err(c, "invalid redirect_uri")
+	}
+	if user.NeedUpdatePassword {
+		return mintPasswordChangeResponse(c, db, user, passwordChangePayload{Source: "federation", Fed: p.Fed}, now)
+	}
+	loc, err := federationMint(c, db, app, user, *p.Fed, now)
+	if err != nil {
+		if err == errPKCERequired {
+			return httpx.Err(c, "PKCE is required for public clients")
+		}
+		if errors.Is(err, errAddressHeld) {
+			return httpx.Err(c, msgAddressHeld)
+		}
+		return httpx.Err(c, "internal error")
+	}
+	return httpx.Ok(c, loc)
+}
+
+// federationPasswordFinish completes a federated sign-in that was parked for a
+// forced password update once PUT /v1/iam/password has cleared NeedUpdatePassword.
+func federationPasswordFinish(c *zip.Ctx, db orm.DB, id string) error {
+	ctx := c.Context()
+	now := nowFunc()
+
+	var user *schema.User
+	var p passwordChangePayload
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
+		if err != nil {
+			return ErrChallenge
+		}
+		if ch.Used || ch.Kind != KindPasswordChange || now.Unix() > ch.ExpireIn {
+			return ErrChallenge
+		}
+		if err := json.Unmarshal([]byte(ch.Payload), &p); err != nil {
+			return ErrChallenge
+		}
+		if p.Source != "federation" || p.Fed == nil {
+			return ErrChallenge
+		}
+		if !p.Done {
+			return errPasswordChangeIncomplete
+		}
+		owner, name, ok := strings.Cut(ch.Subject, "/")
+		if !ok || owner == "" || name == "" {
+			return ErrChallenge
+		}
+		u, err := store.GetUserByName(ctx, tx, owner, name)
+		if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+			return ErrChallenge
+		}
+		if u.NeedUpdatePassword {
+			return errPasswordChangeIncomplete
+		}
+		ch.Used = true
+		if err := ch.UpdateCtx(ctx); err != nil {
+			return ErrChallenge
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return httpx.Err(c, err.Error())
+	}
+	ClearChallenge(c)
+
+	app, err := store.GetApplicationByClientId(ctx, db, p.Fed.ClientId)
+	if err != nil || app == nil {
+		return httpx.Err(c, "the client application is unavailable")
+	}
+	if !app.IsRedirectUriValid(p.Fed.RedirectUri) {
+		return httpx.Err(c, "invalid redirect_uri")
+	}
+	loc, err := federationMint(c, db, app, user, *p.Fed, now)
+	if err != nil {
+		if err == errPKCERequired {
+			return httpx.Err(c, "PKCE is required for public clients")
+		}
+		if errors.Is(err, errAddressHeld) {
+			return httpx.Err(c, msgAddressHeld)
+		}
+		return httpx.Err(c, "internal error")
+	}
+	return httpx.Ok(c, loc)
 }
