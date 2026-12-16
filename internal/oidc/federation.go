@@ -638,6 +638,8 @@ func fedResolveErrorRedirect(c *zip.Ctx, st *schema.FederationState, err error) 
 		return fedErrorRedirect(c, st, "access_denied", "the provider shared no email address for this account")
 	case errors.Is(err, errUnverifiedFederatedEmail):
 		return fedErrorRedirect(c, st, "access_denied", "the provider did not verify this email address")
+	case errors.Is(err, schema.ErrDisposableEmail):
+		return fedErrorRedirect(c, st, "access_denied", schema.ErrDisposableEmail.Error())
 	case errors.Is(err, store.ErrEmailAmbiguous):
 		// The provider proved this address to the person at the browser, so naming
 		// the conflict tells them nothing they do not own. Which row is theirs is
@@ -791,6 +793,12 @@ func linkOrProvision(ctx context.Context, db orm.DB, app *schema.Application, pr
 	if !id.emailVerified {
 		return nil, nil, errUnverifiedFederatedEmail
 	}
+	if err := schema.ValidateEmail(id.email); err != nil {
+		if errors.Is(err, schema.ErrDisposableEmail) {
+			return nil, nil, schema.ErrDisposableEmail
+		}
+		return nil, nil, errNoFederatedEmail
+	}
 	// No row holds this address, which is now a property of reaching this line rather
 	// than something to re-check. Federated accounts carry NO password (the digest
 	// stays empty, so password login fails closed) and are never admin.
@@ -873,6 +881,12 @@ func provisionFederatedUser(ctx context.Context, db orm.DB, app *schema.Applicat
 	}
 	if !id.emailVerified {
 		return nil, errUnverifiedFederatedEmail
+	}
+	if err := schema.ValidateEmail(id.email); err != nil {
+		if errors.Is(err, schema.ErrDisposableEmail) {
+			return nil, schema.ErrDisposableEmail
+		}
+		return nil, errNoFederatedEmail
 	}
 	org := app.Organization
 	name, err := federatedName(ctx, db, org, id, prov.Type)

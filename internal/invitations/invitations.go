@@ -181,8 +181,13 @@ func validate(in *Input, was *schema.Invitation) error {
 			return zip.ErrBadRequest(err.Error())
 		}
 	}
-	if in.Email != "" && (was == nil || in.Email != was.Email) && !schema.BareAddress(in.Email) {
-		return zip.ErrBadRequest("an invitation is pinned to one email address, written bare")
+	if in.Email != "" && (was == nil || in.Email != was.Email) {
+		if !schema.BareAddress(in.Email) {
+			return zip.ErrBadRequest("an invitation is pinned to one email address, written bare")
+		}
+		if err := schema.ValidateEmail(in.Email); err != nil {
+			return zip.ErrBadRequest(err.Error())
+		}
 	}
 	switch in.Role {
 	case "", store.RoleMember, store.RoleAdmin:

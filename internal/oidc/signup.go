@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/mail"
 	"regexp"
 	"strconv"
 	"strings"
@@ -211,8 +210,8 @@ func signupHandler(db orm.DB) zip.Handler {
 
 		email := store.NormalizeEmail(f.Email)
 		if email != "" {
-			if !isEmailValid(email) {
-				return httpx.Err(c, "email is invalid")
+			if err := schema.ValidateEmail(email); err != nil {
+				return httpx.Err(c, err.Error())
 			}
 			// An address that already names an account is taken, and an address that
 			// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
@@ -708,12 +707,4 @@ func isSingleRepeatedRune(s string) bool {
 		}
 	}
 	return true
-}
-
-// isEmailValid reports whether s parses as an email address — v1's
-// util.IsEmailValid (net/mail.ParseAddress), the single email check shared by
-// signup and send-verification-code.
-func isEmailValid(s string) bool {
-	_, err := mail.ParseAddress(s)
-	return err == nil
 }
