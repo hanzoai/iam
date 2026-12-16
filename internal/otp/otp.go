@@ -385,7 +385,36 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	if err != nil {
 		return err
 	}
-	return sender.Send(ctx, m)
+	if err := sender.Send(ctx, m); err != nil {
+		// Nobody holds this code. Retired, it neither reads as sent nor makes the
+		// next request wait for it.
+		return errors.Join(err, retire(ctx, db, rec))
+	}
+	return nil
+}
+
+// retire spends a filed code that never reached anyone.
+func retire(ctx context.Context, db orm.DB, rec *schema.VerificationRecord) error {
+	filed, err := store.GetLatestVerificationRecordFor(ctx, db, rec.Owner, rec.Receiver, rec.Purpose)
+	if err != nil || filed == nil || filed.Name != rec.Name {
+		return err
+	}
+	filed.IsUsed = true
+	return filed.UpdateCtx(ctx)
+}
+
+// Outstanding reports whether a sign-in code is out to dest for an account of owner
+// and can still be entered, and how long until another may be asked for.
+func Outstanding(ctx context.Context, db orm.DB, owner, dest string, now time.Time) (sent bool, retry time.Duration) {
+	rec, err := store.GetLatestVerificationRecordFor(ctx, db, owner, Receiver(dest), PurposeCode)
+	if err != nil || rec == nil {
+		return false, 0
+	}
+	age := now.Sub(time.Unix(rec.Time, 0))
+	if age < ResendInterval {
+		retry = ResendInterval - age
+	}
+	return age <= TTL, retry
 }
 
 // Consume verifies code against the latest live record for receiver and SPENDS the

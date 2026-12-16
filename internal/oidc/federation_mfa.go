@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -56,8 +55,7 @@ type fedMfaForm struct {
 //
 // The account is fixed when the challenge is issued, not by the request, so no
 // one can redirect a half-finished login onto somebody else's account. A wrong
-// factor uses the challenge up: retrying means starting the sign-in again, the
-// same as a mistyped password.
+// answer may be tried again a few times; after that the sign-in starts over.
 func federationMfaHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		var f fedMfaForm
@@ -66,27 +64,10 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 		}
 		ctx := c.Context()
 
-		ch, err := TakeChallenge(ctx, db, ReadChallenge(c, f.Challenge), KindFederation, nowFunc())
-		if err != nil {
-			return httpx.Err(c, err.Error())
-		}
-		ClearChallenge(c)
-
-		owner, name, _ := strings.Cut(ch.Subject, "/")
-		user, err := store.GetUserByName(ctx, db, owner, name)
-		if err != nil {
-			return httpx.Err(c, err.Error())
-		}
-		if user == nil || user.IsForbidden || user.IsDeleted {
-			return httpx.Err(c, ErrChallenge.Error())
-		}
-
-		// Verify the factor through the ONE seam, shared with the password gate. It used
-		// to be a second switch here that called itself the shared one while accepting
-		// only TOTP, so an account holding just an emailed or texted factor could answer
-		// a password login and not this one.
-		if err := proveFactor(ctx, db, user, ch, f.MfaType, f.Passcode, f.RecoveryCode); err != nil {
-			return httpx.Err(c, err.Error())
+		// One check, shared with the password gate: the same factors, the same limits.
+		ch, user, err := answerHeld(c, db, ReadChallenge(c, f.Challenge), KindFederation, f.MfaType, f.Passcode, f.RecoveryCode)
+		if err != nil || user == nil {
+			return err
 		}
 
 		// Resume the ORIGINAL authorize request from the PINNED payload — never from

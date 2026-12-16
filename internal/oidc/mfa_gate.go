@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"strings"
 	"time"
 
 	"hanzo.ai/orm"
@@ -195,7 +194,9 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 		return allow
 	}
 	dest := factor.Destination(user, target)
-	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil {
+	// Asked again inside the resend interval, the code already out is the code to
+	// enter: that factor stays on offer.
+	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil || errors.Is(err, otp.ErrTooSoon) {
 		return allow
 	}
 	kept := make([]*schema.MfaProps, 0, len(allow))
@@ -209,29 +210,14 @@ func deliver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaProps,
 
 // finishMfa answers an outstanding challenge. The user is loaded from the
 // CHALLENGE's subject — never from the request — so a body naming another account
-// cannot redirect the ceremony. Taking the challenge spends it, so a passcode
-// replayed against the same id loses. On success it completes the ORIGINAL sign-in
+// cannot redirect the ceremony. The right answer spends the challenge, so a passcode
+// replayed against the same id loses; a wrong one may be tried again (answerHeld). On success it completes the ORIGINAL sign-in
 // through the same loginGrant every other path uses, so a second factor over a
 // device approval reaches approveDevice, not a token.
 func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
-	ctx := c.Context()
-	ch, err := TakeChallenge(ctx, db, id, KindMfa, nowFunc())
-	if err != nil {
-		return httpx.Err(c, err.Error())
-	}
-	ClearChallenge(c)
-
-	owner, name, _ := strings.Cut(ch.Subject, "/")
-	user, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil {
-		return httpx.Err(c, err.Error())
-	}
-	if user == nil {
-		return httpx.Err(c, ErrChallenge.Error())
-	}
-
-	if err := proveFactor(ctx, db, user, ch, f.MfaType, f.Passcode, f.RecoveryCode); err != nil {
-		return httpx.Err(c, err.Error())
+	_, user, err := answerHeld(c, db, id, KindMfa, f.MfaType, f.Passcode, f.RecoveryCode)
+	if err != nil || user == nil {
+		return err
 	}
 
 	if f.EnableMfaRemember {
@@ -250,24 +236,10 @@ func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 //
 // A nil return means the factor is proven; the error is the message to return.
 //
-// SECOND-FACTOR THROTTLE (F-D1 INFO): the passcode/recovery verify below has no
-// DEDICATED per-account counter, and — correcting an earlier note — the PASSWORD
-// lockout does NOT stand in for one. The MFA threat model assumes the password is
-// already KNOWN (that is the whole reason a second factor exists), and a CORRECT
-// password RESETS the lockout counter rather than tripping it (users.Authenticate),
-// so an attacker who holds the password can mint FRESH single-use challenges without
-// ever tripping the lockout. What actually makes online iteration of the 10^6 TOTP space
-// infeasible is independent of the lockout: (1) each fresh challenge costs one
-// deliberately-slow argon2id password verify, and (2) the 30-second TOTP step makes
-// the current code a MOVING target — the ~1-3 codes valid in any window cannot be
-// enumerated within that window at argon2id-throttled rates. The challenge itself is
-// single-use and burned ATOMICALLY (TakeChallenge holds the row lock, GetForUpdate),
-// so one captured passcode cannot be double-spent by racing finishMfa calls. A
-// delivered code carries its own counter (otp.Consume spends the record after five
-// misses). A dedicated second-factor counter (its own window + atomic increment,
-// mirroring internal/users/lockout.go) remains an available defense-in-depth
-// addition; it is not required to close an online-guessing oracle under the model
-// above.
+// It neither counts nor spends: answerHeld charges the try before calling this and
+// takes the challenge after, and bounds wrong answers per sign-in (maxTries) and per
+// account (maxMisses). A delivered code carries its own counter besides (otp.Consume
+// spends the record after five misses).
 func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.LoginChallenge, mfaType, passcode, recoveryCode string) error {
 	switch {
 	case passcode != "":

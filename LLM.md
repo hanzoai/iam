@@ -1405,6 +1405,16 @@ A code sent to an address no account holds is filed with `User == ""` under the 
 - `create: true` + `terms` + `aup` (version labels): re-check no row holds the address, `otp.Prove` (spends), make a passwordless account (verified, normal-user, never SuperAdmin, `Charter` founds the personal org like `provisionFederatedUser`), record `schema.Terms` (versions, time, method `email-code`, IP), then `afterFirstFactor` — the one minting tail.
 - `PUT /v1/iam/terms` (caller-scoped) records the same for a federated first sign-in, method `signed-in`. The record lives in the preferences blob under `terms`; the preferences merge refuses the key and `Update` carries it from the stored row.
 
+## A held sign-in lets the person choose its second step
+
+`/v1/iam/login/factors` (`internal/oidc/mfa_choice.go`) is the held sign-in's view of
+its second step, for both kinds (password/code and federated), on the challenge
+cookie alone. GET lists the offered factors: `sent`, a masked `hint`, `retryIn`. POST
+`{mfaType}` sends a code over one. A request names a factor, never a destination.
+A wrong answer is `factor_refused` and may be tried again, five per sign-in and ten
+per account in fifteen minutes; every other refusal is `login_required`, the sign-in
+is over. Five sends per sign-in, thirty seconds apart.
+
 ## internal/otp is the one-time code; internal/mfa/factor is the second factor
 
 Two words that are easy to braid and must not be. `otp` is a secret SENT to an

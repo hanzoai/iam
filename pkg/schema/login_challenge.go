@@ -50,4 +50,10 @@ type LoginChallenge struct {
 	Offered  []string `json:"offered"`
 	Used     bool     `json:"used"`
 	ExpireIn int64    `json:"expireIn"`
+
+	// Tries counts the answers given and Sends the codes asked for; each is bounded,
+	// so a held sign-in forgives a mistyped digit and cannot be guessed at or used to
+	// flood a phone.
+	Tries int `json:"tries,omitempty"`
+	Sends int `json:"sends,omitempty"`
 }
