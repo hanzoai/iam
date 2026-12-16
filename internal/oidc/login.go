@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -489,6 +490,16 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
 	if err != nil {
 		return httpx.Err(c, err.Error())
+	}
+
+	// An account a founding application registered and left in its own org is
+	// founded now, before it is minted a grant, so the first token it holds names
+	// the org it works in. A failure is the store's, and does not refuse a person
+	// who proved who they are: they are settled the next time they do.
+	if settled, err := Settle(ctx, db, app, user); err != nil {
+		slog.Error("iam: settle "+user.Owner+"/"+user.Name, "err", err)
+	} else {
+		user = settled
 	}
 
 	// Everything between "this is the user" and "here is the grant" — reserved-org

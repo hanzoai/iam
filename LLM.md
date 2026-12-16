@@ -1881,6 +1881,56 @@ onboarding state (two such rows, one staff and one service). 50 accounts outside
 carry no registration (legacy rows, staff and brand-org accounts), 4 are shadowed
 by an account living in `hanzo` with the same address.
 
+## A signup that never reached its org — Settle, and the operator's `charter`
+
+A founding application (`orgChoiceMode: create`) files each person it registers in
+an org of their own. It is two writes, the account and then the org, and a third
+when the second fails (Charter deletes the account it made). Measured 2026-12-13 on
+the prod store: 4,263 of 4,321 live accounts work in their own org, and 58 sat in
+`hanzo`, registered by `hanzo-app`, `hanzo-cloud` and the like and never moved. The
+application rows are right (`create`, one row each, no duplicate clientId) and the
+founded rows are the ones that worked; the rest are signups whose founding did not
+land, one every few hours and in bursts, `POST /v1/iam/login` answering 200 in 56 ms
+where a founding takes seconds. Nine of the 47 non-staff then founded an org at the
+console (onboarding moves nobody), so they own an org by membership while living in
+`hanzo`.
+
+**Settle** (`signup.go`) is Charter for an account already made: `stranded(app, user)`
+is an account THIS application registered (`SignupApplication`), still in the
+application's org, that is not an admin, a machine, forbidden or deleted. It is asked
+where a person proves who they are and before the grant is minted (`grant`, and
+`completeFederationSignIn`), so the first token names the org they work in. A failure
+is logged and does not refuse the person. It runs `found`, never `charter`: charter
+deletes the account when the founding fails, which is owed an account made for the
+founding and never one a person uses. Staff provisioned by an operator have no
+`SignupApplication`, an admin is excluded by `IsAdmin`, so neither is touched.
+
+**`found` adopts.** A person who founded one personal org and owns it (`adopted`) is
+moved into THAT org instead of a second being founded. `provision` accepts the seat
+they already hold there under the identity they hold now.
+
+**A move carries the identity** (`store.RekeyIdentity`): grants (`RekeyTokens`), the
+API keys they hold (`Key.User`), passkeys (`WebauthnCredential.User`) and their seats
+in every other org. Before it only grants moved: a key held by `hanzo/alice` named an
+account that no longer existed, and an org they owned seated a ghost. The stored id,
+username and address do not change, so the same address signs in and every grant that
+resolves by id resolves to the same person. The seat in the org they leave is dropped.
+
+**`POST /v1/iam/charter {owner, name, dryRun}`** is the same founding for an account
+that will not sign in again. SuperAdmin only (`User.SuperAdmin`, the row, asked of the
+bearer's subject; never the `owner` claim, a header or the request's org). One account
+per call, so the operator says who is a customer and who is staff. Refused: an
+account of a reserved org (400), a machine (400), an admin (409), an unknown account
+(404). `dryRun` answers `{from, org, adopted}` and writes nothing. The converge
+records `org-admin` (Actor the key BEFORE the move, Org where it went) and the op
+records the operator's own row; the way back is a move to the Actor's org. Sessions
+are keyed by `owner/name`, so a person moved while signed in signs in again.
+
+Money is not here. A person's wallet in the signup org (`hanzo`) is the ledger's
+`wallet:<name>` under org `hanzo`; a person who owns their own org spends that org's
+pool (`store.BillingAccount`). A move therefore needs the balance carried, and that is
+cloud's: do not run `charter` for an account with a wallet before it is.
+
 ## Tenant certs — an organization signs with its own key, under its own issuer
 
 An organization's application is not a platform application, so it never signs with

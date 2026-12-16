@@ -434,20 +434,19 @@ func charter(ctx context.Context, db orm.DB, user *schema.User) (string, error) 
 	return "", err
 }
 
-// found derives the account's org name, founds it and moves the account in.
+// found names the account's org, founds it and moves the account in.
 func found(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
-	// personalOrgSlug caps its derivation at maxOrgSlug, and the walk appends to
-	// what it returns, so the base is trimmed to leave the suffix room. orgSlugFree
-	// refuses a slug over that bound, so an account whose address is merely long
-	// would otherwise walk past every candidate and be refused at the end of its
-	// signup, for a rule about a name it never chose.
-	base := personalOrgSlug(user.Name)
-	if room := maxOrgSlug - len(strconv.Itoa(nameAttempts)); len(base) > room {
-		base = base[:room]
-	}
-	slug, err := allocate(base, func(s string) (bool, error) { return orgSlugFree(ctx, db, s) })
+	// A person who founded an org of their own at the console (onboarding moves
+	// nobody) already has the org this would found: its key, its roster and its
+	// spend are there. Moving them into it is the whole of the founding.
+	slug, err := adopted(ctx, db, user)
 	if err != nil {
 		return "", err
+	}
+	if slug == "" {
+		if slug, err = derive(ctx, db, user); err != nil {
+			return "", err
+		}
 	}
 	out, err := provision(ctx, db, claim{
 		owner: user.Owner, name: user.Name,
@@ -457,6 +456,21 @@ func found(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
 		return "", err
 	}
 	return out.org, nil
+}
+
+// derive is the slug a new account's org is founded under, taken from the account
+// and never from a request.
+func derive(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
+	// personalOrgSlug caps its derivation at maxOrgSlug, and the walk appends to
+	// what it returns, so the base is trimmed to leave the suffix room. orgSlugFree
+	// refuses a slug over that bound, so an account whose address is merely long
+	// would otherwise walk past every candidate and be refused at the end of its
+	// signup, for a rule about a name it never chose.
+	base := personalOrgSlug(user.Name)
+	if room := maxOrgSlug - len(strconv.Itoa(nameAttempts)); len(base) > room {
+		base = base[:room]
+	}
+	return allocate(base, func(s string) (bool, error) { return orgSlugFree(ctx, db, s) })
 }
 
 // Charter founds the org a new account works in when app founds one for each
@@ -477,6 +491,98 @@ func Charter(ctx context.Context, db orm.DB, app *schema.Application, user *sche
 		return nil, err
 	}
 	return store.GetUserByName(ctx, db, org, user.Name)
+}
+
+// Settle is Charter for an account that is already made: one a founding
+// application registered and that never reached the org it founds for each of its
+// accounts. It returns the account where it then lives, and every other account
+// as it is.
+//
+// A signup is two writes, the account and then its org, and the store may fail
+// between them. Charter then deletes the account, but that is a third write, so
+// an account can be left in the application's own org: registered in `hanzo`,
+// working in no org of its own, billed from a personal wallet there. Settle is
+// asked wherever a person proves who they are, so the next time they do, the
+// founding that was owed them happens. It is Charter's own converge — an org the
+// person founded is adopted, a half-founded one resumes — so asking it twice is
+// asking it once.
+//
+// Only an account THIS application registered (SignupApplication names it) is
+// settled. A person an operator provisioned into the org, a staff member or a
+// machine, was never a signup, and an admin already holds the org they administer.
+func Settle(ctx context.Context, db orm.DB, app *schema.Application, user *schema.User) (*schema.User, error) {
+	if !stranded(app, user) {
+		return user, nil
+	}
+	if held, err := seatedAbove(ctx, db, user); err != nil || held {
+		return user, err
+	}
+	// found, not charter: charter deletes the account when the founding fails, which
+	// is owed an account made for this founding and never one a person already uses.
+	org, err := found(ctx, db, user)
+	if err != nil {
+		return user, err
+	}
+	settled, err := store.GetUserByName(ctx, db, org, user.Name)
+	if err != nil || settled == nil {
+		return user, err
+	}
+	return settled, nil
+}
+
+// seatedAbove reports whether the account holds an owner or admin seat in the org it
+// is registered in: whoever an operator seated there is not a customer who landed in
+// it, whatever the account's own flags say, and is not moved out.
+func seatedAbove(ctx context.Context, db orm.DB, user *schema.User) (bool, error) {
+	seats, err := store.MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return false, err
+	}
+	for _, m := range seats {
+		if m.Org == user.Owner && m.Role != store.RoleMember {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stranded reports whether user is an account app registered and left in app's own
+// org, where a founding application puts nobody.
+func stranded(app *schema.Application, user *schema.User) bool {
+	return app != nil && user != nil &&
+		app.OrgChoiceMode == orgChoiceCreate &&
+		user.Owner != "" && user.Owner == app.Organization &&
+		user.SignupApplication == app.Name && user.Invitation == "" &&
+		!user.IsAdmin && !user.Machine() && !user.IsForbidden && !user.IsDeleted &&
+		!policy.IsReservedOrg(user.Owner)
+}
+
+// adopted names the org user founded for themselves and still owns, when there is
+// exactly one: a personal org, held by them alone as its owner. Two such orgs
+// name no one of them, so none is adopted.
+func adopted(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
+	seats, err := store.MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return "", err
+	}
+	var slug string
+	for _, m := range seats {
+		if m.Role != store.RoleOwner || m.Workspace != "" || m.Project != "" {
+			continue
+		}
+		org, err := store.GetOrganizationByName(ctx, db, m.Org)
+		if err != nil {
+			return "", err
+		}
+		if org == nil || !org.IsPersonal || org.Founder != user.Model.Id() {
+			continue
+		}
+		if slug != "" {
+			return "", nil
+		}
+		slug = org.Name
+	}
+	return slug, nil
 }
 
 // orgChoiceCreate is the application's declaration that a signup FOUNDS the

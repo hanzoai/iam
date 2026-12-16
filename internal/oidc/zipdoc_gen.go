@@ -100,6 +100,9 @@ func init() {
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
+		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/auth/identifier", zip.Doc{
 		Description: "Answers whether an account holds an email address at an\napplication, and whether that account signs in with a password. Only an\napplication that registers strangers answers, since its signup says as much\nalready. The address is resolved exactly as sign-in resolves it, so the screen\nand the sign-in cannot disagree. A client asking faster than a person types is\nrefused with 429.",
 		Fields: map[string]string{

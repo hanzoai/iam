@@ -92,6 +92,10 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 		zip.WithStatus(200, 400, 401, 403, 404), zip.WithTags("auth"))
 	r.Post(PathRelease, releaseHandler(db),
 		zip.WithStatus(200, 400, 401), zip.WithTags("auth"))
+	// A platform operator founding the org of an account that never reached it.
+	// It authenticates on the operator's own bearer like assume.
+	r.Post(PathCharter, charterHandler(db),
+		zip.WithStatus(200, 400, 401, 403, 404, 409), zip.WithTags("auth"))
 	// A SuperAdmin signing in AS a person, for support. It answers a login_hint,
 	// not a token, and authenticates on the operator's own bearer like assume.
 	r.Post(PathImpersonate, impersonateHandler(db),
