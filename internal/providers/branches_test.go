@@ -168,7 +168,7 @@ func guardedList(t *testing.T) (*zip.App, string) {
 	}
 
 	root := orm.New[schema.User](db)
-	root.Owner, root.Name = "admin", "root"
+	root.Owner, root.Name, root.IsAdmin = "admin", "root", true
 	root.SetId("admin/root")
 	if err := root.CreateCtx(ctx); err != nil {
 		t.Fatalf("seed user: %v", err)

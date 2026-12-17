@@ -97,7 +97,7 @@ func TestEverySuperAdminGateAdmitsTheAdminOrgsPeopleOnly(t *testing.T) {
 		want bool
 	}{
 		{"admin/root", true},
-		{"admin/ops", true},
+		{"admin/ops", false},
 		{"hanzo/op", false},
 		{"admin/svc-" + schema.ServiceAccount, false},
 		{"admin/svc-" + schema.Program, false},

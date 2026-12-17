@@ -34,7 +34,7 @@ func operatorFixtures(t *testing.T, h *harness) {
 	t.Setenv("IAM_USER_ADMIN_APPS", "hanzo-visor")
 	t.Setenv("IAM_ORG_ADMIN_APPS", "hanzo-visor")
 	seedClientApp(t, h.db, "hanzo-visor", visorSecret)
-	seedUser(t, h.db, "admin", "z", false)
+	seedUser(t, h.db, "admin", "z", true)
 	seedUser(t, h.db, "hanzo", "z", true)
 	for _, m := range [][2]string{{"admin/z", "hanzo"}, {"hanzo/z", "admin"}} {
 		if _, err := store.EnsureMembership(ctx, h.db, m[0], m[1], store.RoleMember); err != nil {

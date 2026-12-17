@@ -74,7 +74,7 @@ func certHarness(t *testing.T) *certEnv {
 	// A cert the tenant's own org owns — nameable by that tenant, and not signing
 	// material, so it proves the gate pins the OWNER rather than blocking the field.
 	seedCert(t, db, "hanzo", "cert-tenant")
-	seedUser(t, db, "admin", "root", false)
+	seedUser(t, db, "admin", "root", true)
 	seedUser(t, db, "hanzo", "boss", true)
 
 	app := zip.New(zip.Config{AppName: "c", DisableStartupMessage: true})

@@ -223,7 +223,8 @@ func TestUnlink_SuperAdminMayRemoveTheOnlyCredential(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
-	seedUserInOrg(t, db, "admin", "z", "z@hanzo.ai", "pw") // a person in the reserved org
+	seedUserInOrg(t, db, "admin", "z", "z@hanzo.ai", "pw") // an admin person in the reserved org
+	edit(t, db, "admin", "z", func(u *schema.User) { u.IsAdmin = true })
 	linkGitHub(t, db, "alice", "gh-alice", true)
 	clearPassword(t, db, "alice")
 

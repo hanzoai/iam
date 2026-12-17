@@ -220,6 +220,7 @@ func TestSuperAdminTrail_FailClosedWhenAuditStoreFails(t *testing.T) {
 	t.Setenv("IAM_ADMIN_TOKEN_EXCHANGE_APPS", "admin-conf")
 	app, fdb := newFailingAuditServer(t)
 	seedUserInOrg(t, fdb, "admin", "root", "root@admin.example", "pw")
+	edit(t, fdb, "admin", "root", func(u *schema.User) { u.IsAdmin = true })
 	seedReservedApp(t, fdb, "admin-conf", "admin-s3cret", []string{testRedirect}, false)
 	org := orm.New[schema.Organization](fdb)
 	org.Owner, org.Name = "admin", "acme"

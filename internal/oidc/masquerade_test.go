@@ -68,7 +68,7 @@ func newRig(t *testing.T) *rig {
 
 	seedCert(t, db, policy.AdminOrg, kid, pemOf(t, key))
 	seedApp(t, db, policy.AdminOrg, "console", clientID, kid)
-	seedUser(t, db, policy.AdminOrg, "z", false) // the operator: reserved org IS SuperAdmin
+	seedUser(t, db, policy.AdminOrg, "z", true)  // the operator: admin in reserved org IS SuperAdmin
 	seedUser(t, db, "hanzo", "boss", true)       // administers hanzo, and nothing else
 	seedUser(t, db, "hanzo", "nobody", false)    // administers nothing
 	seedOrg(t, db, "hanzo")
