@@ -32,7 +32,7 @@ import (
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/seed"
-	_ "hanzo.ai/iam/pkg/schema" // registers the entity kinds
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -439,6 +439,25 @@ func BindLedger(l Ledger) { oidc.BindLedger(l) }
 // serving; a host that never calls it keeps the per-process count.
 func SetIdentifierAdmit(f func(client string, limit, ceiling int, window time.Duration) bool) {
 	oidc.Admit = f
+}
+
+// SendAddressCode sends a one-time code to address as org, for a host that must know a person
+// holds an address before it opens anything to them: a visitor to a data room, a signer of
+// a document. It is the code a sign-up proves an address with, filed for no account, so it
+// proves an address and signs nobody in. IAM paces it per address and refuses what cannot be
+// delivered (no transport bound, an address that is not one or a throwaway domain).
+func SendAddressCode(ctx context.Context, db orm.DB, org, address, remote string) error {
+	if err := schema.ValidateEmail(address); err != nil {
+		return err
+	}
+	return otp.Issue(ctx, db, org, store.NormalizeEmail(address), remote, nil, time.Now())
+}
+
+// ProveAddress spends the code SendAddressCode sent to address as org and reports whether it
+// was the live one. A miss counts against the code like any guess; a code is good for its own
+// address and org, once.
+func ProveAddress(ctx context.Context, db orm.DB, org, address, code string) (bool, error) {
+	return otp.Prove(ctx, db, org, store.NormalizeEmail(address), code, time.Now())
 }
 
 // DeliveryConfigured reports whether a verification code can actually reach a
