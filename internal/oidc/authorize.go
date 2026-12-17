@@ -294,7 +294,9 @@ func peerHop(c *zip.Ctx, none bool) (string, bool) {
 		return "", false
 	}
 	target := other + c.Fiber().OriginalURL()
-	if param(c, peerMarker) == "" {
+	// The marker is there or it is not: a value is not what it says, and a request that
+	// spells it empty has been through the pair as much as one that spells it 1.
+	if !c.Fiber().Request().URI().QueryArgs().Has(peerMarker) {
 		return target + "&" + peerMarker + "=1", true
 	}
 	if none || here == homeOrigin() {
