@@ -12,6 +12,7 @@ package applications
 import (
 	"context"
 	"errors"
+	"strings"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -67,6 +68,39 @@ func authorizeSpan(ctx context.Context, in, existing *schema.Application) error 
 	}
 	if in.Spans() || (existing != nil && existing.Spans()) {
 		return zip.ErrForbidden("only a SuperAdmin may write an application that serves other organizations")
+	}
+	return nil
+}
+
+// reserved are the scopes a resource server reads as site administration (the
+// forge's `read:admin` and `write:admin`, internal/oidc/forgescope.go). A token
+// carries one only when its application declares it, so the declaration is the
+// grant, and it is a SuperAdmin's to make.
+var reserved = map[string]bool{"read:admin": true, "write:admin": true}
+
+// authorizeScopes refuses a write, by anyone but a SuperAdmin, that declares a
+// reserved scope the application did not already hold (existing, nil on a
+// create). Keeping a reserved scope a SuperAdmin declared, or removing one, is
+// anyone's who may write the application.
+func authorizeScopes(ctx context.Context, in, existing *schema.Application) error {
+	if authz.IsSuper(ctx) {
+		return nil
+	}
+	held := map[string]bool{}
+	if existing != nil {
+		for _, s := range existing.Scopes {
+			if s != nil {
+				held[strings.TrimSpace(s.Name)] = true
+			}
+		}
+	}
+	for _, s := range in.Scopes {
+		if s == nil {
+			continue
+		}
+		if name := strings.TrimSpace(s.Name); reserved[name] && !held[name] {
+			return zip.ErrForbidden("only a SuperAdmin may declare the scope " + name)
+		}
 	}
 	return nil
 }
@@ -267,6 +301,9 @@ func Create(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 		if err := authorizeSpan(ctx, in, nil); err != nil {
 			return nil, err
 		}
+		if err := authorizeScopes(ctx, in, nil); err != nil {
+			return nil, err
+		}
 		// Which applications are the platform's own is the seed's to say
 		// (internal/seed markPlatform), and nobody else's: a create never makes one.
 		in.Platform = false
@@ -354,6 +391,9 @@ func Update(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 			return nil, err
 		}
 		if err := authorizeSpan(ctx, in, existing); err != nil {
+			return nil, err
+		}
+		if err := authorizeScopes(ctx, in, existing); err != nil {
 			return nil, err
 		}
 		if err := authorizePlatformRow(ctx, existing); err != nil {
