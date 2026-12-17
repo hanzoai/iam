@@ -32,6 +32,19 @@ func OrgName(name string) error {
 	return nil
 }
 
+// Delimited refuses a new organization name that holds "--", the delimiter
+// hanzoai/cloud puts between an org and its project in a derived namespace
+// (ml-<org>--<project>); an org named with it could read as another org's
+// project. Only a name being created asks it: an organization that already
+// holds "--" keeps its name, and OrgName still admits it everywhere else.
+func Delimited(name string) error {
+	if !strings.Contains(name, "--") {
+		return nil
+	}
+	single := strings.Join(strings.FieldsFunc(name, func(r rune) bool { return r == '-' }), "-")
+	return fmt.Errorf("%q holds \"--\", which an organization name may not: use one hyphen between words, as in %q", name, single)
+}
+
 // TenantOrg reports whether org may hold an issuer of its own: an organization name that
 // no platform or estate org uses (policy.IsInternalOrg) and that is not a reserved slug
 // (ReservedSlug). The platform orgs sign under the platform's issuers, and a reserved

@@ -185,6 +185,9 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			if schema.CompanySlug(cl.slug) {
 				return &fault{400, "\"" + cl.slug + "\" is reserved for the company of that name. choose a different name"}
 			}
+			if err := schema.Delimited(cl.slug); err != nil {
+				return &fault{400, err.Error()}
+			}
 			o := orm.New[schema.Organization](tx)
 			o.Owner = "admin"
 			o.Name = cl.slug
