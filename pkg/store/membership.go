@@ -376,18 +376,13 @@ func PlatformAppsServing(ctx context.Context, db orm.DB, org string) ([]*schema.
 
 // ForgetOrg removes every row in orgRows that names org. It is the companion to
 // deleting the org itself, run only once OrgAccounts and PlatformAppsServing are
-// empty. Another org's applications lose their links to org's providers first
-// (unlinkProviders), so an application that cannot be written stops the forget
-// before any row is removed.
+// empty and UnlinkProviders has answered.
 //
 // It is idempotent: forgetting an org that holds nothing removes nothing and is
 // not an error, so a retried or racing delete is safe.
 func ForgetOrg(ctx context.Context, db orm.DB, org string) error {
 	if org == "" {
 		return nil
-	}
-	if err := unlinkProviders(ctx, db, org); err != nil {
-		return err
 	}
 	for _, r := range orgRows {
 		if r.keep {
@@ -406,43 +401,37 @@ func ForgetOrg(ctx context.Context, db orm.DB, org string) error {
 	return nil
 }
 
-// unlinkProviders drops every other org's application's link to a provider org
+// UnlinkProviders drops every other org's application's link to a provider org
 // owns. The link names the provider by (owner, name) and outlives the provider
 // row, so it would otherwise reach whatever provider of that name is made next.
 // org's own applications are removed with it (orgRows) and are not written.
 //
-// Every such application is first asked the row hooks its write will meet
-// (schema.Application.BeforeUpdate); one they refuse is named and nothing is
-// written.
-func unlinkProviders(ctx context.Context, db orm.DB, org string) error {
-	apps, err := orm.TypedQuery[schema.Application](db).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return err
-	}
+// It is the first write of an org's deletion, and one transaction: an
+// application the row hooks refuse to write (schema.Application.BeforeUpdate)
+// is named and nothing is written, so a refused deletion leaves every row,
+// link and tombstone as it was.
+func UnlinkProviders(ctx context.Context, db orm.DB, org string) error {
 	linked := func(p *schema.ProviderItem) bool { return p != nil && p.Owner == org }
-	var linking []*schema.Application
-	for _, app := range apps {
-		if app == nil || app.Owner == org || app.Organization == org || !slices.ContainsFunc(app.Providers, linked) {
-			continue
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		apps, err := orm.TypedQuery[schema.Application](tx).GetAll(ctx)
+		if err != nil && !errors.Is(err, orm.ErrNotFound) {
+			return err
 		}
-		if err := app.BeforeUpdate(app); err != nil {
-			return fmt.Errorf("unlink %s/%s from %s providers: %w", app.Owner, app.Name, org, err)
-		}
-		linking = append(linking, app)
-	}
-	for _, app := range linking {
-		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		for _, app := range apps {
+			if app == nil || app.Owner == org || app.Organization == org || !slices.ContainsFunc(app.Providers, linked) {
+				continue
+			}
 			fresh, err := orm.GetForUpdate[schema.Application](tx, app.Key().Encode())
 			if err != nil {
 				return err
 			}
 			fresh.Providers = slices.DeleteFunc(fresh.Providers, linked)
-			return fresh.UpdateCtx(ctx)
-		}); err != nil {
-			return fmt.Errorf("unlink %s/%s from %s providers: %w", app.Owner, app.Name, org, err)
+			if err := fresh.UpdateCtx(ctx); err != nil {
+				return fmt.Errorf("unlink %s/%s from %s providers: %w", app.Owner, app.Name, org, err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // BuryOrg writes the tombstone that keeps a deleted org's name taken, carrying its

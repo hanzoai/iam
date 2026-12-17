@@ -2161,9 +2161,9 @@ registration and the seed all meet it. A stored name outside the grammar grants
 nothing beyond its trimmed form (`grantable` trims, then skips a non-token), and
 the row is writable again once it is corrected. Until then the seed records the
 row in `Summary.Refused` and goes on, and deleting an org whose provider that row
-links answers 409 before anything is removed (`store.ForgetOrg` unlinks other
-orgs' applications first, after asking each the row hooks). One seed write fails
-open: `markPlatform` cannot unmark such a row the file stopped declaring, so it
+links answers 409 before anything is written (`store.UnlinkProviders` is the
+deletion's first write, one transaction, ahead of the tombstone). One seed write
+fails open: `markPlatform` cannot unmark such a row the file stopped declaring, so it
 stays `platform: true` (named in `Summary.Refused`) until the row is corrected or
 a SuperAdmin clears the flag.
 
