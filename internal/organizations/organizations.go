@@ -374,6 +374,16 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 	case len(apps) > 0:
 		return nil, zip.ErrConflict(fmt.Sprintf("the platform application %s/%s serves this organization; a SuperAdmin re-points it first", apps[0].Owner, apps[0].Name))
 	}
+	// Another org's application loses its link to this org's providers first, in
+	// one transaction. One the row hooks refuse to write keeps it and nothing is
+	// written, the tombstone included; the org stays until that application is
+	// corrected and the delete is asked again.
+	if err := store.UnlinkProviders(ctx, h.DB, existing.Name); err != nil {
+		if errors.Is(err, schema.ErrScopeName) || errors.Is(err, schema.ErrUnconfined) {
+			return nil, zip.ErrConflict(err.Error())
+		}
+		return nil, zip.ErrInternal(err.Error())
+	}
 	// An org that was founded, or that anything is keyed by, leaves a tombstone:
 	// its name is never free again, not even between these writes. One that was
 	// created and never founded, with nothing keyed by it — the org cloud removes
@@ -391,12 +401,6 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 		}
 	}
 	if err := store.ForgetOrg(ctx, h.DB, existing.Name); err != nil {
-		// An application linking the org's providers whose stored scope names are
-		// not scope-tokens cannot be written, so it keeps the link; the org stays
-		// until that application is corrected and the delete is asked again.
-		if errors.Is(err, schema.ErrScopeName) {
-			return nil, zip.ErrConflict(err.Error())
-		}
 		return nil, zip.ErrInternal(err.Error())
 	}
 	if err := existing.DeleteCtx(ctx); err != nil {
