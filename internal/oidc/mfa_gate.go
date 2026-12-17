@@ -304,6 +304,13 @@ func allowListFor(user *schema.User, org *schema.Organization, verificationType 
 			MfaRememberInHours: hours,
 		}
 	}
+	// A hidden factor is dropped only while another remains, so a policy can never
+	// leave an account with nothing to answer its second step with.
+	for _, t := range factor.Types {
+		if _, held := byType[t]; held && len(byType) > 1 && factor.Hidden(org, user, t) {
+			delete(byType, t)
+		}
+	}
 	order := []string{factor.WebAuthn, factor.App, factor.SMS, factor.Email}
 	allow := make([]*schema.MfaProps, 0, len(byType))
 	if user != nil && user.PreferredMfaType != "" {

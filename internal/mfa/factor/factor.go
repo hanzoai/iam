@@ -470,7 +470,7 @@ func RequiredFactors(ctx context.Context, db orm.DB, org *schema.Organization, u
 		}
 		if !ok && !(u.MfaPhoneEnabled && Destination(u, SMS) != "") {
 			addMissing(App, WebAuthn)
-			if Destination(u, SMS) != "" {
+			if Destination(u, SMS) != "" && !Hidden(org, u, SMS) {
 				addMissing(SMS)
 			}
 		}
@@ -554,6 +554,23 @@ func CanRemovePasskey(org *schema.Organization, u *schema.User, remainingPasskey
 		}
 	}
 	return true
+}
+
+// RuleHidden is the MfaItems rule that stops a factor being offered, for a channel
+// the organization does not currently deliver on.
+const RuleHidden = "Hidden"
+
+// Hidden reports whether the policy that governs u hides mfaType. It decides what
+// is offered, not what is held: the account keeps the factor, so removing the rule
+// brings it back with nothing to enroll again.
+func Hidden(org *schema.Organization, u *schema.User, mfaType string) bool {
+	for _, item := range effectiveItems(org, u) {
+		if item != nil && strings.EqualFold(item.Rule, RuleHidden) &&
+			strings.EqualFold(strings.TrimSpace(item.Name), mfaType) {
+			return true
+		}
+	}
+	return false
 }
 
 func effectiveItems(org *schema.Organization, u *schema.User) []*schema.MfaItem {
