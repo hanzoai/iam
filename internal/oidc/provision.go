@@ -153,6 +153,18 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		if cl.move && user.IsAdmin && user.Owner != cl.slug {
 			return &fault{409, "you already have an organization; additional orgs are added separately"}
 		}
+		// A key filed in the org the account leaves is that org's, held by a person who
+		// will no longer be in it: it would stop answering the day they moved. The
+		// move is refused until they are re-filed, never made at their cost.
+		if cl.move && user.Owner != cl.slug {
+			n, err := store.KeysFiledIn(ctx, tx, user.Owner, user.Name)
+			if err != nil {
+				return &fault{500, "server_error"}
+			}
+			if n > 0 {
+				return &fault{409, fmt.Sprintf("the account holds %d API key(s) filed in %s; re-file them before it moves", n, user.Owner)}
+			}
+		}
 		// The identity the org's owner membership and default key name: the
 		// account where it lives after this converge.
 		home := user.Owner
@@ -223,6 +235,14 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 				if err != nil {
 					return &fault{500, "server_error"}
 				}
+				// An org the caller founded by onboarding is theirs by membership under
+				// the identity they hold NOW. A move into it brings that identity to
+				// the org, so the seat it already holds there is the caller's own.
+				if m == nil && cl.move {
+					if m, err = store.GetMembership(ctx, tx, user.Owner+"/"+user.Name, cl.slug); err != nil {
+						return &fault{500, "server_error"}
+					}
+				}
 				if m == nil || m.Role != store.RoleOwner {
 					if taken, err = store.HasOwner(ctx, tx, cl.slug); err != nil {
 						return &fault{500, "server_error"}
@@ -239,6 +259,16 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// no-op that skips the write. The org's balance starts at zero — usage is
 		// pre-paid.
 		wasOwner := user.Owner
+		if cl.move && user.Owner != cl.slug {
+			// Read again at the write: a request founding the same account at the same
+			// moment may have moved it since, and a write of the row read above would
+			// put it back under the name it left.
+			if now, err := store.GetUserByName(ctx, tx, user.Owner, user.Name); err != nil {
+				return &fault{500, "server_error"}
+			} else if now == nil {
+				return &fault{409, "the account is being founded by another request"}
+			}
+		}
 		if cl.move && (user.Owner != cl.slug || !user.IsAdmin) {
 			user.Owner = cl.slug
 			user.IsAdmin = true
@@ -299,14 +329,22 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// longer exists, so the previous org's roster keeps a ghost member forever.
 		// Drop it in the same converge that re-keyed the user — one identity, one set
 		// of memberships. Idempotent (a missing row reports false, never an error).
-		// The grants the caller signed in with name the old id too, so they move
-		// with the identity: a refresh after founding renews into the new org
-		// instead of answering invalid_grant to the person who just founded it.
-		if wasOwner != home {
-			if _, err := store.DeleteMembership(ctx, tx, wasOwner+"/"+cl.name, wasOwner); err != nil {
+		// The grants the caller signed in with name the old id too, and so do the keys
+		// it holds, its passkeys and its seats in other orgs, so they move with the
+		// identity: a refresh after founding renews into the new org instead of
+		// answering invalid_grant to the person who just founded it, and an org they
+		// own keeps its owner.
+		//
+		// It is owed on a replay as well: a founding that stopped after the account
+		// moved finds it under the slug, and what it left under the old key still
+		// names nobody. The old key is the caller's (cl.owner), not the row's.
+		if cl.move && cl.owner != cl.slug {
+			if _, err := store.DeleteMembership(ctx, tx, cl.owner+"/"+cl.name, cl.owner); errors.Is(err, store.ErrLastOwner) {
+				return &fault{409, "the account is the last owner of " + cl.owner + "; it is not moved out"}
+			} else if err != nil {
 				return &fault{500, "server_error"}
 			}
-			if err := store.RekeyTokens(ctx, tx, wasOwner+"/"+cl.name, cl.slug+"/"+cl.name); err != nil {
+			if err := store.RekeyIdentity(ctx, tx, cl.owner+"/"+cl.name, cl.slug+"/"+cl.name); err != nil {
 				return &fault{500, "server_error"}
 			}
 		}

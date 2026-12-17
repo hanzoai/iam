@@ -952,6 +952,9 @@ func mintError(c *zip.Ctx, err error) error {
 	if errors.Is(err, ErrNoSubject) {
 		return tokenError(c, 400, "invalid_grant", "the grant's subject no longer names a user")
 	}
+	if errors.Is(err, ErrEmailRequired) {
+		return tokenError(c, 400, "invalid_grant", ErrEmailRequired.Error())
+	}
 	if errors.Is(err, errReservedConfined) {
 		return tokenError(c, 400, "invalid_grant", "the grant's subject may not use this application")
 	}

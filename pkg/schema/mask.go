@@ -28,6 +28,7 @@ func (u *User) Mask() *User {
 		return nil
 	}
 	m := *u
+	m.Confirmed = m.proven() // a row saved before the field existed answers the same
 	m.PasswordHash, m.PasswordSalt = "", ""
 	m.AccessSecret, m.AccessSecretHash, m.AccessToken = "", "", ""
 	m.OriginalToken, m.OriginalRefreshToken = "", ""

@@ -1086,6 +1086,112 @@ func RekeyTokens(ctx context.Context, db orm.DB, from, to string) error {
 	return nil
 }
 
+// RekeyIdentity carries everything IAM files under one identity to its new key: the
+// grants it signed in with, the API keys it holds, its passkeys, the wallets it
+// signs in with, and its seats in every org but the one it left (which are dropped,
+// whatever their scope: leaving an org is leaving its seats). A move re-keys the
+// account to "<owner>/<name>"; a row that still names the old key names nobody, so
+// each of these would otherwise stop working for the person it belongs to — their
+// keys answering key_holder_unknown, their passkey finding no account, a wallet
+// linked to the account never signing in again, and an org they own seating a
+// ghost. Idempotent: a row already carried is not carried twice, a seat already
+// held at a lower role takes the higher, and an empty or equal key moves nothing.
+//
+// A key FILED in the org left (Key.Owner) is not carried: it is re-filed, not
+// re-held, and the caller refuses the move while one exists (KeysFiledIn).
+func RekeyIdentity(ctx context.Context, db orm.DB, from, to string) error {
+	if from == "" || to == "" || from == to {
+		return nil
+	}
+	fromOwner, fromName, _ := strings.Cut(from, "/")
+	toOwner, _, _ := strings.Cut(to, "/")
+	if err := RekeyTokens(ctx, db, from, to); err != nil {
+		return err
+	}
+	held, err := orm.TypedQuery[schema.Key](db).Filter("User=", from).GetAll(ctx)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return err
+	}
+	for _, k := range held {
+		k.User = to
+		if err := k.UpdateCtx(ctx); err != nil {
+			return err
+		}
+	}
+	passkeys, err := orm.TypedQuery[schema.WebauthnCredential](db).Filter("User=", from).GetAll(ctx)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return err
+	}
+	for _, c := range passkeys {
+		c.User = to
+		if err := c.UpdateCtx(ctx); err != nil {
+			return err
+		}
+	}
+	wallets, err := WalletsOf(ctx, db, fromOwner, fromName)
+	if err != nil {
+		return err
+	}
+	for _, w := range wallets {
+		w.Owner = toOwner
+		if err := w.UpdateCtx(ctx); err != nil {
+			return err
+		}
+	}
+	seats, err := MembershipsByUser(ctx, db, from)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return err
+	}
+	for _, m := range seats {
+		if m.Org != fromOwner {
+			if _, err := EnsureMembershipIn(ctx, db, to, m.Org, m.Workspace, m.Project, m.Role); err != nil {
+				return err
+			}
+			// A seat the new key already holds at a lower role takes the higher: an
+			// owner of an org is not demoted by being carried to it.
+			if cur, err := MembershipIn(ctx, db, to, m.Org, m.Workspace, m.Project); err == nil && cur != nil && roleRank(m.Role) > roleRank(cur.Role) {
+				cur.Role = m.Role
+				if err := cur.UpdateCtx(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		if err := m.DeleteCtx(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// KeysFiledIn counts the API keys filed in org (Key.Owner) that the account holds,
+// by its key ("<owner>/<name>") or by the bare name a key filed in its own org
+// carries. Such a key is the org's, and a move out of that org leaves it filed
+// where its holder no longer is.
+func KeysFiledIn(ctx context.Context, db orm.DB, org, name string) (int, error) {
+	rows, err := orm.TypedQuery[schema.Key](db).Filter("Owner=", org).GetAll(ctx)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return 0, err
+	}
+	n := 0
+	for _, k := range rows {
+		if owner, who := keyUserRef(k); owner == org && strings.EqualFold(who, name) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// roleRank orders the roles a seat carries; an unknown role ranks lowest.
+func roleRank(role string) int {
+	switch role {
+	case RoleOwner:
+		return 3
+	case RoleAdmin:
+		return 2
+	}
+	return 1
+}
+
 // DeleteToken removes a token row by (owner, name). A missing row is not an
 // error — revocation is idempotent.
 func DeleteToken(ctx context.Context, db orm.DB, tok *schema.Token) error {

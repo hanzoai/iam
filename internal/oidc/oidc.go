@@ -82,6 +82,12 @@ const CodeAccountNotPermitted = "account_not_permitted"
 // redirect (prompt.go errAccessDenied).
 const CodeAccessDenied = "access_denied"
 
+// CodeEmailRequired is the `code` beside a sign-in refused because the account
+// holds no email address a code proved. The page routes on it to ask for one: the
+// wallet door takes it in the same request that proves the wallet (`email`,
+// `code`), so nothing signs in unconfirmed and no second credential exists.
+const CodeEmailRequired = "email_required"
+
 // PathRefreshToken is the spelling signed-in clients POST their refresh to. It is
 // the SAME handler as PathToken at a second address — grant_type=refresh_token
 // travels in the body, so this is a second spelling of the endpoint, never a

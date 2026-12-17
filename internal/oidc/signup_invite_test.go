@@ -61,7 +61,7 @@ func TestSignup_unsharedApp_registersInItsOwnOrg(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "acme-app", "organization": "acme",
-		"username": "alice", "password": invitePassword,
+		"username": "alice", "email": "alice@example.com", "password": invitePassword,
 	})
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("signup into the app's own org: status=%d env=%v, want 200 ok", status, env)
@@ -80,7 +80,7 @@ func TestSignup_sharedFoundingApp_foundsItsOwnOrg(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "portal", "organization": "hanzo",
-		"username": "pioneer", "password": invitePassword,
+		"username": "pioneer", "email": "pioneer@example.com", "password": invitePassword,
 	})
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("founding signup: status=%d env=%v, want 200 ok", status, env)
@@ -103,7 +103,7 @@ func TestSignup_sharedApp_refusesItsOwnOrgUninvited(t *testing.T) {
 
 	_, env := signupReq(t, app, map[string]string{
 		"application": "portal", "organization": "hanzo",
-		"username": "stranger", "password": invitePassword,
+		"username": "stranger", "email": "stranger@example.com", "password": invitePassword,
 	})
 	if msg, _ := env["msg"].(string); msg != refused {
 		t.Fatalf("msg = %q, want %q", msg, refused)
@@ -125,7 +125,7 @@ func TestSignup_adminInvitation_arrivesAsTheOrgsAdmin(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "portal", "organization": "acme", "invitationCode": "acme-lead-9x",
-		"username": "lead", "password": invitePassword,
+		"username": "lead", "email": "lead@example.com", "password": invitePassword,
 	})
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("admin-invited signup: status=%d env=%v, want 200 ok", status, env)
@@ -160,7 +160,7 @@ func TestSignup_invitation_joinsTheInvitingOrg(t *testing.T) {
 
 			status, env := signupReq(t, app, map[string]string{
 				"application": "portal", "organization": "acme", "invitationCode": "acme-7f3k",
-				"username": "bob", "password": invitePassword,
+				"username": "bob", "email": "bob@example.com", "password": invitePassword,
 			})
 			if status != 200 || env["status"] != "ok" {
 				t.Fatalf("invited signup: status=%d env=%v, want 200 ok", status, env)
@@ -273,7 +273,7 @@ func TestSignup_invitation_patternAdmitsNobody(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "portal", "organization": "acme", "invitationCode": "acme-0042",
-		"username": "frank", "password": invitePassword,
+		"username": "frank", "email": "frank@example.com", "password": invitePassword,
 	})
 	if env["status"] != "error" || env["msg"] != refused {
 		t.Fatalf("pattern signup: status=%d env=%v, want the refusal", status, env)
@@ -291,6 +291,7 @@ func TestSignup_invitation_patternAdmitsNobody(t *testing.T) {
 func TestSignup_invitation_guessesAreBounded(t *testing.T) {
 	app, db := newServer(t)
 	seedAppFull(t, db, fullApp{clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
+	seedOrg(t, db, "hanzo")
 	seedOrg(t, db, "acme")
 	seedInvite(t, db, schema.Invitation{Owner: "acme", Name: "team", Code: "K7PQ2M9XRTACMECODE22", Quota: 5, State: "Active", Generated: true})
 	seedInvite(t, db, schema.Invitation{Owner: "acme", Name: "old", Code: "acme-7f3k", Quota: 5, State: "Active"})
@@ -298,7 +299,7 @@ func TestSignup_invitation_guessesAreBounded(t *testing.T) {
 	form := func(code, name string) map[string]string {
 		return map[string]string{
 			"application": "portal", "organization": "acme", "invitationCode": code,
-			"username": name, "password": invitePassword,
+			"username": name, "email": name + "@example.com", "password": invitePassword,
 		}
 	}
 	if _, env := signupReq(t, app, form(strings.Repeat("A", 65), "long")); env["msg"] != refused {
@@ -329,13 +330,14 @@ func TestSignup_invitation_guessesAreBounded(t *testing.T) {
 func TestSignup_invitation_quotaHolds(t *testing.T) {
 	app, db := newServer(t)
 	seedAppFull(t, db, fullApp{clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
+	seedOrg(t, db, "hanzo") // the application's own org is where a code to prove an address is filed
 	seedOrg(t, db, "acme")
 	seedInvite(t, db, schema.Invitation{Owner: "acme", Name: "one", Code: "solo", Quota: 1, State: "Active"})
 
 	for i, name := range []string{"first", "second"} {
 		status, env := signupReq(t, app, map[string]string{
 			"application": "portal", "organization": "acme", "invitationCode": "solo",
-			"username": name, "password": invitePassword,
+			"username": name, "email": name + "@example.com", "password": invitePassword,
 		})
 		ok := status == 200 && env["status"] == "ok"
 		if ok != (i == 0) {
@@ -357,7 +359,7 @@ func TestSignup_invitation_badCodeDoesNotFound(t *testing.T) {
 
 	_, env := signupReq(t, app, map[string]string{
 		"clientId": "lux-cloud", "organization": "lux", "invitationCode": "nope",
-		"username": "grace", "password": invitePassword,
+		"username": "grace", "email": "grace@example.com", "password": invitePassword,
 	})
 	if msg, _ := env["msg"].(string); msg != refused {
 		t.Fatalf("msg = %q, want %q", msg, refused)

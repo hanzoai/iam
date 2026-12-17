@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -376,6 +377,13 @@ func completeFederationSignIn(c *zip.Ctx, db orm.DB, app *schema.Application, pr
 	if user.IsForbidden || user.IsDeleted {
 		return fedErrorRedirect(c, st, "access_denied", "the account is not permitted")
 	}
+	// An account the application registered and left in its own org is founded
+	// now (see Settle); a failure is the store's and does not refuse the person.
+	if settled, err := Settle(ctx, db, app, user); err != nil {
+		slog.Error("iam: settle "+user.Owner+"/"+user.Name, "err", err)
+	} else {
+		user = settled
+	}
 
 	// The resume parameters — the ORIGINAL authorize request — pinned so the mint
 	// (now, or after a second factor) uses exactly these and nothing a later
@@ -563,6 +571,9 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 		}
 	}
 	userID := user.Owner + "/" + user.Name
+	if err := RefuseUnconfirmed(ctx, db, userID); err != nil {
+		return "", err
+	}
 	codeRow, err := MintCode(app, userID, p.Scope, p.CodeChallenge, p.CodeChallengeMethod, p.Resource, now)
 	if err != nil {
 		return "", err

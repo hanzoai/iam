@@ -78,6 +78,13 @@ type User struct {
 	PasswordType string `json:"passwordType,omitempty"`
 	PasswordSalt string `json:"passwordSalt,omitempty"`
 
+	// Confirmed says the account holds an email address a code proved: the one fact
+	// a leaderboard, a reward or a gate asks of whether a person is a person. It is
+	// DERIVED — from Email and EmailVerified — on every save (BeforeCreate,
+	// BeforeUpdate) and on every response (Mask), never stated by a writer, so no
+	// body can claim it and no row can drift from the fields it summarizes.
+	Confirmed bool `json:"confirmed" url:"-"`
+
 	// Profile.
 	DisplayName     string     `json:"displayName,omitempty"`
 	FirstName       string     `json:"firstName,omitempty"`
@@ -449,11 +456,16 @@ func (u *User) Picture() string {
 // makes, so the stored key always folds the name it is stored beside.
 func (u *User) BeforeCreate() error {
 	u.NameKey = Folded(Fold(u.Name))
+	u.Confirmed = u.proven()
 	return nil
 }
+
+// proven reports whether the account holds an address a code proved.
+func (u *User) proven() bool { return u.Email != "" && u.EmailVerified }
 
 // BeforeUpdate is BeforeCreate for a save of an existing user.
 func (u *User) BeforeUpdate(*User) error {
 	u.NameKey = Folded(Fold(u.Name))
+	u.Confirmed = u.proven()
 	return nil
 }

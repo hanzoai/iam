@@ -165,6 +165,13 @@ type proof struct {
 	Resource            string `json:"resource"`
 	Prompt              string `json:"prompt"`
 	LoginHint           string `json:"loginHint"`
+
+	// Email and Code are the address this wallet registers and the one-time code IAM
+	// sent to it (POST /v1/iam/verification-codes). Every account holds an address a
+	// code proved: a first-seen wallet creates one only with both, and a wallet-only
+	// account signs in only once it has supplied them.
+	Email string `json:"email"`
+	Code  string `json:"code"`
 }
 
 // Field bounds, enforced before any per-chain parser reaches the input. A real
@@ -189,6 +196,14 @@ const (
 // 429 with Retry-After and code wallet_signup_capped; data names the bound ("ip"
 // or "subnet"), its limit, and its window in seconds. A wallet already on file
 // is never counted.
+//
+// Every account holds an email address a code proved. A first-seen wallet creates
+// one only when the same request carries `email` and the `code` IAM sent to it
+// (POST /v1/iam/verification-codes); an account made by a wallet alone before that
+// was required signs in only once it supplies them, and is the same account after.
+// Without them the answer is 400 code email_required. A throwaway or malformed
+// address is 400 email_invalid, one another account holds is email_taken, and a
+// wrong code is email_code_invalid.
 func check(db orm.DB, limit Cap) zip.Handler {
 	return func(c *zip.Ctx) error {
 		var f proof
@@ -243,6 +258,8 @@ func check(db orm.DB, limit Cap) zip.Handler {
 				Extra:     f.Extra,
 			},
 			Method:  f.Method,
+			Email:   f.Email,
+			Code:    f.Code,
 			App:     app,
 			Org:     org,
 			Session: session(c, db, app, f.Prompt),

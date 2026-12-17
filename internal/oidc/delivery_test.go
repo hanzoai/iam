@@ -39,8 +39,15 @@ func (f *fakeSender) newest(t *testing.T) string {
 func bindSender(t *testing.T, s otp.Sender) {
 	t.Helper()
 	otp.BindSender(s)
-	t.Cleanup(func() { otp.BindSender(nil) })
+	if f, ok := s.(*fakeSender); ok {
+		bound = f
+	}
+	t.Cleanup(func() { otp.BindSender(nil); bound = nil })
 }
+
+// bound is the fakeSender the running test bound, so a helper that has the real
+// endpoint send a code can read what was delivered.
+var bound *fakeSender
 
 // A code sign-in is offered only when a code can actually reach a person.
 //

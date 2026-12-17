@@ -47,6 +47,39 @@ type Mint struct {
 // requires an interactive credential proof (schema.Application.Attended).
 var errAttended = errors.New("this application needs you to sign in again")
 
+// ErrEmailRequired refuses a grant to an account that signs in with a wallet alone
+// and holds no address a code proved. It is the same refusal whichever door asked,
+// so a session cannot answer what the wallet door would not.
+var ErrEmailRequired = errors.New("an email address is required: confirm one to continue")
+
+// NeedsEmail reports whether user signs in with a wallet and holds no address a
+// code proved (store.Unconfirmed). Such an account is usable only once it confirms
+// one: the wallet door takes the address in the same request that proves the wallet.
+func NeedsEmail(ctx context.Context, db orm.DB, user *schema.User) (bool, error) {
+	return store.Unconfirmed(ctx, db, user)
+}
+
+// RefuseUnconfirmed answers ErrEmailRequired for the account userID ("owner/name")
+// names when it is Unconfirmed, and nil for everyone else, including an id that
+// names nobody. It is the ONE gate every door that turns a credential into access
+// asks: the mint, the refresh grant, a federated sign-in and a device approval.
+func RefuseUnconfirmed(ctx context.Context, db orm.DB, userID string) error {
+	owner, name, ok := strings.Cut(userID, "/")
+	if !ok || owner == "" || name == "" {
+		return nil
+	}
+	u, err := store.GetUserByName(ctx, db, owner, name)
+	if err != nil {
+		return err
+	}
+	if need, err := NeedsEmail(ctx, db, u); err != nil {
+		return err
+	} else if need {
+		return ErrEmailRequired
+	}
+	return nil
+}
+
 // servesOrg reports whether app may mint a grant for an identity in org.
 func servesOrg(app *schema.Application, org string) bool {
 	if policy.IsReservedOrg(org) {
@@ -92,6 +125,12 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	// written yet.
 	if policy.IsReservedOrg(org) && (app == nil || org != app.Organization) {
 		return "", errors.New("the user is not permitted to sign in to this application")
+	}
+	// A wallet-only account with no proven address is granted nothing, whichever
+	// door asked: the wallet door that signs it in takes the address in the same
+	// request, and a session it opened earlier answers nothing until then.
+	if err := RefuseUnconfirmed(ctx, db, userID); err != nil {
+		return "", err
 	}
 	// An attended application is never answered from a session, whichever door
 	// the session arrived through.

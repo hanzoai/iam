@@ -9,6 +9,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -162,7 +163,7 @@ func TestSignup_NoCodeTakesNoAddressItCouldProve(t *testing.T) {
 	seedOrg(t, db, "hanzo")
 
 	const addr = "victim@example.com"
-	_, env := signupReq(t, app, map[string]string{
+	_, env := signupRaw(t, app, map[string]string{
 		"application": "hanzo-cloud", "organization": "hanzo",
 		"password": "correct horse battery staple", "email": addr,
 	})
@@ -177,6 +178,31 @@ func TestSignup_NoCodeTakesNoAddressItCouldProve(t *testing.T) {
 	}
 }
 
+// There is no way around the proof. An application that cannot send a code, a
+// username with no address, and an address with no code are each refused, and none
+// leaves an account behind.
+func TestSignup_NoWayAroundTheProof(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true, orgChoice: "create"}) // code sign-in off
+	seedOrg(t, db, "hanzo")
+	const pw = "correct horse battery staple"
+
+	for what, form := range map[string]map[string]string{
+		"a username alone":                {"username": "ghost", "password": pw},
+		"an address and no code":          {"email": "ghost@example.com", "password": pw},
+		"an address and a made-up code":   {"email": "ghost@example.com", "password": pw, "code": "123456"},
+		"a throwaway address with a code": {"email": "ghost@mailinator.com", "password": pw, "code": "123456"},
+	} {
+		form["application"], form["organization"] = "hanzo-cloud", "hanzo"
+		if status, env := signupRaw(t, app, form); env["status"] != "error" {
+			t.Errorf("%s was accepted: %d %v", what, status, env)
+		}
+	}
+	if us, _ := orm.TypedQuery[schema.User](db).GetAll(tctx()); len(us) != 0 {
+		t.Fatalf("a refused signup left %d account(s)", len(us))
+	}
+}
+
 // The first submit carries no code, and an address that already has an account
 // is answered there: the person hears it before a code goes to that address.
 func TestSignup_NoCodeHearsTheAddressIsTaken(t *testing.T) {
@@ -187,7 +213,7 @@ func TestSignup_NoCodeHearsTheAddressIsTaken(t *testing.T) {
 	seedOrg(t, db, "hanzo")
 	seedUserInOrg(t, db, "hanzo", "ada", "ada@example.com", "correct horse battery staple")
 
-	_, env := signupReq(t, app, map[string]string{
+	_, env := signupRaw(t, app, map[string]string{
 		"application": "hanzo-cloud", "organization": "hanzo",
 		"password": "correct horse battery staple", "email": "ada@example.com",
 	})
@@ -203,8 +229,16 @@ func TestResetByCodeProvesTheAddress(t *testing.T) {
 	const addr = "unproven@example.com"
 	app, db, sent := foundedAccount(t, addr, "correct horse battery staple")
 
+	// A signup proves its address now. The account this exercises is one made before
+	// it did, which production still holds: an address nobody ever proved.
+	if u, _ := store.GetSignupByEmail(tctx(), db, "hanzo", addr); u != nil {
+		u.EmailVerified = false
+		if err := u.UpdateCtx(tctx()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if u, _ := store.GetSignupByEmail(tctx(), db, "hanzo", addr); u == nil || u.EmailVerified {
-		t.Fatalf("premise: an account made where no code could be sent is unproven, got %v", u)
+		t.Fatalf("premise: an account made before addresses were proved is unproven, got %v", u)
 	}
 	code := sentCode(t, app, sent, addr)
 	if status, env := putPassword(t, app, "", `{"organization":"hanzo","username":"`+addr+`",`+

@@ -10,6 +10,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -32,8 +33,47 @@ func seedOrg(t *testing.T, db orm.DB, name string, passwordOptions ...string) {
 // signupReq drives POST /v1/iam/signup and returns the status + decoded envelope.
 func signupReq(t *testing.T, app *zip.App, body map[string]string) (int, map[string]any) {
 	t.Helper()
+	proveAddress(t, app, body)
 	resp, raw := do(t, app, jsonReq("POST", PathSignup, body))
 	return resp.StatusCode, decode(t, raw)
+}
+
+// signupRaw posts the form exactly as given, with no code added: the signup a
+// client makes that skipped the proof, which is what the refusals are about.
+func signupRaw(t *testing.T, app *zip.App, body map[string]string) (int, map[string]any) {
+	t.Helper()
+	resp, raw := do(t, app, jsonReq("POST", PathSignup, body))
+	return resp.StatusCode, decode(t, raw)
+}
+
+// proveAddress does what a signup page does before it posts: has IAM send a code
+// to the address and adds the code to the form. Every signup carries one. An
+// address IAM will not send to (a throwaway domain, one sent to a moment ago)
+// leaves the form as it was, so the signup answers for itself.
+func proveAddress(t *testing.T, app *zip.App, body map[string]string) {
+	t.Helper()
+	email := body["email"]
+	if email == "" || body["code"] != "" {
+		return
+	}
+	name := body["application"]
+	if name == "" {
+		name = body["clientId"]
+	}
+	if !otp.DeliveryConfigured() {
+		bindSender(t, &fakeSender{})
+	}
+	if bound == nil {
+		return // a test that bound its own kind of sender reads its own codes
+	}
+	before := len(bound.sent)
+	status, env := sendCode(t, app, map[string]string{
+		"dest": email, "type": "email", "applicationId": "admin/" + name,
+	})
+	if status != 200 || env["status"] != "ok" || len(bound.sent) == before {
+		return
+	}
+	body["code"] = codeIn(t, bound.sent[len(bound.sent)-1].Body)
 }
 
 // The happy path creates the account, returns it REDACTED (owner/name present,
@@ -95,7 +135,7 @@ func TestSignup_Errors(t *testing.T) {
 	newbieBody := func() map[string]string {
 		return map[string]string{
 			"application": "conf", "organization": "hanzo",
-			"username": "newbie", "password": "correct horse battery staple",
+			"username": "newbie", "email": "newbie@example.com", "password": "correct horse battery staple",
 		}
 	}
 
@@ -222,8 +262,8 @@ func TestSignup_DoesNotMintAnOrganization(t *testing.T) {
 			status, env := signupReq(t, app, map[string]string{
 				"application":  "conf",
 				"organization": "acme",
-				"username":     "founder",
-				"password":     "correct horse battery staple",
+				"username":     "founder", "email": "founder@example.com",
+				"password": "correct horse battery staple",
 			})
 			if status == 200 && env["status"] == "ok" {
 				t.Fatalf("orgChoiceMode=%q minted an org from an unauthenticated signup: %v", mode, env)
@@ -250,8 +290,8 @@ func TestSignup_SelfServeCannotMintReservedOrg(t *testing.T) {
 			status, env := signupReq(t, app, map[string]string{
 				"application":  "conf",
 				"organization": reserved,
-				"username":     "attacker",
-				"password":     "correct horse battery staple",
+				"username":     "attacker", "email": "attacker@example.com",
+				"password": "correct horse battery staple",
 			})
 			if status == 200 && env["status"] == "ok" {
 				t.Fatalf("signup into reserved org %q must be refused", reserved)
@@ -279,7 +319,7 @@ func TestSignup_PasswordFloorAppliesWithoutOrgOptions(t *testing.T) {
 
 			status, env := signupReq(t, app, map[string]string{
 				"application": "conf", "organization": "hanzo",
-				"username": "attacker", "password": weak,
+				"username": "attacker", "email": "attacker@example.com", "password": weak,
 			})
 			if status == 200 && env["status"] == "ok" {
 				t.Fatalf("password %q must be refused by the floor, got %v", weak, env)
@@ -300,7 +340,7 @@ func TestSignup_PasswordFloorAllowsStrongPassword(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "conf", "organization": "hanzo",
-		"username": "founder", "password": "correct horse battery staple",
+		"username": "founder", "email": "founder@example.com", "password": "correct horse battery staple",
 	})
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("a strong password must still be accepted: status=%d env=%v", status, env)
@@ -322,8 +362,8 @@ func TestSignup_CannotJoinAnExistingForeignTenant(t *testing.T) {
 	status, env := signupReq(t, app, map[string]string{
 		"application":  "conf",
 		"organization": "lux",
-		"username":     "intruder",
-		"password":     "correct horse battery staple",
+		"username":     "intruder", "email": "intruder@example.com",
+		"password": "correct horse battery staple",
 	})
 	if status == 200 && env["status"] == "ok" {
 		t.Fatalf("REFUSAL FAILED: a stranger signed up into the foreign tenant 'lux': %v", env)
@@ -351,7 +391,7 @@ func TestSignup_ForeignTenantRefusalKeepsTheLegitimatePaths(t *testing.T) {
 		seedOrg(t, db, "hanzo")
 		status, env := signupReq(t, app, map[string]string{
 			"application": "conf", "organization": "hanzo",
-			"username": "member", "password": "correct horse battery staple",
+			"username": "member", "email": "member@example.com", "password": "correct horse battery staple",
 		})
 		if status != 200 || env["status"] != "ok" {
 			t.Fatalf("signup into the app's own tenant must still succeed: status=%d env=%v", status, env)
@@ -367,7 +407,7 @@ func TestSignup_ForeignTenantRefusalKeepsTheLegitimatePaths(t *testing.T) {
 		seedOrg(t, db, "lux")
 		status, env := signupReq(t, app, map[string]string{
 			"application": "conf", "organization": "lux",
-			"username": "member", "password": "correct horse battery staple",
+			"username": "member", "email": "member@example.com", "password": "correct horse battery staple",
 		})
 		if status == 200 && env["status"] == "ok" {
 			t.Fatalf("a shared app admitted a signup into lux by name: %v", env)

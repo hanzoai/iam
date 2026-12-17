@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"hanzo.ai/orm"
+
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A key works exactly as long as its holder may sign in. Suspending an account —
@@ -206,5 +208,34 @@ func TestHolderInRefusesABrandOrgToAPlainMember(t *testing.T) {
 	}
 	if got, err := HolderIn(ctx, db, h, "hanzo"); got.User != nil || Reason(err) != KeyOrgNotOpen {
 		t.Fatalf("plain member selecting hanzo: %+v %v, want refused as %s", got, err, KeyOrgNotOpen)
+	}
+}
+
+// A key is its holder's credential, so a holder who signs in with a wallet and has
+// not proven an address holds no working key until they do: the key of an account
+// the sign-in refuses must not be the way around it.
+func TestAKeyOfAnUnconfirmedWalletAccountWaitsForItsAddress(t *testing.T) {
+	ctx := context.Background()
+	db := memDB(t)
+	seedKeyUser(t, db, "acme", "alice", "", "")
+	seedKey(t, db, "acme", "default", "acme/alice", "pk-live-W", "sk-live-W")
+	w := orm.New[schema.Wallet](db)
+	w.Owner, w.User, w.Chain, w.Address = "acme", "alice", "evm", "0x00000000000000000000000000000000000000cc"
+	w.SetId("wallet-alice")
+	if err := w.CreateCtx(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := HolderByAccessKey(ctx, db, "sk-live-W")
+	if h.User != nil || Reason(err) != KeyHolderUnconfirmed {
+		t.Fatalf("a wallet account's key with no proven address = %+v %v, want refused as %s", h.User, err, KeyHolderUnconfirmed)
+	}
+	u, _ := GetUserByName(ctx, db, "acme", "alice")
+	u.Email, u.EmailVerified = "alice@acme.test", true
+	if err := u.UpdateCtx(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HolderByAccessKey(ctx, db, "sk-live-W"); err != nil {
+		t.Fatalf("the key after the address was proven: %v", err)
 	}
 }

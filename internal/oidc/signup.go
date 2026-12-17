@@ -208,51 +208,56 @@ func signupHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, msg)
 		}
 
+		// Every sign-up holds an address a code proved. There is no way to skip it: a
+		// username alone, an address nobody confirmed and an app that cannot send a
+		// code are each a refusal, because an account that never proved an address is
+		// one nobody can tell from a script.
 		email := store.NormalizeEmail(f.Email)
-		if email != "" {
-			if err := schema.ValidateEmail(email); err != nil {
-				return httpx.Err(c, err.Error())
-			}
-			// An address that already names an account is taken, and an address that
-			// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
-			// here, not a lookup failure, so it lands on the uniqueness message rather
-			// than reporting the store's broken invariant to a stranger.
-			switch existing, err := store.GetUserByEmail(ctx, db, f.Organization, email); {
-			case err == store.ErrEmailAmbiguous, existing != nil:
-				return httpx.Err(c, "email already exists")
-			case err != nil:
-				return httpx.Err(c, err.Error())
-			}
-			// And among the accounts registered in the application's org, which are no
-			// longer in the org just searched. Founding empties the org of exactly the
-			// accounts this is checking against, so without this the address reads as
-			// free the moment its owner moves out — the second person registers it, or
-			// the same person registers again at another of the org's applications, and
-			// then NEITHER account can sign in, because one address across two of one
-			// org's registrations names nobody.
-			switch existing, err := store.GetSignupByEmail(ctx, db, app.Organization, email); {
-			case err == store.ErrEmailAmbiguous, existing != nil:
-				return httpx.Err(c, "email already exists")
-			case err != nil:
-				return httpx.Err(c, err.Error())
-			}
-			// Where a code can reach the address, the address is proven or not taken.
-			// An account holding it unproven is one its owner can never have: they
-			// cannot register it again, a social sign-in will not adopt it, and the
-			// password is someone else's.
-			//
-			// Asked after the address is known to be free, so the first submit, which
-			// carries no code, already answers "email already exists": the person is
-			// sent to sign-in or recovery before a code goes to an address that has an
-			// account. The answer is the one a wrong code has always drawn, since the
-			// code is spent last.
-			//
-			// An invitation pinned to this address asks for the same proof whatever
-			// the application offers: the pin says who may take the seat, and an
-			// account that never proved the address would hold it unproven.
-			if f.Code == "" && (sendsCodes(app) || (invite != nil && invite.Email != "")) {
-				return httpx.Err(c, "the code sent to the email address is required")
-			}
+		if email == "" {
+			return httpx.Err(c, "an email address is required to sign up")
+		}
+		if err := schema.ValidateEmail(email); err != nil {
+			return httpx.Err(c, err.Error())
+		}
+		// An address that already names an account is taken, and an address that
+		// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
+		// here, not a lookup failure, so it lands on the uniqueness message rather
+		// than reporting the store's broken invariant to a stranger.
+		switch existing, err := store.GetUserByEmail(ctx, db, f.Organization, email); {
+		case err == store.ErrEmailAmbiguous, existing != nil:
+			return httpx.Err(c, "email already exists")
+		case err != nil:
+			return httpx.Err(c, err.Error())
+		}
+		// And among the accounts registered in the application's org, which are no
+		// longer in the org just searched. Founding empties the org of exactly the
+		// accounts this is checking against, so without this the address reads as
+		// free the moment its owner moves out — the second person registers it, or
+		// the same person registers again at another of the org's applications, and
+		// then NEITHER account can sign in, because one address across two of one
+		// org's registrations names nobody.
+		switch existing, err := store.GetSignupByEmail(ctx, db, app.Organization, email); {
+		case err == store.ErrEmailAmbiguous, existing != nil:
+			return httpx.Err(c, "email already exists")
+		case err != nil:
+			return httpx.Err(c, err.Error())
+		}
+		// Where a code can reach the address, the address is proven or not taken.
+		// An account holding it unproven is one its owner can never have: they
+		// cannot register it again, a social sign-in will not adopt it, and the
+		// password is someone else's.
+		//
+		// Asked after the address is known to be free, so the first submit, which
+		// carries no code, already answers "email already exists": the person is
+		// sent to sign-in or recovery before a code goes to an address that has an
+		// account. The answer is the one a wrong code has always drawn, since the
+		// code is spent last.
+		//
+		// An invitation pinned to this address asks for the same proof whatever
+		// the application offers: the pin says who may take the seat, and an
+		// account that never proved the address would hold it unproven.
+		if f.Code == "" {
+			return httpx.Err(c, "the code sent to the email address is required")
 		}
 
 		// The username. A caller that NAMES one gets exactly that name or a refusal —
@@ -304,19 +309,12 @@ func signupHandler(db orm.DB) zip.Handler {
 		// the one choosing this password. It is spent last, after every refusal that is
 		// about the request, so a person who mistyped their password does not also lose
 		// the code; a wrong code counts against the code like any other guess.
-		proven := false
-		if f.Code != "" {
-			if email == "" {
-				return httpx.Err(c, "a code proves an email address; none was given")
-			}
-			ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
-			if err != nil {
-				return httpx.Err(c, err.Error())
-			}
-			if !ok {
-				return httpx.Err(c, "the code is incorrect or has expired")
-			}
-			proven = true
+		ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
+		if err != nil {
+			return httpx.Err(c, err.Error())
+		}
+		if !ok {
+			return httpx.Err(c, "the code is incorrect or has expired")
 		}
 
 		// The invitation's seat is spent after the address code, so a mistyped code
@@ -342,7 +340,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			// THIS application, and only this code may say so.
 			Type:          "normal-user",
 			Application:   app.Name,
-			EmailVerified: proven,
+			EmailVerified: true,
 			// An invitation that carries admin, written by someone allowed to grant
 			// it (invitations.role), makes its redeemer the org's admin.
 			Admin: invite != nil && invite.Role == store.RoleAdmin,
@@ -434,20 +432,19 @@ func charter(ctx context.Context, db orm.DB, user *schema.User) (string, error) 
 	return "", err
 }
 
-// found derives the account's org name, founds it and moves the account in.
+// found names the account's org, founds it and moves the account in.
 func found(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
-	// personalOrgSlug caps its derivation at maxOrgSlug, and the walk appends to
-	// what it returns, so the base is trimmed to leave the suffix room. orgSlugFree
-	// refuses a slug over that bound, so an account whose address is merely long
-	// would otherwise walk past every candidate and be refused at the end of its
-	// signup, for a rule about a name it never chose.
-	base := personalOrgSlug(user.Name)
-	if room := maxOrgSlug - len(strconv.Itoa(nameAttempts)); len(base) > room {
-		base = base[:room]
-	}
-	slug, err := allocate(base, func(s string) (bool, error) { return orgSlugFree(ctx, db, s) })
+	// A person who founded an org of their own at the console (onboarding moves
+	// nobody) already has the org this would found: its key, its roster and its
+	// spend are there. Moving them into it is the whole of the founding.
+	slug, err := adopted(ctx, db, user)
 	if err != nil {
 		return "", err
+	}
+	if slug == "" {
+		if slug, err = derive(ctx, db, user); err != nil {
+			return "", err
+		}
 	}
 	out, err := provision(ctx, db, claim{
 		owner: user.Owner, name: user.Name,
@@ -457,6 +454,21 @@ func found(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
 		return "", err
 	}
 	return out.org, nil
+}
+
+// derive is the slug a new account's org is founded under, taken from the account
+// and never from a request.
+func derive(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
+	// personalOrgSlug caps its derivation at maxOrgSlug, and the walk appends to
+	// what it returns, so the base is trimmed to leave the suffix room. orgSlugFree
+	// refuses a slug over that bound, so an account whose address is merely long
+	// would otherwise walk past every candidate and be refused at the end of its
+	// signup, for a rule about a name it never chose.
+	base := personalOrgSlug(user.Name)
+	if room := maxOrgSlug - len(strconv.Itoa(nameAttempts)); len(base) > room {
+		base = base[:room]
+	}
+	return allocate(base, func(s string) (bool, error) { return orgSlugFree(ctx, db, s) })
 }
 
 // Charter founds the org a new account works in when app founds one for each
@@ -477,6 +489,98 @@ func Charter(ctx context.Context, db orm.DB, app *schema.Application, user *sche
 		return nil, err
 	}
 	return store.GetUserByName(ctx, db, org, user.Name)
+}
+
+// Settle is Charter for an account that is already made: one a founding
+// application registered and that never reached the org it founds for each of its
+// accounts. It returns the account where it then lives, and every other account
+// as it is.
+//
+// A signup is two writes, the account and then its org, and the store may fail
+// between them. Charter then deletes the account, but that is a third write, so
+// an account can be left in the application's own org: registered in `hanzo`,
+// working in no org of its own, billed from a personal wallet there. Settle is
+// asked wherever a person proves who they are, so the next time they do, the
+// founding that was owed them happens. It is Charter's own converge — an org the
+// person founded is adopted, a half-founded one resumes — so asking it twice is
+// asking it once.
+//
+// Only an account THIS application registered (SignupApplication names it) is
+// settled. A person an operator provisioned into the org, a staff member or a
+// machine, was never a signup, and an admin already holds the org they administer.
+func Settle(ctx context.Context, db orm.DB, app *schema.Application, user *schema.User) (*schema.User, error) {
+	if !stranded(app, user) {
+		return user, nil
+	}
+	if held, err := seatedAbove(ctx, db, user); err != nil || held {
+		return user, err
+	}
+	// found, not charter: charter deletes the account when the founding fails, which
+	// is owed an account made for this founding and never one a person already uses.
+	org, err := found(ctx, db, user)
+	if err != nil {
+		return user, err
+	}
+	settled, err := store.GetUserByName(ctx, db, org, user.Name)
+	if err != nil || settled == nil {
+		return user, err
+	}
+	return settled, nil
+}
+
+// seatedAbove reports whether the account holds an owner or admin seat in the org it
+// is registered in: whoever an operator seated there is not a customer who landed in
+// it, whatever the account's own flags say, and is not moved out.
+func seatedAbove(ctx context.Context, db orm.DB, user *schema.User) (bool, error) {
+	seats, err := store.MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return false, err
+	}
+	for _, m := range seats {
+		if m.Org == user.Owner && m.Role != store.RoleMember {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// stranded reports whether user is an account app registered and left in app's own
+// org, where a founding application puts nobody.
+func stranded(app *schema.Application, user *schema.User) bool {
+	return app != nil && user != nil &&
+		app.OrgChoiceMode == orgChoiceCreate &&
+		user.Owner != "" && user.Owner == app.Organization &&
+		user.SignupApplication == app.Name && user.Invitation == "" &&
+		!user.IsAdmin && !user.Machine() && !user.IsForbidden && !user.IsDeleted &&
+		!policy.IsReservedOrg(user.Owner)
+}
+
+// adopted names the org user founded for themselves and still owns, when there is
+// exactly one: a personal org, held by them alone as its owner. Two such orgs
+// name no one of them, so none is adopted.
+func adopted(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
+	seats, err := store.MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return "", err
+	}
+	var slug string
+	for _, m := range seats {
+		if m.Role != store.RoleOwner || m.Workspace != "" || m.Project != "" {
+			continue
+		}
+		org, err := store.GetOrganizationByName(ctx, db, m.Org)
+		if err != nil {
+			return "", err
+		}
+		if org == nil || !org.IsPersonal || org.Founder != user.Model.Id() {
+			continue
+		}
+		if slug != "" {
+			return "", nil
+		}
+		slug = org.Name
+	}
+	return slug, nil
 }
 
 // orgChoiceCreate is the application's declaration that a signup FOUNDS the

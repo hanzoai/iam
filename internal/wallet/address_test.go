@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"zap-proto.io/zip"
@@ -106,10 +107,17 @@ func TestWalletAccountAddsAPhoneAndSignsInByIt(t *testing.T) {
 		t.Fatalf("enable code sign-in: %v", err)
 	}
 
-	// The agent: a first-seen wallet makes the account and opens a session.
+	// The agent: a first-seen wallet makes the account, with the address a code
+	// proved, and opens a session.
+	const email = "agent@example.com"
+	if err := otp.Issue(tctx(), db, a.Organization, email, "203.0.113.9", nil, time.Now()); err != nil {
+		t.Fatalf("send a code to %s: %v", email, err)
+	}
 	ch := mintFor(t, app, "evm")
 	msg, sig := signWith(t, signer(t), ch, wc.ChainEVM, addr)
-	resp, m := jsonCall(t, app, "POST", PathVerify, body(a, wc.ChainEVM, addr, msg, sig), nil)
+	signup := body(a, wc.ChainEVM, addr, msg, sig)
+	signup["email"], signup["code"] = email, sent.code(t)
+	resp, m := jsonCall(t, app, "POST", PathVerify, signup, nil)
 	account := okData(t, resp.StatusCode, m)
 	if strings.HasPrefix(account, "hanzo/") {
 		t.Fatalf("premise: the wallet account %s was not founded into an org of its own", account)

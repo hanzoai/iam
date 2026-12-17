@@ -484,6 +484,9 @@ func approveDevice(c *zip.Ctx, db orm.DB, user *schema.User, userCode string) er
 	const refuse = "the user code is invalid or expired"
 
 	ctx := c.Context()
+	if err := RefuseUnconfirmed(ctx, db, user.Owner+"/"+user.Name); errors.Is(err, ErrEmailRequired) {
+		return httpx.ErrCode(c, err.Error(), CodeEmailRequired)
+	}
 	row, _ := lookDevice(ctx, db, user, userCode)
 	if row == nil {
 		return httpx.Err(c, refuse)

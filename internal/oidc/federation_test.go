@@ -753,7 +753,18 @@ func TestFederation_LinksAFoundedPasswordAccount(t *testing.T) {
 	}); env["status"] != "ok" {
 		t.Fatalf("signup: %v", env)
 	}
+	// A signup proves its address now. The account this exercises is one made before
+	// it did, which production still holds: a founded admin whose address was never
+	// verified, so that is how the row is put.
 	founded, err := store.GetUserByName(tctx(), db, "alice", "alice")
+	if err != nil || founded == nil {
+		t.Fatalf("signup left no account: %v", err)
+	}
+	founded.EmailVerified = false
+	if err := founded.UpdateCtx(tctx()); err != nil {
+		t.Fatal(err)
+	}
+	founded, err = store.GetUserByName(tctx(), db, "alice", "alice")
 	if err != nil || founded == nil || founded.EmailVerified || founded.PasswordHash == "" || !founded.IsAdmin {
 		t.Fatalf("premise: a founded admin with a password and an unverified address: %+v %v", founded, err)
 	}

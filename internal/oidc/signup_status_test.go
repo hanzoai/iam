@@ -92,7 +92,7 @@ func TestSignup_SuccessIsStill200(t *testing.T) {
 
 	status, env := signupReq(t, app, map[string]string{
 		"application": "conf", "organization": "hanzo",
-		"username": "newbie", "password": "correct horse battery staple",
+		"username": "newbie", "email": "newbie@example.com", "password": "correct horse battery staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("a successful signup answered %d, want 200 (env %v)", status, env)

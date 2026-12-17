@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 func capStore(t *testing.T) (orm.DB, login) {
 	t.Helper()
 	db := openTestDB(t)
+	useMail(t, db)
 	a := seed(t, db, opts{signup: true, orgChoice: "create"})
 	org, err := store.GetOrganizationByName(tctx(), db, a.Organization)
 	if err != nil || org == nil {
@@ -48,10 +50,19 @@ func capStore(t *testing.T) (orm.DB, login) {
 	}
 }
 
+var createSeq int64
+
 // create resolves wallet n, from ip, under c.
 func create(db orm.DB, in login, c Cap, ip string, n int, now time.Time) (signin, error) {
 	in.Cap = c
 	in.Client = netip.MustParseAddr(ip)
+	// Each wallet registers its own address, proven by a code IAM sent to it.
+	in.Email = fmt.Sprintf("wallet%d-%d@example.com", n, atomic.AddInt64(&createSeq, 1))
+	code, err := deliverTo(db, in.App.Organization, in.Email, now)
+	if err != nil {
+		return signin{}, err
+	}
+	in.Code = code
 	return resolve(tctx(), db, in, fmt.Sprintf("0x%040x", n), now)
 }
 
@@ -290,7 +301,7 @@ func signUp(t *testing.T, app *zip.App, a *schema.Application, hdr map[string]st
 	}
 	address := strings.ToLower(luxcrypto.PubkeyToAddress(k.PublicKey).Hex())
 	msg, sig := signWith(t, k, mintFor(t, app, "evm"), wc.ChainEVM, address)
-	b, _ := json.Marshal(body(a, wc.ChainEVM, address, msg, sig))
+	b, _ := json.Marshal(proved(t, app, a, body(a, wc.ChainEVM, address, msg, sig)))
 	req := httptest.NewRequest("POST", PathVerify, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	req.Host = host

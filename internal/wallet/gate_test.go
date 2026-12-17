@@ -105,7 +105,7 @@ func TestWallet_SignInOpensTheSession(t *testing.T) {
 
 	ch := mintFor(t, app, "evm")
 	msg, sig := signWith(t, signer(t), ch, wc.ChainEVM, addr)
-	b, _ := json.Marshal(body(a, wc.ChainEVM, addr, msg, sig))
+	b, _ := json.Marshal(proved(t, app, a, body(a, wc.ChainEVM, addr, msg, sig)))
 	req := httptest.NewRequest("POST", PathVerify, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	req.Host = host

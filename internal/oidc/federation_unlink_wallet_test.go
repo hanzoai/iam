@@ -18,6 +18,22 @@ import (
 // only the storage differs. These pin both halves: that the policy still
 // applies, and that the (chain, address) actually named is the one that goes.
 
+// seedConfirmed is seedUser for a person whose address a code proved: a wallet on
+// an account that holds no proven address signs in only once it confirms one, and
+// what these tests are about is unlinking, not that.
+func seedConfirmed(t *testing.T, db orm.DB, name, email, password string) {
+	t.Helper()
+	seedUser(t, db, name, email, password)
+	u, err := store.GetUserByName(context.Background(), db, "hanzo", name)
+	if err != nil || u == nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	u.EmailVerified = true
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // doUnlinkWallet posts an unlink naming a specific wallet.
 func doUnlinkWallet(t *testing.T, app *zip.App, bearer, owner, name, chain, address string) (int, map[string]any) {
 	t.Helper()
@@ -49,7 +65,7 @@ func walletsOf(t *testing.T, db orm.DB, owner, user string) []*schema.Wallet {
 func TestUnlinkWallet_RemovesTheOneNamed(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 	bindWallet(t, db, "hanzo", "alice", "solana", "SoLaNa1")
 
@@ -69,7 +85,7 @@ func TestUnlinkWallet_RemovesTheOneNamed(t *testing.T) {
 func TestUnlinkWallet_UnknownPairIsNotLinked(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 
 	access := accessTokenFor(t, app, "openid")
@@ -92,7 +108,7 @@ func TestUnlinkWallet_UnknownPairIsNotLinked(t *testing.T) {
 func TestUnlinkWallet_AddressIsMatchedAsStored(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "solana", "SoLaNa1")
 
 	access := accessTokenFor(t, app, "openid")
@@ -110,7 +126,7 @@ func TestUnlinkWallet_AddressIsMatchedAsStored(t *testing.T) {
 func TestUnlinkWallet_NamesTheWalletOrIsRefused(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 
 	access := accessTokenFor(t, app, "openid")
@@ -129,7 +145,7 @@ func TestUnlinkWallet_NamesTheWalletOrIsRefused(t *testing.T) {
 func TestUnlinkWallet_RefusedWhenItIsTheOnlyCredential(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 	// The token is minted while the password still exists; the account is
 	// stripped to the wallet alone afterwards, which is the state a
@@ -151,7 +167,7 @@ func TestUnlinkWallet_RefusedWhenItIsTheOnlyCredential(t *testing.T) {
 func TestUnlinkWallet_PermittedWhenAnotherWalletRemains(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xdef")
 	access := accessTokenFor(t, app, "openid")
@@ -170,8 +186,8 @@ func TestUnlinkWallet_PermittedWhenAnotherWalletRemains(t *testing.T) {
 func TestUnlinkWallet_CrossUserRefused(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
-	seedUser(t, db, "bob", "bob@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "bob", "bob@hanzo.ai", "pw")
 	bindWallet(t, db, "hanzo", "bob", "evm", "0xbob")
 
 	access := accessTokenFor(t, app, "openid") // signs in as alice
@@ -191,7 +207,7 @@ func TestUnlinkWallet_CrossUserRefused(t *testing.T) {
 func TestUnlinkWallet_IsNotGatedByTheProviderFlag(t *testing.T) {
 	app, db := newUnlinkServer(t)
 	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	seedConfirmed(t, db, "alice", "alice@hanzo.ai", "pw")
 	linkGitHub(t, db, "alice", "gh-alice", false)
 	bindWallet(t, db, "hanzo", "alice", "evm", "0xabc")
 

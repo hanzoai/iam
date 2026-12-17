@@ -224,9 +224,10 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 		Resource:            q.resource,
 		Session:             true,
 	})
-	if errors.Is(err, errAttended) {
-		// The application requires an interactive sign-in: the page asks for a
-		// credential, and a prompt=none client is told interaction_required.
+	if errors.Is(err, errAttended) || errors.Is(err, ErrEmailRequired) {
+		// The application requires an interactive sign-in, or the account owes an
+		// address only a person at the page can give: the page asks, and a
+		// prompt=none client is told interaction_required.
 		return "", errInteractionRequired
 	}
 	if err != nil {
