@@ -416,14 +416,23 @@ a refused one writes nothing. Both actions are `PlatformWritten`.
 ## SuperAdmin — one predicate, on the row
 
 `schema.User.SuperAdmin`: a PERSON (`!Machine()`) whose row's `owner` is
-`admin`. Nothing else answers it. The Guard sets `Principal.Sudo` from it when it
-loads the caller's row, and every gate reads `p.Sudo` or asks the row directly
-(assume/release, device approval across tenants, unlink, bootstrap's
-credential freeze, the registry push gate). `authz.Claims.Sudo` is the same rule
-read off a token: its home org is `orgs[0]`, which `store.MemberOrgRefs` opens
-with the row's `owner`, so the row and every token minted from it agree. The
-token shape is unchanged; the `owner` claim is the minting app's org and decides
-nothing.
+`admin` AND who holds the row's `IsAdmin`. Nothing else answers it. The Guard sets
+`Principal.Sudo` from it when it loads the caller's row, and every gate reads
+`p.Sudo` or asks the row directly (assume/release, device approval across
+tenants, unlink, bootstrap's credential freeze, the registry push gate).
+`authz.Claims.Sudo` (hanzoai/authz >= v1.10.49) is the same rule read off a token:
+its home org is `orgs[0]`, which `store.MemberOrgRefs` opens with the row's `owner`
+and the role `store.HomeRole` gives the row (`admin` with `IsAdmin`, `member`
+without), so the row and every token minted from it agree: a person of `admin`
+without the flag is minted `{admin, member}` and is no SuperAdmin in IAM, in cloud
+(`sdk.sudo` delegates to it) or in `groups` (`groupsOf` asks the same predicate).
+The `owner` claim is the minting app's org and decides nothing.
+- **A declaration never lowers a SuperAdmin.** `bootstrap` refuses (400) an upsert
+  of an admin-org row that holds the flag unless it states `isAdmin: true`; leaving
+  it out reads as false and used to strip the operator and void their tokens. The
+  users surface keeps the **last SuperAdmin** (`store.SuperAdmins`): demoting or
+  removing the only remaining one is 409 for anyone, a SuperAdmin included
+  (`users.Last` for the admin org has no Sudo exemption).
 
 - **A membership of `admin` confers nothing.** Not Sudo, and not `MemberOf`/
   `AdminOf("admin")` either (hanzoai/authz ≥ v1.10.42), so a brand org's user
@@ -486,6 +495,7 @@ invitation that carries the role, and an admin role on `/v1/iam/memberships`.
 | anyone, target in or org = `admin` | refused 403 (SuperAdmin only) | refused 403 |
 | admin of another org, plain member, application, machine | refused 403 | refused 403 |
 | last admin of X (store.Admins: live persons, flag or membership) | — | refused 409, unless SuperAdmin |
+| last SuperAdmin (store.SuperAdmins) | — | refused 409, whoever asks |
 
 Nobody raises their own flag. A request that states `user.isAdmin` is read
 for presence (`askedAdmin`): absent keeps the stored value, a stated value is
@@ -1931,6 +1941,14 @@ Money is not here. A person's wallet in the signup org (`hanzo`) is the ledger's
 pool (`store.BillingAccount`). A move therefore needs the balance carried, and that is
 cloud's: do not run `charter` for an account with a wallet before it is.
 
+**Settle waits for the carry.** IAM cannot read the books, so the host binds them
+(`server.BindLedger`, the shape of `BindBetaGate`): `Ledger.Holds(ctx, owner, name)`
+says whether the wallet holds cash, credit or a debt. `Settle` leaves an account
+where it is when the ledger says it holds anything, when it errors, and when no ledger
+is bound (fail closed: nobody is known to hold nothing); the first sign-in after
+`finance.Transfer` has carried the balance founds the org. cloud binds it in
+`apps/iam` over `finance_balance`. `charter` (the operator's) is unchanged.
+
 ## Restoring the customers archived out of `hanzo`, and carrying their money (2026-12-16, not yet applied)
 
 On 12-15 22:31 UTC an admin session set `isForbidden` on about 80 `hanzo` users through the API, two
@@ -2006,7 +2024,8 @@ the SAME account signs in, and a concurrent confirm is never overwritten),
 `interaction_required`), the refresh grant (400 `invalid_grant`; the refusal consumes
 nothing, so the SAME refresh token rotates once an address is proven),
 `federationMint`, `approveDevice`, and the API key resolver (`key_holder_unconfirmed`;
-the founder's default key included). No second credential exists: the wallet proof is
+the founder's default key included), and the password grant (400 `invalid_grant`, asked after
+the password so it is no oracle). No second credential exists: the wallet proof is
 the authentication. An account with no wallet is not asked: a password account with
 no address signs in as it did, and `PUT /v1/iam/address` is how it proves one.
 
