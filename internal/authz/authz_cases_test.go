@@ -411,10 +411,13 @@ func TestUserOwnerMaskIsRefused(t *testing.T) {
 		"user":     map[string]any{"owner": "admin", "name": "root", "isAdmin": true},
 		"password": "attacker-chosen",
 	}
+	// admin/root is a SuperAdmin, which the harness seeds with the flag set: the
+	// refused write leaves the row exactly as it was.
+	wasAdmin := h.userIsAdmin(t, "admin", "root")
 	if got := h.do(t, "PUT", "/v1/iam/users/admin/root", boss, hijack); got != http.StatusForbidden {
 		t.Fatalf("users update hijack of admin/root = %d, want 403", got)
 	}
-	if h.userIsAdmin(t, "admin", "root") {
+	if h.userIsAdmin(t, "admin", "root") != wasAdmin {
 		t.Fatal("update hijack flipped admin/root.isAdmin — privilege takeover via /users/update")
 	}
 }
