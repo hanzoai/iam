@@ -455,6 +455,12 @@ The `owner` claim is the minting app's org and decides nothing.
   that do not exist, the first of which a case-folding consumer (commerce, then)
   read as SuperAdmin. Census at the fix: 563 orgs, 506 account owners, all
   canonical; one leftover QA application serves `qa-final-1781575733@hanzo-qa.dev`.
+- **No new org name holds `--`.** `schema.Delimited` is asked where an org is
+  created (`organizations.Create`, `provision`), not by `OrgName`: cloud derives
+  `ml-<org>--<project>` and reads the first `--` as the delimiter, so a new org
+  `acme--foo` could read as org `acme`'s project `foo`. An org that already holds
+  `--` keeps its name and passes `OrgName` everywhere else; cloud refuses it a new
+  ML namespace (403). No write renames an org: `Update` finds by name and keeps it.
 - **A machine in `admin` is never SuperAdmin** — `User.Type` service-account or
   application. `admin/provisioner` is declared `type: service` in universe's
   provision document but the upsert writes it with no machine class, so it is a

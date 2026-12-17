@@ -148,6 +148,9 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	if schema.OrgName(org.Name) != nil {
 		return nil, zip.ErrBadRequest("an organization name is lowercase letters, digits and inner hyphens")
 	}
+	if err := schema.Delimited(org.Name); err != nil {
+		return nil, zip.ErrBadRequest(err.Error())
+	}
 	if schema.ReservedSlug(org.Name) {
 		return nil, zip.ErrBadRequest("\"" + org.Name + "\" is reserved")
 	}
