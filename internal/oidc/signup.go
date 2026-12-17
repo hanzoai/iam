@@ -515,6 +515,13 @@ func Settle(ctx context.Context, db orm.DB, app *schema.Application, user *schem
 	if held, err := seatedAbove(ctx, db, user); err != nil || held {
 		return user, err
 	}
+	// The wallet this account spends from is filed under the org it is leaving, and the
+	// org it is moved into spends its own pool. A move before the money is carried
+	// leaves the balance where its owner can no longer spend it, so an account whose
+	// wallet holds anything waits for the ledger to carry it.
+	if held, err := holdsMoney(ctx, user); err != nil || held {
+		return user, err
+	}
 	// found, not charter: charter deletes the account when the founding fails, which
 	// is owed an account made for this founding and never one a person already uses.
 	org, err := found(ctx, db, user)
