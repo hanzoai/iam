@@ -148,9 +148,8 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	// subject_token that already names an actor (as(), an impersonation) keeps
 	// it, so an exchange never sheds who acted.
 	// An impersonated subject_token stays impersonated: the operator rides forward
-	// in `act` beside `imp`, and the new token dies no later than the one it was
-	// exchanged for. An exchange is never how an impersonation sheds its mark or
-	// its clock.
+	// in `act` beside `imp`. An exchange is never how an impersonation sheds its
+	// mark.
 	id.Act = cmp.Or(claims.Act, clientActor(clientApp))
 	actor := ""
 	if claims.Imp {
@@ -161,9 +160,15 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		id.Imp = true
 		ttl = min(ttl, impersonationTTL)
-		if claims.ExpiresAt != nil {
-			ttl = min(ttl, claims.ExpiresAt.Sub(now))
+	}
+	// A token somebody else holds for the subject (`act`, `imp`) keeps its clock:
+	// the new token dies no later than the one it was exchanged for, so exchanging
+	// it again never renews it. One that names no expiry is refused.
+	if claims.Imp || claims.Act != nil {
+		if claims.ExpiresAt == nil {
+			return tokenError(c, 400, "invalid_grant", "a token held for someone else names no expiry")
 		}
+		ttl = min(ttl, claims.ExpiresAt.Sub(now))
 	}
 	access, err := signer.SignUserToken(id, owner, aud, clientApp.ClientId, scope, ttl, now)
 	if err != nil {
