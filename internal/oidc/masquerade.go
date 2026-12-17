@@ -5,6 +5,7 @@ package oidc
 
 import (
 	"context"
+	"errors"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -177,6 +178,9 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 	ttl := appTTL(app)
 	now := nowFunc()
 	access, err := signer.SignUserToken(id, user.Owner, audienceOf(claims, app), app.ClientId, claims.Scope, ttl, now)
+	if errors.Is(err, errReservedScope) {
+		return httpx.Bad(400, "read:admin and write:admin are granted only to the platform's own applications", "invalid_scope"), nil
+	}
 	if err != nil {
 		return httpx.Bad(500, "server_error", ""), nil
 	}

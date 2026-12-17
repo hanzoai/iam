@@ -933,6 +933,9 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 		return nil, err
 	}
 	s.trail = tokenTrail(ctx, db, at)
+	if app.Platform {
+		s.platform = app
+	}
 	return s, nil
 }
 
@@ -966,6 +969,9 @@ func mintError(c *zip.Ctx, err error) error {
 	}
 	if errors.Is(err, ErrImpersonation) {
 		return tokenError(c, 400, "invalid_grant", "the impersonation is no longer permitted")
+	}
+	if errors.Is(err, errReservedScope) {
+		return tokenError(c, 400, "invalid_scope", "read:admin and write:admin are granted only to the platform's own applications")
 	}
 	return tokenError(c, 500, "server_error", "")
 }

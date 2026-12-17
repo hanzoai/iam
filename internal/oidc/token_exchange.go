@@ -159,7 +159,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	access, err := signer.SignUserToken(id, owner, aud, clientApp.ClientId, scope, ttl, now)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return mintError(c, err)
 	}
 
 	row := &schema.Token{

@@ -45,9 +45,10 @@ const (
 )
 
 type rig struct {
-	app *zip.App
-	key *rsa.PrivateKey
-	db  orm.DB
+	app   *zip.App
+	key   *rsa.PrivateKey
+	db    orm.DB
+	scope string // the scope claim bearer signs, none when empty
 }
 
 func newRig(t *testing.T) *rig {
@@ -103,14 +104,18 @@ func (r *rig) post(t *testing.T, path, sub, body string) (int, string) {
 // issued to — the application the re-scoped token is minted under.
 func (r *rig) bearer(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	claims := jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id",
 		"sub": sub,
 		"azp": clientID,
 		"aud": clientID,
 		"iat": time.Now().Add(-time.Minute).Unix(),
 		"exp": time.Now().Add(time.Hour).Unix(),
-	})
+	}
+	if r.scope != "" {
+		claims["scope"] = r.scope
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = kid
 	s, err := tok.SignedString(r.key)
 	if err != nil {
@@ -196,6 +201,18 @@ func TestAssume_operatorKeepsTheirOwnIdentity(t *testing.T) {
 	// decides SuperAdmin on (authz.Claims.Sudo reads orgs[0]).
 	if orgs := orgsIn(claims); len(orgs) == 0 || orgs[0] != policy.AdminOrg {
 		t.Fatalf("orgs=%v, want %s first", orgs, policy.AdminOrg)
+	}
+}
+
+// A presented token naming write:admin is re-minted only under a platform
+// application; under any other the step in is refused 400 invalid_scope, never a
+// server error.
+func TestAssume_reservedScopeUnderAnotherApplicationIsInvalidScope(t *testing.T) {
+	r := newRig(t)
+	r.scope = "openid write:admin"
+	status, body := r.post(t, assume, "admin/z", `{"org":"acme"}`)
+	if status != 400 || !strings.Contains(body, `"invalid_scope"`) {
+		t.Fatalf("status=%d body=%s, want 400 invalid_scope", status, body)
 	}
 }
 

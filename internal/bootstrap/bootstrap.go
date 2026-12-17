@@ -403,7 +403,7 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 // unwritten answers an application the store refused: the declaration's own
 // fault by name, anything else as the store's.
 func unwritten(err error) *reply {
-	if errors.Is(err, schema.ErrUnconfined) {
+	if errors.Is(err, schema.ErrUnconfined) || errors.Is(err, schema.ErrScopeName) {
 		return refuse(400, err.Error())
 	}
 	return refuse(500, "server_error")

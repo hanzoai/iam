@@ -209,12 +209,15 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		}
 		before := s.Skipped["applications"]
 		if err := upsert[schema.Application](ctx, db, a.Owner, a.Name, a, s, "applications"); err != nil {
+			if refused(s, owner+"/"+a.Name, err) {
+				continue
+			}
 			return s, err
 		}
 		// Existing row: re-apply the DECLARED policy so init_data.json is converging
 		// state rather than a one-shot bootstrap.
 		if s.Skipped["applications"] > before {
-			if err := reconcileApp(db, owner+"/"+a.Name, data.appDeclared, s); err != nil {
+			if err := reconcileApp(db, owner+"/"+a.Name, data.appDeclared, s); err != nil && !refused(s, owner+"/"+a.Name, err) {
 				return s, err
 			}
 		}
@@ -222,10 +225,26 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 			platform[owner+"/"+a.Name] = true
 		}
 	}
-	if err := markPlatform(ctx, db, platform); err != nil {
+	if err := markPlatform(ctx, db, platform, s); err != nil {
 		return s, err
 	}
 	return s, nil
+}
+
+// refused records the application id in s.Refused and reports true when err is
+// the row hook refusing a scope name that is not one RFC 6749 §3.3 scope-token
+// (schema.ErrScopeName). The row stays as stored and the seed goes on: one
+// application's stored names do not stop the declared policy reaching every
+// other. Any other error is not this one and is returned by the caller.
+func refused(s *Summary, id string, err error) bool {
+	if !errors.Is(err, schema.ErrScopeName) {
+		return false
+	}
+	for u := errors.Unwrap(err); u != nil && u != schema.ErrScopeName; u = errors.Unwrap(u) {
+		err = u
+	}
+	s.Refused = append(s.Refused, id+": "+err.Error())
+	return true
 }
 
 // markPlatform makes the platform's own applications exactly the ones this file
@@ -233,7 +252,7 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 // and every other row — one the file stopped declaring, or one it declares under
 // an ordinary org, whose admin can write it — is unmarked. Only this file says
 // which applications are the platform's.
-func markPlatform(ctx context.Context, db orm.DB, platform map[string]bool) error {
+func markPlatform(ctx context.Context, db orm.DB, platform map[string]bool, s *Summary) error {
 	apps, err := orm.TypedQuery[schema.Application](db).GetAll(ctx)
 	if err != nil && !errors.Is(err, orm.ErrNotFound) {
 		return fmt.Errorf("seed: list applications: %w", err)
@@ -253,7 +272,7 @@ func markPlatform(ctx context.Context, db orm.DB, platform map[string]bool) erro
 			}
 			fresh.Platform = want
 			return fresh.UpdateCtx(ctx)
-		}); err != nil {
+		}); err != nil && !refused(s, app.Owner+"/"+app.Name, err) {
 			return fmt.Errorf("seed: mark application %s/%s: %w", app.Owner, app.Name, err)
 		}
 	}
