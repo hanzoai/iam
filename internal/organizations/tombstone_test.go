@@ -122,8 +122,9 @@ func TestDelete_crossOrgProviderLinksAreRemoved(t *testing.T) {
 }
 
 // An application linking the org's provider whose stored scope names cannot be
-// written again keeps its link, so the delete is refused 409 and the org stays;
-// once the application is corrected the same delete removes the link.
+// written again keeps its link, so the delete is refused 409 before anything is
+// removed: the org, its provider and rows, and every other application's link
+// stay. Once the application is corrected the same delete removes the links.
 func TestDelete_refusedWhileAProviderLinkCannotBeRemoved(t *testing.T) {
 	db := freshDB(t)
 	api := organizations.NewOrganizationAPI(db)
@@ -133,10 +134,13 @@ func TestDelete_refusedWhileAProviderLinkCannotBeRemoved(t *testing.T) {
 	seedRow(t, db, "widgets/okta", func(r *schema.Provider) {
 		r.Owner, r.Name, r.Type, r.ClientId = "widgets", "okta", "Okta", "victim-client"
 	})
-	seedRow(t, db, "acme/portal", func(r *schema.Application) {
-		r.Owner, r.Name, r.Organization = "acme", "portal", "acme"
-		r.Providers = []*schema.ProviderItem{{Owner: "widgets", Name: "okta", CanSignIn: true}}
-	})
+	seedRow(t, db, "widgets/join-1", func(r *schema.Invitation) { r.Owner, r.Name = "widgets", "join-1" })
+	for _, name := range []string{"good", "portal", "zed"} {
+		seedRow(t, db, "acme/"+name, func(r *schema.Application) {
+			r.Owner, r.Name, r.Organization = "acme", name, "acme"
+			r.Providers = []*schema.ProviderItem{{Owner: "widgets", Name: "okta", CanSignIn: true}}
+		})
+	}
 	app, err := orm.Get[schema.Application](db, "acme/portal")
 	if err != nil {
 		t.Fatal(err)
@@ -153,14 +157,55 @@ func TestDelete_refusedWhileAProviderLinkCannotBeRemoved(t *testing.T) {
 	if _, err := orm.Get[schema.Organization](db, "admin/widgets"); err != nil {
 		t.Fatalf("the org went with a link left standing: %v", err)
 	}
+	if _, err := orm.Get[schema.Provider](db, "widgets/okta"); err != nil {
+		t.Fatalf("the org's provider went before the refusal: %v", err)
+	}
+	if _, err := orm.Get[schema.Invitation](db, "widgets/join-1"); err != nil {
+		t.Fatalf("the org's rows went before the refusal: %v", err)
+	}
+	for _, name := range []string{"good", "zed"} {
+		if other, _ := orm.Get[schema.Application](db, "acme/"+name); len(other.Providers) != 1 {
+			t.Fatalf("acme/%s was unlinked before the refusal: %v", name, other.Providers)
+		}
+	}
 	app, _ = orm.Get[schema.Application](db, "acme/portal")
 	app.Scopes = []*schema.ScopeItem{{Name: "read:repository"}}
 	if err := app.UpdateCtx(ctx); err != nil {
 		t.Fatal(err)
 	}
 	deleteOrg(t, api, "widgets")
-	if app, _ = orm.Get[schema.Application](db, "acme/portal"); len(app.Providers) != 0 {
-		t.Fatalf("acme/portal still links %v", app.Providers)
+	for _, name := range []string{"good", "portal", "zed"} {
+		if app, _ = orm.Get[schema.Application](db, "acme/"+name); len(app.Providers) != 0 {
+			t.Fatalf("acme/%s still links %v", name, app.Providers)
+		}
+	}
+}
+
+// The org's own applications go with it, so one the row hooks would refuse to
+// write does not stop its deletion: it is removed, never written.
+func TestDelete_ownApplicationIsRemovedNotWritten(t *testing.T) {
+	db := freshDB(t)
+	api := organizations.NewOrganizationAPI(db)
+	ctx := context.Background()
+	put(t, db, "widgets")
+	seedRow(t, db, "widgets/okta", func(r *schema.Provider) {
+		r.Owner, r.Name, r.Type, r.ClientId = "widgets", "okta", "Okta", "client"
+	})
+	seedRow(t, db, "widgets/portal", func(r *schema.Application) {
+		r.Owner, r.Name, r.Organization = "widgets", "portal", "widgets"
+		r.Providers = []*schema.ProviderItem{{Owner: "widgets", Name: "okta", CanSignIn: true}}
+	})
+	app, err := orm.Get[schema.Application](db, "widgets/portal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Scopes = []*schema.ScopeItem{{Name: "read:repository "}}
+	if _, err := db.Put(ctx, app.Key(), app); err != nil {
+		t.Fatal(err)
+	}
+	deleteOrg(t, api, "widgets")
+	if _, err := orm.Get[schema.Application](db, "widgets/portal"); !errors.Is(err, orm.ErrNotFound) {
+		t.Fatalf("widgets/portal outlived its org: %v", err)
 	}
 }
 

@@ -391,10 +391,10 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 		}
 	}
 	if err := store.ForgetOrg(ctx, h.DB, existing.Name); err != nil {
-		// An application linking the org's providers whose stored scope names are
-		// not scope-tokens cannot be written, so it keeps the link; the org stays
-		// until that application is corrected and the delete is asked again.
-		if errors.Is(err, schema.ErrScopeName) {
+		// An application linking the org's providers that the row hooks refuse to
+		// write keeps the link, and nothing is removed (store.ForgetOrg); the org
+		// stays until that application is corrected and the delete is asked again.
+		if errors.Is(err, schema.ErrScopeName) || errors.Is(err, schema.ErrUnconfined) {
 			return nil, zip.ErrConflict(err.Error())
 		}
 		return nil, zip.ErrInternal(err.Error())

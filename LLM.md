@@ -2161,7 +2161,11 @@ registration and the seed all meet it. A stored name outside the grammar grants
 nothing beyond its trimmed form (`grantable` trims, then skips a non-token), and
 the row is writable again once it is corrected. Until then the seed records the
 row in `Summary.Refused` and goes on, and deleting an org whose provider that row
-links answers 409, leaving the org in place.
+links answers 409 before anything is removed (`store.ForgetOrg` unlinks other
+orgs' applications first, after asking each the row hooks). One seed write fails
+open: `markPlatform` cannot unmark such a row the file stopped declaring, so it
+stays `platform: true` (named in `Summary.Refused`) until the row is corrected or
+a SuperAdmin clears the flag.
 
 ## Moving the platform issuer: IAM_ACCEPTED_ISSUERS
 `IAM_ACCEPTED_ISSUERS` is a comma list of https origins (`https://hanzo.id,https://hanzo.ai`):
