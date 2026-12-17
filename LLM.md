@@ -363,7 +363,9 @@ token that comes back are the operator's own, and the tenant is named beside the
 in `assumed`, so every act downstream is attributed to the operator and metering
 bills them. `release` is the same mint with nothing assumed. The application,
 audience and signing cert are the presented token's, so the answer replaces that
-token. Signing in AS a person exists too, since 2026-10 and by owner decision, as
+token. Both refuse (403) a token that names an actor (`act`: an impersonation, an
+exchange, as()): re-scoping one would hand back the operator's own token without
+the actor and on a fresh clock. Signing in AS a person exists too, since 2026-10 and by owner decision, as
 a separate act with its own marks: see "Impersonation" below.
 
 **The tenant is reached through the switch that already exists.** The assumed org
@@ -604,7 +606,7 @@ reserved org. Reason non-empty (recorded up to 512 bytes).
 **Contained.**
 - Authority is the TARGET's. `sub`, `orgs` and the Guard's principal resolve from
   the target row, and an `imp` principal is never `Sudo`. Nothing of the operator's
-  rides along — the opposite of `assume`, which refuses an `imp` bearer.
+  rides along — the opposite of `assume`, which refuses an `imp` or `act` bearer.
 - It READS IAM and never WRITES it. The Guard answers any non-GET with an `imp`
   bearer 403, and `callerOf`/`callerFrom` — every self-service write: password,
   passkey, linked sign-ins, unlink, onboard, profile, preferences, consent, terms —
