@@ -224,9 +224,10 @@ func buildHeldFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time
 	return list, nil
 }
 
-// mfaChallengeHandler non-destructively inspects an active KindMfa or
-// KindFederation challenge from the __Host-hanzo_challenge cookie and returns
-// { kind, factors } with preferred-first ordering, sent status, and masked hints.
+// mfaChallengeHandler reads the second step a held sign-in is waiting on,
+// from the challenge cookie the sign-in page holds: its kind, and the factors
+// it may be answered with — preferred first, each saying whether a code is
+// already out and showing a masked destination. It changes nothing.
 func mfaChallengeHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		c.SetHeader("Cache-Control", "no-store")
@@ -247,9 +248,9 @@ func mfaChallengeHandler(db orm.DB) zip.Handler {
 	}
 }
 
-// mfaSendHandler issues an on-demand OTP for an offered delivered factor (sms | email)
-// on an active KindMfa or KindFederation challenge using strictly the server-resolved
-// destination, respecting otp.ErrTooSoon.
+// mfaSendHandler sends a one-time code for one of the held sign-in's
+// delivered factors (sms or email), to the destination on file and nowhere
+// else. Asked again too soon, it refuses rather than send twice.
 func mfaSendHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		c.SetHeader("Cache-Control", "no-store")

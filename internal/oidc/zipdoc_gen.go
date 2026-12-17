@@ -67,6 +67,9 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/login/factors", zip.Doc{
 		Description: "Lists the factors a held sign-in may be answered with, which\nof them has a code out, and a masked destination for each. A page that did not\nhold the sign-in itself — the one a browser lands on after signing in with another\nidentity provider — has no other way to learn them.",
 	})
+	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/mfa/challenge", zip.Doc{
+		Description: "Reads the second step a held sign-in is waiting on, from the challenge cookie the sign-in page holds: its kind, and the factors it may be answered with — preferred first, each saying whether a code is already out and showing a masked destination. It changes nothing.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/oauth/authorize", zip.Doc{
 		Description: "Starts a sign-in — the address you send a browser to, and the\nbeginning of every OAuth and OpenID Connect flow.\n\nIf the person is ALREADY signed in here, it does not ask them again: it\nreturns them to the application with a one-time code and they never see this\npage. When SEVERAL people are signed in on the browser and the request names\nnone of them, it asks which one, with the account chooser. Otherwise it shows\nthe right way to sign in for the application they are signing in to, or hands\noff to another identity provider if that is what they pick.\n\nA client can say what it wants with `prompt`: `none` means answer without any\nscreen at all — with the code if a session exists, with an error if not\n(`account_selection_required` when several accounts are signed in and none is\nnamed), but never with a page; `login` means ask for the password again even if\na session exists; `select_account` means let the person choose among the\naccounts signed in on this browser, or sign in to another. `login_hint` names\nwhich of those accounts the request is for.\n\nIt returns only to an address the application has registered. That check\nhappens before anything else, so a request naming an unregistered address is\nrefused where the person can see it rather than being bounced onwards.",
 	})
@@ -143,6 +146,9 @@ func init() {
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/callback", zip.Doc{
 		Description: "Completes the round-trip: it resolves and burns the\nsingle-use transaction (checking expiry + browser binding), exchanges and\nverifies the IdP response, links or provisions the local user, and mints the\niam authorization code the relying party expects — then redirects to the\noriginal redirect_uri with code + state. A redirect provider's reply is read\nfrom the query of its GET. A form_post provider's POST is answered with a 303\nto a GET of this address naming a single-use handoff that holds the reply, and\nthat GET finishes the sign-in.",
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
+		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/device", zip.Doc{
 		Description: "Starts a sign-in on a device with no browser and no keyboard —\na TV, a CLI, a headless box. It returns a short code to show the person and\nthe address to send them to on a phone or laptop.\n\nNothing is granted until a human approves it there; until then the code is\njust a pending request.",
