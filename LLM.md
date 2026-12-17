@@ -1931,6 +1931,38 @@ Money is not here. A person's wallet in the signup org (`hanzo`) is the ledger's
 pool (`store.BillingAccount`). A move therefore needs the balance carried, and that is
 cloud's: do not run `charter` for an account with a wallet before it is.
 
+## Restoring the customers archived out of `hanzo`, and carrying their money (2026-12-16, not yet applied)
+
+On 12-15 22:31 UTC an admin session set `isForbidden` on about 80 `hanzo` users through the API, two
+seconds apart, and at 05:52 and 06:18 UTC on 12-16 the rows were soft-deleted (`deleted = true`) and
+nothing was audited. 70 of the 83 are customers or test accounts with no live account elsewhere and
+are to be restored into personal orgs of their own. The other 13 are not: 6 have a live account
+elsewhere (a2, aworring98, francomichetti, valerypetrov, ai, ryan), 4 are service accounts and 3 are
+staff (lecce, studio-img-57842, postiz-e2e). The orm cannot read a soft-deleted row (probed), so the
+un-archive is a datastore write and the founding that follows is the API's:
+
+1. **Restore** (one transaction, in the `hanzo` database; keep `select * ... into` a backup of the 70
+   rows first): `update _entities set deleted = false, data = data - 'isForbidden' - 'isDeleted'
+   where kind = 'users' and deleted and data->>'owner' = 'hanzo' and updated_at between
+   '2026-12-16 05:50+00' and '2026-12-16 06:30+00' and data->>'name' not in (<the 13 names>)`; expect
+   70 rows. Reverse: the same update setting both flags back.
+2. **Found each one's org** with `POST /v1/iam/charter {owner:"hanzo", name, dryRun:true}` and then
+   without `dryRun`, as a SuperAdmin on a platform application's token. 15 of the 70 own a personal
+   org already and are moved into it; 59 get a new one with a default key. Verified on a copy of the
+   production rows: all 70 leave `hanzo`, ids and emails unchanged, 22 keys and 12 tokens carried
+   (plus 59 new default keys), no error. An account holding a key FILED in `hanzo` is refused (409)
+   until the key is re-filed.
+3. **Carry the money** with `POST /v1/billing/transfer` (SuperAdmin; `finance.Transfer`, hanzoai/cloud
+   179a4273 and 92a97119), one call per wallet, `ref` `carry:hanzo/<name>`, source org `hanzo`,
+   source subject `hanzo/<name>`, destination the person's org and an empty subject (the pool):
+   wec324 199.993897001, jonathonmjennings2 195.000000000, studio-a1-cb3733 4.890000000; and the ones
+   whose person is live elsewhere: valerypetrov 10 (org valerypetrov), francomichetti 5 (org
+   francomichetti05), and aworring98@gmail.com 60 (subject `hanzo/aworring98@gmail.com`, destination
+   to be chosen: two live accounts hold that address). Reconcile after: each source reads 0, each
+   destination reads exactly the amount, and `transfer:*` nets to zero across the two books. The four
+   active subscriptions keyed to `hanzo/aworring98@gmail.com` in commerce are re-pointed by commerce,
+   not here.
+
 ## Every account holds an address a code proved (owner decision 2026-12-16)
 
 A sign-up has no way to skip an email, and a wallet is no exception.
