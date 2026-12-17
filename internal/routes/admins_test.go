@@ -273,6 +273,34 @@ func TestLastAdminStays(t *testing.T) {
 	}
 }
 
+// The platform is never left without a SuperAdmin. A SuperAdmin may take any admin
+// from anyone, but the last one of the admin org is not taken, not by demoting
+// themselves and not by deleting themselves: nobody is left to raise another, and a
+// declaration cannot (it grants admin only to an account it creates).
+func TestLastSuperAdminStays(t *testing.T) {
+	h := newHarness(t)
+	root := h.token(t, "admin/root")
+	const path = "/v1/iam/users/admin/root"
+	if status, body := h.write(t, root, "PUT", path, `{"user":{"owner":"admin","name":"root","isAdmin":false}}`, ""); status != 409 {
+		t.Fatalf("the last SuperAdmin demoting themselves = %d %s, want 409", status, body)
+	}
+	if status, body := h.write(t, root, "DELETE", path, "", ""); status != 409 {
+		t.Fatalf("the last SuperAdmin removing themselves = %d %s, want 409", status, body)
+	}
+	if u := h.stored(t, "admin", "root"); u == nil || !u.SuperAdmin() {
+		t.Fatalf("a refused change touched the last SuperAdmin: %+v", u)
+	}
+
+	// With a second one, either may go; the remaining one is then the last.
+	seedUser(t, h.db, "admin", "ops", true)
+	if status, body := h.write(t, root, "PUT", "/v1/iam/users/admin/ops", `{"user":{"owner":"admin","name":"ops","isAdmin":false}}`, ""); status != 200 {
+		t.Fatalf("demoting one of two SuperAdmins = %d %s, want 200", status, body)
+	}
+	if status, body := h.write(t, root, "PUT", path, `{"user":{"owner":"admin","name":"root","isAdmin":false}}`, ""); status != 409 {
+		t.Fatalf("demoting the SuperAdmin that is now the last = %d %s, want 409", status, body)
+	}
+}
+
 // A revoke takes effect now. carol is made an admin and holds a token; once she
 // is demoted that token, her refresh grants and her sessions are gone, and only a
 // token minted after the demotion works.

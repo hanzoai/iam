@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -110,6 +111,25 @@ func LockOrg(ctx context.Context, db orm.DB, org string) error {
 		return nil
 	}
 	return err
+}
+
+// SuperAdmins lists the live people who are SuperAdmins, as "<owner>/<name>": the
+// accounts of the admin org that hold its admin flag (schema.User.SuperAdmin). A
+// membership of the admin org held from elsewhere is not one, so it is not counted.
+// A forbidden or deleted account holds the flag and signs in nowhere, so it leaves
+// nobody to run the platform and is not counted either.
+func SuperAdmins(ctx context.Context, db orm.DB) ([]string, error) {
+	rows, err := orm.TypedQuery[schema.User](db).Filter("Owner=", policy.AdminOrg).Filter("IsAdmin=", true).GetAll(ctx)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return nil, err
+	}
+	var out []string
+	for _, u := range rows {
+		if u != nil && u.SuperAdmin() && !u.IsForbidden && !u.IsDeleted {
+			out = append(out, u.Owner+"/"+u.Name)
+		}
+	}
+	return out, nil
 }
 
 // Admins lists the live people who administer org, as "<owner>/<name>": accounts
