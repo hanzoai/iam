@@ -11,7 +11,8 @@ import (
 	"hanzo.ai/iam/pkg/store"
 )
 
-// The mint answers a DIRECT call, not only an HTTP one.
+// The mint answers a DIRECT call, not only an HTTP one, and names the
+// application that minted in `act`.
 //
 // Every other test of this path drives it through issueUserTokenHandler, which
 // proves the shim and the mint together. The embedding host calls the mint with
@@ -37,6 +38,18 @@ func TestMintUserTokenAnswersACallerWithNoRequest(t *testing.T) {
 	}
 	if strings.Count(access, ".") != 2 {
 		t.Errorf("access = %q — a signed JWT has two dots", access)
+	}
+	// The host proved itself, not the person, so the application is named in
+	// `act` and the token lives at most an hour.
+	claims, err := verifyToken(ctx, db, access)
+	if err != nil {
+		t.Fatalf("the minted token does not verify: %v", err)
+	}
+	if claims.Act == nil || claims.Act.Sub != app.GetId() || claims.Act.Name != "console" || claims.Imp {
+		t.Errorf("act/imp = %+v/%v, want the minting application %s", claims.Act, claims.Imp, app.GetId())
+	}
+	if ttl > asMaxTTL {
+		t.Errorf("ttl = %v, past the acted mint's ceiling %v", ttl, asMaxTTL)
 	}
 
 	// A credential nobody recorded is a credential nobody can revoke.

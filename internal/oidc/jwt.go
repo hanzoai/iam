@@ -116,7 +116,8 @@ type Claims struct {
 	// object a resource server reads to see WHO acted for the subject, kept
 	// distinct from the subject the token authorizes. It attributes; it never
 	// authorizes — authority is the subject's. Absent on every ordinary token.
-	// An exchange carries it forward only from an impersonated subject_token.
+	// An exchange names the exchanging client, or carries the operator forward
+	// from an impersonated subject_token.
 	Act *Actor `json:"act,omitempty"`
 	// Imp marks an IMPERSONATED token: a platform operator signed in as the
 	// subject, named in Act. A client shows a banner on it; a resource server
@@ -205,8 +206,8 @@ type Identity struct {
 	Wallets []schema.WalletRef
 	DID     string
 	// Act and Imp are who is ACTING for this identity, when it is not the
-	// person: an operator impersonating them (Imp). Nil and false for a person
-	// acting as themselves.
+	// person: an operator impersonating them (Imp), or the client that exchanged
+	// their token. Nil and false for a person acting as themselves.
 	Act *Actor
 	Imp bool
 }
@@ -427,7 +428,6 @@ func (s *Signer) SignUserToken(id Identity, owner, aud, azp, scope string, ttl t
 // obtained directly, while `act` names, separately, the org key that acted for
 // them. `azp` records the party the token is authorized to; scope is empty (an
 // as() token carries the user's full authority, narrowed only by its short life).
-// SignUserToken stays act-less, so token exchange is unchanged.
 func (s *Signer) SignAct(id Identity, owner, aud, azp string, act Actor, ttl time.Duration, now time.Time) (string, error) {
 	if s == nil {
 		return "", errors.New("jwt: nil signer")

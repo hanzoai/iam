@@ -617,7 +617,10 @@ reserved org. Reason non-empty (recorded up to 512 bytes).
   the issuer would outlive the token and carry no mark. `PlatformBearer` already
   refuses any token with `act`.
 - An RFC 8693 exchange of an `imp` subject_token carries `act`/`imp` forward and
-  dies no later than its subject.
+  dies no later than its subject. Every other exchange names an actor too: the
+  subject_token's own `act` (as()), else the exchanging client. The in-process
+  mint (`pkg/mint`, `MintUserToken`) is tokens/issue's acted mint: the application
+  in `act`, at most an hour.
 - It does not chain: an `imp` bearer is refused at `/v1/iam/impersonate`.
 
 **Visible.** `act` and `imp` ride both tokens, UserInfo and introspection;

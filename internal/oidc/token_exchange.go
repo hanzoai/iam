@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,9 @@ import (
 // A trusted, allow-listed confidential client presents a `subject_token`
 // identifying the end user it acts for and receives a fresh access token bound to
 // that user and re-scoped (RFC 8707 `resource`/`audience`) to a downstream
-// resource server — indistinguishable from a token the user obtained directly, so
-// a BFF can forward it and the resource server scopes on the validated `owner`.
+// resource server, which scopes on the validated `owner`. The token names the
+// exchanging client in `act` (or the subject_token's own actor), so it is never
+// taken for one the person holds themselves.
 //
 // It reuses the same red-hardened controls as the other on-behalf-of primitives:
 // the mint allow-list is matched by the globally-unique clientId ONLY, acting for
@@ -140,10 +142,16 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	scope := forgeScoped(clientApp, param(c, "scope"))
 	id := identityOf(ctx, db, user) // the ONE user→claims resolution
+	// The exchanging client acts for the subject (RFC 8693 §4.1), so it is named
+	// in `act`: whoever reads the token sees the person was acted for, and nothing
+	// that keys on the person holding their own token takes it for them. A
+	// subject_token that already names an actor (as(), an impersonation) keeps
+	// it, so an exchange never sheds who acted.
 	// An impersonated subject_token stays impersonated: the operator rides forward
 	// in `act` beside `imp`, and the new token dies no later than the one it was
 	// exchanged for. An exchange is never how an impersonation sheds its mark or
 	// its clock.
+	id.Act = cmp.Or(claims.Act, clientActor(clientApp))
 	actor := ""
 	if claims.Imp {
 		if actor, err = Operator(ctx, db, claims); err != nil {
@@ -151,7 +159,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 				method: "POST", uri: PathToken, org: owner}.record(ctx, db, 400, "the impersonation is no longer permitted")
 			return tokenError(c, 400, "invalid_grant", "the impersonation is no longer permitted")
 		}
-		id.Act, id.Imp = claims.Act, true
+		id.Imp = true
 		ttl = min(ttl, impersonationTTL)
 		if claims.ExpiresAt != nil {
 			ttl = min(ttl, claims.ExpiresAt.Sub(now))
