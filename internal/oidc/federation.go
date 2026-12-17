@@ -571,6 +571,9 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 		}
 	}
 	userID := user.Owner + "/" + user.Name
+	if err := RefuseUnconfirmed(ctx, db, userID); err != nil {
+		return "", err
+	}
 	codeRow, err := MintCode(app, userID, p.Scope, p.CodeChallenge, p.CodeChallengeMethod, p.Resource, now)
 	if err != nil {
 		return "", err

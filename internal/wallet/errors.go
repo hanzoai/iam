@@ -62,7 +62,13 @@ func errorCode(err error) string {
 			return CodeInvalidSignature
 		}
 	}
+	var ee *emailError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
 	switch {
+	case errors.Is(err, errEmailRequired), errors.Is(err, oidc.ErrEmailRequired):
+		return oidc.CodeEmailRequired
 	case errors.Is(err, errChallenge):
 		return CodeChallengeInvalid
 	case errors.Is(err, errDomain):

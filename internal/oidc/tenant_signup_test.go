@@ -25,9 +25,18 @@ func TestTenant_ASignupAtTheOrgsOwnApplicationFilesThePersonInTheOrg(t *testing.
 	}
 
 	const pw = "correct horse battery staple"
-	status, env := signupReq(t, tn.app, map[string]string{
+	sent := &fakeSender{}
+	bindSender(t, sent)
+	seedRSACert(t, tn.db, "cert-platform") // a code is digested under the platform's own key
+	// The org's own application sends the code that proves its person's address.
+	if st, env := sendCode(t, tn.app, map[string]string{
+		"dest": "bob@acme.example", "type": "email", "applicationId": "acme/portal",
+	}); st != 200 || env["status"] != "ok" {
+		t.Fatalf("send a code: %d %v", st, env)
+	}
+	status, env := signupRaw(t, tn.app, map[string]string{
 		"application": "portal", "clientId": tenantClient, "organization": "acme",
-		"username": "bob", "email": "bob@acme.example", "password": pw,
+		"username": "bob", "email": "bob@acme.example", "password": pw, "code": sent.newest(t),
 	})
 	if status != 200 || env["status"] != "ok" {
 		t.Fatalf("signup refused: %d %v", status, env)
@@ -40,9 +49,9 @@ func TestTenant_ASignupAtTheOrgsOwnApplicationFilesThePersonInTheOrg(t *testing.
 	}
 
 	// The org's application cannot register anybody into another org, hanzo above all.
-	_, env = signupReq(t, tn.app, map[string]string{
+	_, env = signupRaw(t, tn.app, map[string]string{
 		"application": "portal", "clientId": tenantClient, "organization": "hanzo",
-		"username": "mallory", "email": "mallory@example.com", "password": pw,
+		"username": "mallory", "email": "mallory@example.com", "password": pw, "code": "123456",
 	})
 	if env["status"] == "ok" {
 		t.Fatalf("an org's application registered a person into hanzo: %v", env)

@@ -97,6 +97,10 @@ const (
 	// works exactly as long as its holder may sign in: suspending a person — by hand
 	// or by SCIM — ends every key they hold at once.
 	KeyHolderDisabled KeyFailure = "key_holder_disabled"
+	// KeyHolderUnconfirmed: the key is live and its holder signs in with a wallet and
+	// holds no address a code proved (Unconfirmed). A key is its holder's credential,
+	// so it works once the holder confirms an address, as their own sign-in does.
+	KeyHolderUnconfirmed KeyFailure = "key_holder_unconfirmed"
 	// KeyNotTenant: the key acts in an org the platform runs (a brand, a
 	// directory), and its holder is a plain member there. Such an org is no tenant
 	// of its plain members — a customer who landed in a brand org shares none of its
@@ -331,6 +335,11 @@ func holderOwningKey(ctx context.Context, db orm.DB, secret string) (Holder, err
 	}
 	if u.IsForbidden || u.IsDeleted {
 		return Holder{}, notFound(KeyHolderDisabled)
+	}
+	if unconfirmed, err := Unconfirmed(ctx, db, u); err != nil {
+		return Holder{}, err
+	} else if unconfirmed {
+		return Holder{}, notFound(KeyHolderUnconfirmed)
 	}
 	if role == "" {
 		role = HomeRole(u)

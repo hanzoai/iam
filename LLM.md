@@ -1931,6 +1931,61 @@ Money is not here. A person's wallet in the signup org (`hanzo`) is the ledger's
 pool (`store.BillingAccount`). A move therefore needs the balance carried, and that is
 cloud's: do not run `charter` for an account with a wallet before it is.
 
+## Every account holds an address a code proved (owner decision 2026-12-16)
+
+A sign-up has no way to skip an email, and a wallet is no exception.
+
+- **Password signup** (`POST /v1/iam/signup`): `email` and the `code` IAM sent to it
+  are both required, always. A username alone, an address with no code, and an
+  application that cannot send a code (`otp.DeliveryConfigured`) are each a refusal.
+  The code is spent last, after every refusal about the request.
+- **Code signup and federation** already proved the address by construction
+  (`otp.Prove`; a provider's `email_verified`).
+- **Wallet** (`POST /v1/iam/web3/verify`): a first-seen wallet creates an account
+  only with `email` + `code` in the SAME request that carries the proof. Order in
+  `resolve`: `vet` (required, `schema.ValidateEmail`, no OTHER account holds it) and
+  `checked` (`otp.Check`: the code is tested on the store itself, outside any
+  transaction, so a wrong guess is counted and stays counted; inside the creation
+  transaction a miss rolls back with it and the bound on guesses never binds,
+  `TestWalletSignupCountsWrongCodes`) before the Cap is asked and before any write;
+  `prove` (the code is spent) with the account. The account is born with the
+  address, `EmailVerified`, and its personal org (Charter). Codes: `email_required`,
+  `email_invalid` (malformed or a throwaway domain), `email_code_invalid` (wrong,
+  expired, or an address ANOTHER account holds: the wrong-code words, as `PUT
+  /v1/iam/address` answers it, so a throwaway-key caller learns nothing about who
+  holds an address). The nonce is burned by then, so the page asks for the address
+  FIRST and signs once.
+- **Throwaway domains** are `schema.ValidateEmail`'s `blockedEmailDomains`, extended
+  at runtime by `IAM_BLOCKED_EMAIL_DOMAINS` and relaxed by `IAM_ALLOWED_EMAIL_DOMAINS`.
+  One list, asked at every door (signup, code, federation, wallet, address, invite).
+- **An agent** signs up with an address it controls, or its human signs up; a
+  service account (a machine) is not a sign-up and is unchanged.
+
+**Existing wallet-only accounts are unconfirmed**, and usable only once they confirm.
+`store.Unconfirmed` (`oidc.NeedsEmail`): a person (not a machine, not a platform
+identity, not a SuperAdmin) with at least one wallet and no address a code proved.
+It ignores a password and an address that was merely written: a person who can edit
+their own row could lift the rule with either, and neither proves anything. It is
+asked wherever a credential becomes access, and is one answer: the wallet door
+(`confirm`: the request that proves the wallet carries `email`+`code`; the address is
+proven, written and recorded (`ActionAddress`, field not value) with the code spent,
+the SAME account signs in, and a concurrent confirm is never overwritten),
+`MintFor` (`ErrEmailRequired`, code `email_required`; `prompt=none` answers
+`interaction_required`), the refresh grant (400 `invalid_grant`; the refusal consumes
+nothing, so the SAME refresh token rotates once an address is proven),
+`federationMint`, `approveDevice`, and the API key resolver (`key_holder_unconfirmed`;
+the founder's default key included). No second credential exists: the wallet proof is
+the authentication. An account with no wallet is not asked: a password account with
+no address signs in as it did, and `PUT /v1/iam/address` is how it proves one.
+
+**`confirmed`** is `User.Confirmed`: the account holds an address and a code proved it.
+It is DERIVED, never stored by a writer: set on every save (`BeforeCreate`,
+`BeforeUpdate`) and recomputed on every response (`User.Mask`), so a row saved before the
+field existed answers correctly and no request body can claim it. `GET /v1/iam/users`
+answers it on every row and takes `confirmed=true` to list only the confirmed (the
+stored proof is `emailVerified`, so the filter is exact). The token already carries
+`email_verified`; `confirmed` is the one name a leaderboard filters on.
+
 ## Tenant certs — an organization signs with its own key, under its own issuer
 
 An organization's application is not a platform application, so it never signs with

@@ -64,7 +64,7 @@ import (
 var safe = map[string]bool{
 	"owner": true, "name": true, "id": true,
 	"organization": true, "user": true, "application": true, "org": true,
-	"email": true, "isAdmin": true,
+	"email": true, "isAdmin": true, "confirmed": true, // filters a listing on a stored fact, as isAdmin does
 	"limit": true, "offset": true, "cursor": true, "p": true, "pageSize": true, "q": true,
 	"clientId": true, "responseType": true,
 	"deleted": true,

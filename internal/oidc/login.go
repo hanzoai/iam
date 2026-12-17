@@ -511,6 +511,9 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	if errors.Is(err, errAttended) {
 		return httpx.ErrCode(c, err.Error(), CodeLoginRequired)
 	}
+	if errors.Is(err, ErrEmailRequired) {
+		return httpx.ErrCode(c, err.Error(), CodeEmailRequired)
+	}
 	if errors.Is(err, errBetaDenied) {
 		// No code was minted. POST /v1/iam/login is a JSON API called via fetch()
 		// by the hosted login page — NEVER a top-level browser navigation. Returning

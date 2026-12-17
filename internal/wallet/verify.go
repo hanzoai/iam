@@ -18,6 +18,7 @@ import (
 	wc "github.com/luxwallet/connect/go/walletconnect"
 
 	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -46,7 +47,29 @@ var (
 	errMessage   = errors.New("web3: malformed login message")
 	errDomain    = errors.New("web3: domain mismatch")
 	errChain     = errors.New("web3: chain mismatch for this nonce")
+
+	// errEmailRequired is the refusal a wallet owes an address: every account holds
+	// one a code proved, and a wallet is no exception. The request that proves the
+	// wallet carries the address and the code sent to it (`email`, `code`), so the
+	// page asks, and signs again, rather than signing in unconfirmed.
+	errEmailRequired = errors.New("web3: an email address is required: send `email` and the `code` sent to it")
 )
+
+// Why an address was refused, each with its own stable code so the page can say
+// what to fix: the address cannot hold an account (malformed or a throwaway
+// domain), or the code does not prove it. An address another account holds is
+// answered as the second — the wrong-code words, as PUT /v1/iam/address answers it —
+// so a caller with a throwaway key learns nothing about who holds an address.
+const (
+	CodeEmailInvalid = "email_invalid"
+	CodeEmailCode    = "email_code_invalid"
+)
+
+var errCode = &emailError{CodeEmailCode, "the code is incorrect or has expired"}
+
+type emailError struct{ code, msg string }
+
+func (e *emailError) Error() string { return "web3: " + e.msg }
 
 // login is everything the core needs to verify a proof and resolve it to a user.
 // The proof itself IS the SDK's own value — the seven attacker-controlled fields
@@ -70,6 +93,12 @@ type login struct {
 	// Session is a caller who is already authenticated AND same-site — the one
 	// branch carrying ambient authority. nil when anonymous or cross-site.
 	Session *schema.User
+
+	// Email is the address this proof registers, and Code the one-time code IAM sent
+	// to it (POST /v1/iam/verification-codes). A first-seen wallet creates an account
+	// only with both, and a wallet-only account signs in only once it holds one.
+	Email string
+	Code  string
 
 	// Client is who is asking (httpx.Client), and Cap the bound on the accounts
 	// it may create. Neither is read unless this proof would create one.
@@ -180,6 +209,23 @@ func resolve(ctx context.Context, db orm.DB, in login, address string, now time.
 		// not-linked so the signup/login policy below decides, rather than 500.
 	}
 
+	// A creation is vetted and its code CHECKED before the transaction opens, on the
+	// store itself: a wrong guess is counted there and stays counted. Inside the
+	// transaction a miss would be rolled back with it, and the bound on guesses
+	// would never bind. The code is spent inside, with the account.
+	creating := user == nil && in.Session == nil && in.Method != "login" &&
+		in.App.EnableSignUp && oidc.Registers(in.App, in.App.Organization)
+	var email string
+	if creating {
+		var err error
+		if email, err = vet(ctx, db, in, nil); err != nil {
+			return signin{}, err
+		}
+		if err := checked(ctx, db, in, email, now); err != nil {
+			return signin{}, err
+		}
+	}
+
 	if user == nil {
 		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 			// If a concurrent verify for the SAME wallet and application org just
@@ -232,12 +278,20 @@ func resolve(ctx context.Context, db orm.DB, in login, address string, now time.
 				// cannot distinguish the two (no authority oracle).
 				return errNoSignup
 			default:
-				// A creation, so the Cap is asked first and the ledger row is
-				// written with the account: a refused one writes nothing.
+				// A creation. Its address was vetted and its code checked above, before
+				// the Cap is asked and before anything is written, so a request without
+				// one, with a throwaway domain or with a wrong code costs nothing.
+				// The Cap is asked next and the ledger row is written with the account:
+				// a refused one writes nothing.
 				if err := admit(ctx, tx, in.Cap, in.Client, now); err != nil {
 					return err
 				}
-				if user, err = provision(ctx, tx, in, address, now); err != nil {
+				// The code is spent last, with the account, so a refused creation does
+				// not cost it.
+				if err := prove(ctx, tx, in, email, now); err != nil {
+					return err
+				}
+				if user, err = provision(ctx, tx, in, address, email, now); err != nil {
 					return err
 				}
 				if err := file(ctx, tx, in, user); err != nil {
@@ -272,7 +326,132 @@ func resolve(ctx context.Context, db orm.DB, in login, address string, now time.
 	if user.IsDeleted {
 		return signin{}, errDeleted
 	}
+	// An account that signs in with a wallet alone is unconfirmed, and usable only
+	// once it holds an address a code proved. The wallet is already proven, so the
+	// address rides this request and no second credential exists.
+	need, err := oidc.NeedsEmail(ctx, db, user)
+	if err != nil {
+		return signin{}, err
+	}
+	if need {
+		if user, err = confirm(ctx, db, in, user, now); err != nil {
+			return signin{}, err
+		}
+	}
 	return signin{user: user, bound: bound}, nil
+}
+
+// vet judges the address a wallet registers, and writes nothing. It is required;
+// it must be able to hold an account (schema.ValidateEmail: well formed, not a
+// disposable, anonymous or throwaway domain); and no account other than self may
+// hold it, in the application's org or among the accounts that org registered.
+func vet(ctx context.Context, db orm.DB, in login, self *schema.User) (string, error) {
+	email := store.NormalizeEmail(in.Email)
+	if email == "" || in.Code == "" {
+		return "", errEmailRequired
+	}
+	if err := schema.ValidateEmail(email); err != nil {
+		return "", &emailError{CodeEmailInvalid, err.Error()}
+	}
+	org := in.App.Organization
+	held, err := store.GetUserByEmail(ctx, db, org, email)
+	switch {
+	case errors.Is(err, store.ErrEmailAmbiguous):
+		return "", errCode
+	case err != nil:
+		return "", err
+	case held != nil && !sameAccount(held, self):
+		return "", errCode
+	}
+	held, err = store.GetSignupByEmail(ctx, db, org, email)
+	switch {
+	case errors.Is(err, store.ErrEmailAmbiguous):
+		return "", errCode
+	case err != nil:
+		return "", err
+	case held != nil && !sameAccount(held, self):
+		return "", errCode
+	}
+	return email, nil
+}
+
+// sameAccount reports whether a and b are one account.
+func sameAccount(a, b *schema.User) bool {
+	return a != nil && b != nil && a.Owner == b.Owner && a.Name == b.Name
+}
+
+// checked asks whether the code proves email, spending nothing, on the store
+// itself and outside any transaction: a wrong guess counts against the code and
+// stays counted (otp.Check), which a miss inside a transaction that then rolls back
+// would not.
+func checked(ctx context.Context, db orm.DB, in login, email string, now time.Time) error {
+	ok, err := otp.Check(ctx, db, in.App.Organization, email, in.Code, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errCode
+	}
+	return nil
+}
+
+// prove spends the code IAM sent to email: whoever holds it holds the address.
+func prove(ctx context.Context, db orm.DB, in login, email string, now time.Time) error {
+	ok, err := otp.Prove(ctx, db, in.App.Organization, email, in.Code, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errCode
+	}
+	return nil
+}
+
+// confirm gives an unconfirmed wallet account the address this request proves, and
+// answers errEmailRequired when it carries none. The row is written with the code
+// spent and the act recorded, in one transaction. It writes an address only where
+// none is PROVEN: an account that confirmed meanwhile keeps the address it has.
+func confirm(ctx context.Context, db orm.DB, in login, user *schema.User, now time.Time) (*schema.User, error) {
+	email, err := vet(ctx, db, in, user)
+	if err != nil {
+		return nil, err
+	}
+	if err := checked(ctx, db, in, email, now); err != nil {
+		return nil, err
+	}
+	var out *schema.User
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		u, err := store.GetUserByName(ctx, tx, user.Owner, user.Name)
+		if err != nil || u == nil {
+			return errors.Join(err, errNoAccount)
+		}
+		if u.Email != "" && u.EmailVerified {
+			out = u // confirmed since this request began; its address stands
+			return nil
+		}
+		if err := prove(ctx, tx, in, email, now); err != nil {
+			return err
+		}
+		u.Email, u.EmailVerified, u.UpdatedTime = email, true, stamp(now)
+		if err := u.UpdateCtx(ctx); err != nil {
+			return err
+		}
+		out = u
+		// Recorded as PUT /v1/iam/address records an address added: which field and
+		// which application, never the address or the code.
+		object := `{"client":"` + in.App.ClientId + `","field":"email"}`
+		return store.Append(ctx, tx, &schema.AuditLog{
+			Owner:        u.Owner,
+			Organization: u.Owner,
+			User:         u.Owner + "/" + u.Name,
+			Action:       schema.ActionAddress,
+			Object:       object,
+			Method:       "POST",
+			RequestUri:   PathVerify,
+			StatusCode:   200,
+		})
+	})
+	return out, err
 }
 
 // signin is what a verified proof resolved to: the account it signs in as and,
@@ -290,11 +469,11 @@ type signin struct {
 	bound *schema.Wallet
 }
 
-// provision creates a fresh user for a first-seen wallet. No password is set —
-// this is a wallet-only identity; the user can add email/password later. At an
+// provision creates a fresh user for a first-seen wallet, holding the address its
+// signup proved. No password is set: the wallet and the address are how it signs in. At an
 // application that founds each new account an org of its own, the wallet's gets
 // one too, and the link is then bound where the account lives.
-func provision(ctx context.Context, db orm.DB, in login, address string, now time.Time) (*schema.User, error) {
+func provision(ctx context.Context, db orm.DB, in login, address, email string, now time.Time) (*schema.User, error) {
 	// Machine-generated, checked against THE username rule AND checked against
 	// pre-existing accounts in the registrar org so a password/email account
 	// squatting `wallet_<chain>_<hash>` can NEVER capture or merge onto a
@@ -310,6 +489,9 @@ func provision(ctx context.Context, db orm.DB, in login, address string, now tim
 	u.DisplayName = fmt.Sprintf("%s:%s", in.Proof.Chain, short(address))
 	u.Avatar = in.Org.DefaultAvatar
 	u.SignupApplication = in.App.Name
+	// The address a code proved, vetted and spent before this row exists: a wallet
+	// account is born confirmed or not at all.
+	u.Email, u.EmailVerified = email, true
 	u.CreatedTime = stamp(now)
 	u.UpdatedTime = u.CreatedTime
 	// Subject is the (owner,name) natural key, NOT a minted UUID — this bypasses the

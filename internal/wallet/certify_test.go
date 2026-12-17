@@ -52,6 +52,7 @@ func newOIDCWalletServer(t *testing.T) (*zip.App, orm.DB) {
 	})
 
 	db := openTestDB(t)
+	lastDB = db
 	seedCert(t, db)
 	app := zip.New(zip.Config{AppName: "iam-wallet-certify", DisableStartupMessage: true})
 	oidc.Route(app.Group(""), db)
@@ -171,7 +172,8 @@ func TestCertify_ConcurrentFirstSeenWalletConvergesToSingleOrg(t *testing.T) {
 	for i := range n {
 		ch := mintFor(t, app, "evm")
 		msg, sig := signWith(t, signer(t), ch, wc.ChainEVM, addr)
-		payloads[i] = body(a, wc.ChainEVM, addr, msg, sig)
+		// Each request carries its own proven address, drawn before they race.
+		payloads[i] = proved(t, app, a, body(a, wc.ChainEVM, addr, msg, sig))
 	}
 
 	var wg sync.WaitGroup
@@ -311,6 +313,25 @@ func TestCertify_NeverMergesOntoExistingPasswordOrEmailAccount(t *testing.T) {
 	b["username"] = "victim"
 	b["extra"] = map[string]any{"email": "victim@hanzo.ai", "username": squatted}
 
+	// The victim's address is the victim's: claiming it without the code IAM sent
+	// there is refused, and so is a code for any other address.
+	if code, m := post(t, app, PathVerify, b, nil); code != 400 || m["code"] != "email_required" {
+		t.Fatalf("a wallet claiming an address it holds no code for = %d %v, want 400 email_required", code, m)
+	}
+	ch = mintFor(t, app, "evm")
+	msg, sig = signWith(t, signer(t), ch, wc.ChainEVM, addr)
+	b = body(a, wc.ChainEVM, addr, msg, sig)
+	b["email"], b["code"] = "victim@hanzo.ai", codeTo(t, a, "attacker@example.com")
+	if code, m := post(t, app, PathVerify, b, nil); code != 400 || m["code"] != CodeEmailCode {
+		t.Fatalf("a wallet claiming the victim's address with another's code = %d %v, want 400 %s", code, m, CodeEmailCode)
+	}
+
+	// Its own proven address, though, lands it — beside the squatted name, never on it.
+	ch = mintFor(t, app, "evm")
+	msg, sig = signWith(t, signer(t), ch, wc.ChainEVM, addr)
+	b = body(a, wc.ChainEVM, addr, msg, sig)
+	b["username"] = "victim"
+	b["extra"] = map[string]any{"email": "victim@hanzo.ai", "username": squatted}
 	code, m := post(t, app, PathVerify, b, nil)
 	got := okData(t, code, m)
 
@@ -333,8 +354,8 @@ func TestCertify_NeverMergesOntoExistingPasswordOrEmailAccount(t *testing.T) {
 	if err != nil || wu == nil {
 		t.Fatalf("load provisioned wallet user: %v %v", wu, err)
 	}
-	if wu.Email != "" || wu.PasswordHash != "" {
-		t.Fatalf("wallet user has email=%q or passwordHash set; want empty", wu.Email)
+	if wu.Email == "victim@hanzo.ai" || wu.Email == "" || !wu.EmailVerified || wu.PasswordHash != "" {
+		t.Fatalf("wallet user has email=%q verified=%v passwordHash=%q; want its own proven address and no password", wu.Email, wu.EmailVerified, wu.PasswordHash)
 	}
 
 	// Returning wallet resolves deterministically to that same deduplicated account.
@@ -473,6 +494,7 @@ func TestCertify_SessionCookieLinksParkedWalletExceptOnSelectAccount(t *testing.
 
 	u := orm.New[schema.User](db)
 	u.Owner, u.Name, u.Type = "hanzo", "alice", "normal-user"
+	u.Email, u.EmailVerified = "alice@example.com", true // a person holds an address a code proved
 	u.SetId("hanzo/alice")
 	if err := u.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed alice: %v", err)
@@ -622,6 +644,7 @@ func TestCertify_EndToEndCheckoutOIDCPKCEAndStableLedger(t *testing.T) {
 			"message":   msg,
 			"signature": sig,
 		}
+		proved(t, app, a, proofOnly) // a first-seen wallet registers an address a code proved
 		verifyCode, verifyEnv := post(t, app, PathVerify+"?"+loginURL.RawQuery, proofOnly, originHdr)
 		authCode := okData(t, verifyCode, verifyEnv)
 		if strings.Contains(authCode, ".") || len(authCode) > 128 {

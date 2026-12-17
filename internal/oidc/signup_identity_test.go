@@ -158,18 +158,19 @@ func TestSignup_AnExplicitUsernameIsNeverSubstituted(t *testing.T) {
 	}
 }
 
-// An address is required when no username is given, because there is then nothing
-// to derive a name from. The refusal names both ways in rather than the one field
-// the caller happened to omit.
-func TestSignup_NeedsAnAddressOrAUsername(t *testing.T) {
+// An address is required whatever else is given, because every account holds one a
+// code proved. A username alone, which used to be enough, is refused.
+func TestSignup_NeedsAnAddress(t *testing.T) {
 	app, _ := signupApp(t)
 
-	_, env := signupReq(t, app, map[string]string{
-		"application": "conf", "organization": "hanzo",
-		"password": "correct horse battery staple",
-	})
-	if env["status"] != "error" || env["msg"] != "an email address or a username is required" {
-		t.Fatalf("env = %v, want the both-ways refusal", env)
+	for what, form := range map[string]map[string]string{
+		"no username":     {"application": "conf", "organization": "hanzo", "password": "correct horse battery staple"},
+		"only a username": {"application": "conf", "organization": "hanzo", "username": "ada", "password": "correct horse battery staple"},
+	} {
+		_, env := signupReq(t, app, form)
+		if env["status"] != "error" || env["msg"] != "an email address is required to sign up" {
+			t.Fatalf("%s: env = %v, want the address refusal", what, env)
+		}
 	}
 }
 

@@ -118,6 +118,12 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		if cur.RefreshExpireIn != 0 && now.Unix() > cur.RefreshExpireIn {
 			return errRefreshExpired
 		}
+		// An account that signs in with a wallet and holds no proven address is granted
+		// nothing, a refresh included: the rotation is refused before it consumes the
+		// token, so confirming an address lifts it without a new sign-in.
+		if err := RefuseUnconfirmed(ctx, tx, cur.User); err != nil {
+			return err
+		}
 		cur.RefreshConsumed = true
 		if err := cur.UpdateCtx(ctx); err != nil {
 			return err

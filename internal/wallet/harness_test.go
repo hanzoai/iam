@@ -12,23 +12,28 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
+	"sync"
 	"testing"
 	"time"
 
-	"hanzo.ai/orm"
-	ormdb "hanzo.ai/orm/db"
 	luxcrypto "github.com/luxfi/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
+	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 
 	"hanzo.ai/iam/internal/testhttp"
 )
@@ -89,6 +94,7 @@ const guardedProbe = "/v1/iam/wallet-test-guarded"
 func newServer(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	db := openTestDB(t)
+	lastDB = db
 	app := zip.New(zip.Config{AppName: "iam-wallet-test", DisableStartupMessage: true})
 	Route(app.Group(""), db)
 	// The Guard is mounted the way routes.Route mounts it — on a group that holds
@@ -203,6 +209,17 @@ func getWith(t *testing.T, app *zip.App, path string, hdr map[string]string) (in
 // Authorization, a different Host) ride in hdr.
 func post(t *testing.T, app *zip.App, path string, body any, hdr map[string]string) (int, map[string]any) {
 	t.Helper()
+	// A wallet verify carries the address a code proved, as a signup page's does,
+	// unless the test states its own (`email`, even empty) to say otherwise.
+	if m, ok := body.(map[string]any); ok && path == PathVerify {
+		if _, stated := m["email"]; !stated {
+			if name, _ := m["application"].(string); name != "" {
+				if a, _ := store.GetApplicationByName(tctx(), lastDB, "admin", name); a != nil {
+					body = proved(t, app, a, m)
+				}
+			}
+		}
+	}
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest("POST", path, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
@@ -306,12 +323,85 @@ func body(app *schema.Application, chain wc.Chain, address, message, signature s
 	}
 }
 
-// signIn runs the whole flow: mint a nonce, sign it, verify. The happy path.
+// signIn runs the whole flow: mint a nonce, sign it, verify. The happy path. A
+// first-seen wallet carries the address a code proved, as it must; a wallet that is
+// already linked ignores both.
 func signIn(t *testing.T, app *zip.App, a *schema.Application) (int, map[string]any) {
 	t.Helper()
 	ch := mintFor(t, app, "evm")
 	msg, sig := signWith(t, signer(t), ch, wc.ChainEVM, addr)
-	return post(t, app, PathVerify, body(a, wc.ChainEVM, addr, msg, sig), nil)
+	return post(t, app, PathVerify, proved(t, app, a, body(a, wc.ChainEVM, addr, msg, sig)), nil)
+}
+
+// mailbox is what IAM would have delivered: the newest one-time code sent to each
+// address. A test binds it for its own length (useMail), so nothing outlives it.
+type mailbox struct {
+	mu   sync.Mutex
+	code map[string]string
+}
+
+func (m *mailbox) Send(_ context.Context, msg otp.Message) error {
+	digits := regexp.MustCompile(`\d{` + fmt.Sprint(otp.Length) + `}`).FindString(msg.Body)
+	if digits == "" {
+		return fmt.Errorf("no code in %q", msg.Body)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.code[msg.To] = digits
+	return nil
+}
+
+var (
+	box     *mailbox
+	mailSeq int
+	lastDB  orm.DB // the store of the server newServer made last
+)
+
+// useMail has IAM deliver into a mailbox for the length of t, and makes db able to
+// digest a code (it needs the platform's signing cert, as production has).
+func useMail(t *testing.T, db orm.DB) {
+	t.Helper()
+	seedCert(t, db)
+	if box == nil {
+		box = &mailbox{code: map[string]string{}}
+		otp.BindSender(box)
+		t.Cleanup(func() { otp.BindSender(nil); box = nil })
+	}
+}
+
+// sendTo has IAM send a one-time code to email under org — the send a signup page
+// asks for — and returns the code it delivered.
+func deliverTo(db orm.DB, org, email string, now time.Time) (string, error) {
+	if err := otp.Issue(tctx(), db, org, email, "203.0.113.9", nil, now); err != nil {
+		return "", err
+	}
+	box.mu.Lock()
+	defer box.mu.Unlock()
+	return box.code[email], nil
+}
+
+// proved adds to a verify body an address and the code IAM sent to it. A body that
+// already names an address keeps it.
+func proved(t *testing.T, _ *zip.App, a *schema.Application, b map[string]any) map[string]any {
+	t.Helper()
+	if _, ok := b["email"]; ok {
+		return b
+	}
+	mailSeq++
+	email := fmt.Sprintf("holder%d@example.com", mailSeq)
+	b["email"], b["code"] = email, codeTo(t, a, email)
+	return b
+}
+
+// codeTo has IAM send a one-time code to email under a's org and returns it.
+func codeTo(t *testing.T, a *schema.Application, email string) string {
+	t.Helper()
+	useMail(t, lastDB)
+	code, err := deliverTo(lastDB, a.Organization, email, time.Now())
+	if err != nil {
+		t.Fatalf("send a code to %s: %v", email, err)
+	}
+	return code
 }
 
 // --- store assertions ---
@@ -349,6 +439,11 @@ func challenges(t *testing.T, db orm.DB) []*schema.Challenge {
 // session — and returns its key.
 func seedCert(t *testing.T, db orm.DB) *rsa.PrivateKey {
 	t.Helper()
+	// Once per store: a code is digested under this cert, so sending one seeds it,
+	// and a test that seeds it too finds it there.
+	if k, ok := certKeys.Load(db); ok {
+		return k.(*rsa.PrivateKey)
+	}
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
@@ -363,8 +458,12 @@ func seedCert(t *testing.T, db orm.DB) *rsa.PrivateKey {
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed cert: %v", err)
 	}
+	certKeys.Store(db, k)
 	return k
 }
+
+// certKeys holds the signing key seedCert made for each store.
+var certKeys sync.Map
 
 // bearer seeds a signing cert + a user, and returns a token the authz Guard's
 // verifier accepts for that user.

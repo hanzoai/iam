@@ -356,7 +356,7 @@ func TestReplayConcurrent(t *testing.T) {
 
 	ch := mintFor(t, app, "evm")
 	msg, sig := signWith(t, signer(t), ch, wc.ChainEVM, addr)
-	b := body(a, wc.ChainEVM, addr, msg, sig)
+	b := proved(t, app, a, body(a, wc.ChainEVM, addr, msg, sig))
 
 	const n = 8
 	var wg sync.WaitGroup

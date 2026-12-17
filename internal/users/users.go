@@ -289,6 +289,9 @@ type ListInput struct {
 	// the people of the admin org, GET /v1/iam/users?owner=admin, which only a
 	// SuperAdmin reads.
 	IsAdmin bool `json:"isAdmin,omitempty"`
+	// Confirmed narrows the page to the accounts whose address a code proved
+	// (User.Confirmed): what a leaderboard filters on to count people.
+	Confirmed bool `json:"confirmed,omitempty"`
 
 	Limit  int `json:"limit,omitempty"`
 	Offset int `json:"offset,omitempty"`
@@ -539,6 +542,11 @@ func (a *API) List(ctx context.Context, in *ListInput) (*ListOutput, error) {
 		}
 		if in.IsAdmin {
 			q = q.Filter("IsAdmin=", true)
+		}
+		if in.Confirmed {
+			// An address is proven only when an account holds one, so the stored
+			// proof is the whole of what User.Confirmed summarizes.
+			q = q.Filter("EmailVerified=", true)
 		}
 		return q
 	}

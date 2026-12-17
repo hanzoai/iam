@@ -98,8 +98,8 @@ func TestSignup_sharedApp_refusesANamedTenant(t *testing.T) {
 	status, env := signupReq(t, app, map[string]string{
 		"application":  "shared-portal",
 		"organization": "acme",
-		"username":     "alice",
-		"password":     "correct horse battery staple",
+		"username":     "alice", "email": "alice@example.com",
+		"password": "correct horse battery staple",
 	})
 	if status == 200 && env["status"] == "ok" {
 		t.Fatalf("a shared-app signup was admitted into acme by naming it: %v", env)
@@ -124,8 +124,8 @@ func TestSignup_adminOrgApp_cannotMintSuperAdmin(t *testing.T) {
 	status, env := signupReq(t, app, map[string]string{
 		"application":  "admin-console",
 		"organization": "admin",
-		"username":     "eve",
-		"password":     "correct horse battery staple",
+		"username":     "eve", "email": "eve@example.com",
+		"password": "correct horse battery staple",
 	})
 	if status != 400 || env["status"] != "error" {
 		t.Fatalf("admin-org-app signup into admin: status=%d env=%v, want 400 error", status, env)
@@ -145,8 +145,8 @@ func TestSignup_orgChoiceApp_reservedOrgRefused(t *testing.T) {
 	status, env := signupReq(t, app, map[string]string{
 		"application":  "choice-portal",
 		"organization": "admin",
-		"username":     "eve",
-		"password":     "correct horse battery staple",
+		"username":     "eve", "email": "eve@example.com",
+		"password": "correct horse battery staple",
 	})
 	if status != 400 || env["status"] != "error" {
 		t.Fatalf("org-choice signup into admin: status=%d env=%v, want 400 error", status, env)
@@ -168,10 +168,10 @@ func TestSignup_reservedOrgRefuse_noOracle(t *testing.T) {
 	seedOrg(t, db, "acme")
 
 	_, reservedEnv := signupReq(t, app, map[string]string{
-		"application": "conf", "organization": "admin", "username": "eve", "password": "correct horse battery staple",
+		"application": "conf", "organization": "admin", "username": "eve", "email": "eve@example.com", "password": "correct horse battery staple",
 	})
 	_, tenantEnv := signupReq(t, app, map[string]string{
-		"application": "conf", "organization": "acme", "username": "eve", "password": "correct horse battery staple",
+		"application": "conf", "organization": "acme", "username": "eve", "email": "eve@example.com", "password": "correct horse battery staple",
 	})
 	if reservedEnv["msg"] != tenantEnv["msg"] || reservedEnv["msg"] == "" {
 		t.Fatalf("reserved-org refuse must be indistinguishable from wrong-tenant refuse: reserved=%q tenant=%q",
@@ -244,8 +244,10 @@ func TestSignup_luxCloud_eachAccountFoundsItsOwnOrg(t *testing.T) {
 		if u.Type != "normal-user" {
 			t.Errorf("type = %q, want normal-user", u.Type)
 		}
-		if u.EmailVerified {
-			t.Error("EmailVerified must be false on a fresh signup (not client-assertable)")
+		// Verified because a code proved the address: signupReq carries one, as a
+		// signup page does, and a body's own claim to it is read by nothing.
+		if !u.EmailVerified || !u.Confirmed {
+			t.Error("a signup proves its address, so the account is confirmed")
 		}
 		if u.PasswordType != "argon2id" || u.PasswordHash == "" || u.PasswordHash == pw {
 			t.Errorf("password not argon2id-hashed: type=%q hashEmptyOrPlain=%v", u.PasswordType, u.PasswordHash == "" || u.PasswordHash == pw)

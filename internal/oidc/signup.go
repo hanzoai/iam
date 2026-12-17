@@ -208,51 +208,56 @@ func signupHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, msg)
 		}
 
+		// Every sign-up holds an address a code proved. There is no way to skip it: a
+		// username alone, an address nobody confirmed and an app that cannot send a
+		// code are each a refusal, because an account that never proved an address is
+		// one nobody can tell from a script.
 		email := store.NormalizeEmail(f.Email)
-		if email != "" {
-			if err := schema.ValidateEmail(email); err != nil {
-				return httpx.Err(c, err.Error())
-			}
-			// An address that already names an account is taken, and an address that
-			// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
-			// here, not a lookup failure, so it lands on the uniqueness message rather
-			// than reporting the store's broken invariant to a stranger.
-			switch existing, err := store.GetUserByEmail(ctx, db, f.Organization, email); {
-			case err == store.ErrEmailAmbiguous, existing != nil:
-				return httpx.Err(c, "email already exists")
-			case err != nil:
-				return httpx.Err(c, err.Error())
-			}
-			// And among the accounts registered in the application's org, which are no
-			// longer in the org just searched. Founding empties the org of exactly the
-			// accounts this is checking against, so without this the address reads as
-			// free the moment its owner moves out — the second person registers it, or
-			// the same person registers again at another of the org's applications, and
-			// then NEITHER account can sign in, because one address across two of one
-			// org's registrations names nobody.
-			switch existing, err := store.GetSignupByEmail(ctx, db, app.Organization, email); {
-			case err == store.ErrEmailAmbiguous, existing != nil:
-				return httpx.Err(c, "email already exists")
-			case err != nil:
-				return httpx.Err(c, err.Error())
-			}
-			// Where a code can reach the address, the address is proven or not taken.
-			// An account holding it unproven is one its owner can never have: they
-			// cannot register it again, a social sign-in will not adopt it, and the
-			// password is someone else's.
-			//
-			// Asked after the address is known to be free, so the first submit, which
-			// carries no code, already answers "email already exists": the person is
-			// sent to sign-in or recovery before a code goes to an address that has an
-			// account. The answer is the one a wrong code has always drawn, since the
-			// code is spent last.
-			//
-			// An invitation pinned to this address asks for the same proof whatever
-			// the application offers: the pin says who may take the seat, and an
-			// account that never proved the address would hold it unproven.
-			if f.Code == "" && (sendsCodes(app) || (invite != nil && invite.Email != "")) {
-				return httpx.Err(c, "the code sent to the email address is required")
-			}
+		if email == "" {
+			return httpx.Err(c, "an email address is required to sign up")
+		}
+		if err := schema.ValidateEmail(email); err != nil {
+			return httpx.Err(c, err.Error())
+		}
+		// An address that already names an account is taken, and an address that
+		// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
+		// here, not a lookup failure, so it lands on the uniqueness message rather
+		// than reporting the store's broken invariant to a stranger.
+		switch existing, err := store.GetUserByEmail(ctx, db, f.Organization, email); {
+		case err == store.ErrEmailAmbiguous, existing != nil:
+			return httpx.Err(c, "email already exists")
+		case err != nil:
+			return httpx.Err(c, err.Error())
+		}
+		// And among the accounts registered in the application's org, which are no
+		// longer in the org just searched. Founding empties the org of exactly the
+		// accounts this is checking against, so without this the address reads as
+		// free the moment its owner moves out — the second person registers it, or
+		// the same person registers again at another of the org's applications, and
+		// then NEITHER account can sign in, because one address across two of one
+		// org's registrations names nobody.
+		switch existing, err := store.GetSignupByEmail(ctx, db, app.Organization, email); {
+		case err == store.ErrEmailAmbiguous, existing != nil:
+			return httpx.Err(c, "email already exists")
+		case err != nil:
+			return httpx.Err(c, err.Error())
+		}
+		// Where a code can reach the address, the address is proven or not taken.
+		// An account holding it unproven is one its owner can never have: they
+		// cannot register it again, a social sign-in will not adopt it, and the
+		// password is someone else's.
+		//
+		// Asked after the address is known to be free, so the first submit, which
+		// carries no code, already answers "email already exists": the person is
+		// sent to sign-in or recovery before a code goes to an address that has an
+		// account. The answer is the one a wrong code has always drawn, since the
+		// code is spent last.
+		//
+		// An invitation pinned to this address asks for the same proof whatever
+		// the application offers: the pin says who may take the seat, and an
+		// account that never proved the address would hold it unproven.
+		if f.Code == "" {
+			return httpx.Err(c, "the code sent to the email address is required")
 		}
 
 		// The username. A caller that NAMES one gets exactly that name or a refusal —
@@ -304,19 +309,12 @@ func signupHandler(db orm.DB) zip.Handler {
 		// the one choosing this password. It is spent last, after every refusal that is
 		// about the request, so a person who mistyped their password does not also lose
 		// the code; a wrong code counts against the code like any other guess.
-		proven := false
-		if f.Code != "" {
-			if email == "" {
-				return httpx.Err(c, "a code proves an email address; none was given")
-			}
-			ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
-			if err != nil {
-				return httpx.Err(c, err.Error())
-			}
-			if !ok {
-				return httpx.Err(c, "the code is incorrect or has expired")
-			}
-			proven = true
+		ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
+		if err != nil {
+			return httpx.Err(c, err.Error())
+		}
+		if !ok {
+			return httpx.Err(c, "the code is incorrect or has expired")
 		}
 
 		// The invitation's seat is spent after the address code, so a mistyped code
@@ -342,7 +340,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			// THIS application, and only this code may say so.
 			Type:          "normal-user",
 			Application:   app.Name,
-			EmailVerified: proven,
+			EmailVerified: true,
 			// An invitation that carries admin, written by someone allowed to grant
 			// it (invitations.role), makes its redeemer the org's admin.
 			Admin: invite != nil && invite.Role == store.RoleAdmin,
