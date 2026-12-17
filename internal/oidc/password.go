@@ -5,6 +5,7 @@ package oidc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -170,6 +171,8 @@ func readCookies(header string) []*http.Cookie {
 // up to fifteen more minutes — with the brand-new password they had just chosen.
 func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] {
 	return func(ctx context.Context, in *passwordBody) (*httpx.Answer, error) {
+		in.Code = strings.TrimSpace(in.Code)
+		in.Username = strings.TrimSpace(in.Username)
 		if in.Password == "" {
 			return httpx.Bad(400, "password cannot be empty", ""), nil
 		}
@@ -182,7 +185,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		switch {
 		case in.Code != "":
 			var err error
-			if user, err = codeSubject(ctx, db, *in); err != nil {
+			if user, err = verifyCodeSubject(ctx, db, *in); err != nil {
 				return httpx.Bad(400, err.Error(), ""), nil
 			}
 			if user == nil {
@@ -247,6 +250,15 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		if err != nil {
 			return httpx.Bad(400, "server_error", ""), nil
 		}
+		if in.Code != "" {
+			ok, err := otp.Consume(ctx, db, user, in.Username, in.Code, nowFunc())
+			if err != nil {
+				return httpx.Bad(400, err.Error(), ""), nil
+			}
+			if !ok {
+				return httpx.Bad(400, errPasswordCode, ""), nil
+			}
+		}
 
 		// One row-locked write for the digest AND the lockout, through the same seam
 		// every other pre-authentication user-row write uses. Clearing the counter
@@ -286,25 +298,30 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 	}
 }
 
-// codeSubject resolves the account a code-proved reset is for, or nil when the
-// code does not prove one. Every refusal is nil, never a distinguishable error.
+// verifyCodeSubject resolves the account a code-proved reset is for and checks
+// the code WITHOUT retiring it yet, so a password policy refusal does not burn
+// a valid code. Every refusal collapses to nil so the response never reveals
+// whether an account exists.
 //
 // Delivery must be configured, for the same reason codeLogin requires it: a
 // process that cannot send a code cannot have sent the one it is being asked to
 // trust.
-func codeSubject(ctx context.Context, db orm.DB, in passwordBody) (*schema.User, error) {
+func verifyCodeSubject(ctx context.Context, db orm.DB, in passwordBody) (*schema.User, error) {
 	if !otp.DeliveryConfigured() || in.Organization == "" || in.Username == "" {
 		return nil, nil
 	}
-	// The SAME resolution login uses, so the account a code recovers is the account
-	// that identifier signs in as — name first, then email, then phone, then the
-	// accounts registered in the org the caller names, which is where a person in an
-	// org of their own is found.
+	// The SAME non-roster resolution login uses for non-shared apps: name first,
+	// then email, then phone, then accounts registered in the org the caller names.
+	// Password resets deliberately stay off the shared-app membership roster
+	// (TestLogin_PasswordGrantAndResetStayOffTheRoster).
 	user, err := resolveLoginUser(ctx, db, in.Organization, in.Username, false)
 	if err != nil {
+		if errors.Is(err, store.ErrEmailAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) || errors.Is(err, store.ErrMemberAmbiguous) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	ok, err := otp.Consume(ctx, db, user, in.Username, in.Code, nowFunc())
+	ok, err := otp.Verify(ctx, db, user, in.Username, in.Code, nowFunc())
 	if err != nil || !ok {
 		return nil, err
 	}

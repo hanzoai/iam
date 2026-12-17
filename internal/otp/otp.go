@@ -508,6 +508,24 @@ func Consume(ctx context.Context, db orm.DB, user *schema.User, receiver, code s
 // ConsumeFor is [Consume] for one purpose: only a record minted for that purpose
 // is looked at.
 func ConsumeFor(ctx context.Context, db orm.DB, purpose string, user *schema.User, receiver, code string, now time.Time) (bool, error) {
+	return checkUserCode(ctx, db, purpose, user, receiver, code, now, true)
+}
+
+// Verify reports whether code is the live code for receiver bound to user,
+// WITHOUT spending it on a hit. A miss still counts toward [MaxAttempts] under
+// the same row lock as [Consume]. Use this only when a validation step (such as
+// password policy) must run before retiring the code with [Consume].
+func Verify(ctx context.Context, db orm.DB, user *schema.User, receiver, code string, now time.Time) (bool, error) {
+	return VerifyFor(ctx, db, PurposeCode, user, receiver, code, now)
+}
+
+// VerifyFor is [Verify] for one purpose: only a record minted for that purpose
+// is looked at.
+func VerifyFor(ctx context.Context, db orm.DB, purpose string, user *schema.User, receiver, code string, now time.Time) (bool, error) {
+	return checkUserCode(ctx, db, purpose, user, receiver, code, now, false)
+}
+
+func checkUserCode(ctx context.Context, db orm.DB, purpose string, user *schema.User, receiver, code string, now time.Time, retire bool) (bool, error) {
 	if user == nil {
 		return false, nil
 	}
@@ -522,7 +540,7 @@ func ConsumeFor(ctx context.Context, db orm.DB, purpose string, user *schema.Use
 	if rec.User == "" || rec.User != user.Owner+"/"+user.Name {
 		return false, nil
 	}
-	return spend(ctx, db, rec, code, now, true)
+	return spend(ctx, db, rec, code, now, retire)
 }
 
 // Prove verifies code against the latest live record for receiver within owner and
