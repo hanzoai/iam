@@ -9,23 +9,24 @@ import (
 	policy "hanzo.ai/authz"
 )
 
-// SuperAdmin is a PERSON whose own org is the admin org. The row is the whole
-// input: a membership cannot reach it, a machine is never one, and an owner that
-// only looks like the admin org is an ordinary tenant.
+// SuperAdmin is a PERSON whose own org is the admin org AND who holds IsAdmin.
+// The row is the whole input: a non-admin in the admin org is not one, a
+// membership cannot reach it, a machine is never one (even with IsAdmin), and an
+// owner that only looks like the admin org is an ordinary tenant.
 func TestSuperAdminIsAPersonWhoseOrgIsAdmin(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		u    *User
 		want bool
 	}{
-		{"a person in the admin org", &User{Owner: policy.AdminOrg, Name: "z"}, true},
-		{"a person in the admin org who is not its org admin", &User{Owner: policy.AdminOrg, Name: "ops", IsAdmin: false}, true},
-		{"a brand org's admin", &User{Owner: "hanzo", Name: "z", IsAdmin: true}, false},
-		{"a service account in the admin org", &User{Owner: policy.AdminOrg, Name: "svc", Type: ServiceAccount}, false},
-		{"a program in the admin org", &User{Owner: policy.AdminOrg, Name: "kms", Type: Program}, false},
-		{"a program spelled with padding and case", &User{Owner: policy.AdminOrg, Name: "kms", Type: " Service-Account "}, false},
-		{"the signing owner", &User{Owner: "built-in", Name: "root"}, false},
-		{"the service org", &User{Owner: "app", Name: "root"}, false},
+		{"an admin person in the admin org", &User{Owner: policy.AdminOrg, Name: "op", IsAdmin: true}, true},
+		{"a non-admin person in the admin org", &User{Owner: policy.AdminOrg, Name: "ops", IsAdmin: false}, false},
+		{"a brand org's admin", &User{Owner: "hanzo", Name: "op", IsAdmin: true}, false},
+		{"a service account in the admin org", &User{Owner: policy.AdminOrg, Name: "svc", Type: ServiceAccount, IsAdmin: true}, false},
+		{"a program in the admin org", &User{Owner: policy.AdminOrg, Name: "kms", Type: Program, IsAdmin: true}, false},
+		{"a program spelled with padding and case", &User{Owner: policy.AdminOrg, Name: "kms", Type: " Service-Account ", IsAdmin: true}, false},
+		{"the signing owner", &User{Owner: "built-in", Name: "root", IsAdmin: true}, false},
+		{"the service org", &User{Owner: "app", Name: "root", IsAdmin: true}, false},
 		{"no row", nil, false},
 	} {
 		if got := c.u.SuperAdmin(); got != c.want {
@@ -38,7 +39,7 @@ func TestSuperAdminIsAPersonWhoseOrgIsAdmin(t *testing.T) {
 // space or script would make an org someone can self-serve the reserved one.
 func TestSuperAdminRejectsNearMissOwners(t *testing.T) {
 	for _, owner := range []string{"Admin", "ADMIN", "admin ", " admin", "аdmin", "admin​", ""} {
-		if (&User{Owner: owner, Name: "root"}).SuperAdmin() {
+		if (&User{Owner: owner, Name: "root", IsAdmin: true}).SuperAdmin() {
 			t.Errorf("owner %q read as the admin org", owner)
 		}
 	}

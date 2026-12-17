@@ -132,7 +132,7 @@ func newHarness(t *testing.T) *harness {
 	seedCert(t, db, "admin", signingKid, rsaKeyToPEM(t, key))
 
 	// Principals: one per scope, plus a revoked user and a cross-tenant org.
-	seedUser(t, db, "admin", "root", false, false, false)  // SuperAdmin (org == admin)
+	seedUser(t, db, "admin", "root", true, false, false)   // SuperAdmin (org == admin && isAdmin)
 	seedUser(t, db, "hanzo", "boss", true, false, false)   // org admin of hanzo
 	seedUser(t, db, "hanzo", "alice", false, false, false) // regular user in hanzo
 	seedUser(t, db, "orgb", "bob", true, false, false)     // org admin of orgb (cross-tenant)

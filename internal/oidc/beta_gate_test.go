@@ -89,6 +89,7 @@ func TestBetaGate_MintFor(t *testing.T) {
 			t.Fatalf("load staff app: %v", err)
 		}
 		seedUserInOrg(t, db, "admin", "root", "root@hanzo.ai", "pw")
+		edit(t, db, "admin", "root", func(u *schema.User) { u.IsAdmin = true })
 
 		// No gate bound at all: a SuperAdmin is still admitted by its own predicate.
 		if code, err := MintFor(tctx(), db, a, "admin/root", mint); err != nil || code == "" {

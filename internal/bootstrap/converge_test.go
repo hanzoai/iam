@@ -205,10 +205,18 @@ func TestUpsertUser_refusesAMachineRow(t *testing.T) {
 // like any other account.
 func TestUpsertUser_neverRewritesASuperAdminsCredentials(t *testing.T) {
 	app, db := boot(t)
+	firstSuper := `{"owner":"%s","name":"%s","email":"op@hanzo.test","phone":"+15550100","password":"their own","isAdmin":true}`
 	first := `{"owner":"%s","name":"%s","email":"op@hanzo.test","phone":"+15550100","password":"their own"}`
-	taken := `{"owner":"%s","name":"%s","displayName":"Renamed","email":"taken@evil.test","phone":"+15550199","password":"taken"}`
+	taken := `{"owner":"%s","name":"%s","displayName":"Renamed","email":"taken@evil.test","phone":"+15550199","password":"taken","isAdmin":true}`
+	takenPlain := `{"owner":"%s","name":"%s","displayName":"Renamed","email":"taken@evil.test","phone":"+15550199","password":"taken"}`
 
-	for _, who := range [][2]string{{policy.AdminOrg, "z"}, {policy.AdminOrg, "ops"}, {"hanzo", "z"}, {"hanzo", "alice"}} {
+	for _, who := range [][2]string{{policy.AdminOrg, "z"}, {policy.AdminOrg, "ops"}} {
+		owner, name := who[0], who[1]
+		if st, m := post(t, app, "/v1/iam/admin/users/upsert", svcToken, fmt.Sprintf(firstSuper, owner, name)); st != 200 {
+			t.Fatalf("create %s/%s: status=%d body=%v", owner, name, st, m)
+		}
+	}
+	for _, who := range [][2]string{{"hanzo", "z"}, {"hanzo", "alice"}} {
 		owner, name := who[0], who[1]
 		if st, m := post(t, app, "/v1/iam/admin/users/upsert", svcToken, fmt.Sprintf(first, owner, name)); st != 200 {
 			t.Fatalf("create %s/%s: status=%d body=%v", owner, name, st, m)
@@ -238,7 +246,7 @@ func TestUpsertUser_neverRewritesASuperAdminsCredentials(t *testing.T) {
 
 	// Everyone else converges exactly as before, the admin-org member included.
 	for _, name := range []string{"z", "alice"} {
-		if st, m := post(t, app, "/v1/iam/admin/users/upsert", svcToken, fmt.Sprintf(taken, "hanzo", name)); st != 200 {
+		if st, m := post(t, app, "/v1/iam/admin/users/upsert", svcToken, fmt.Sprintf(takenPlain, "hanzo", name)); st != 200 {
 			t.Fatalf("converge hanzo/%s: status=%d body=%v", name, st, m)
 		}
 		u := row(t, db, "hanzo", name)

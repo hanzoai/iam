@@ -52,6 +52,8 @@ func newImpRig(t *testing.T) *impRig {
 	seedUserInOrg(t, db, "hanzo", "alice", "alice@hanzo.ai", "pw")
 	seedUserInOrg(t, db, "hanzo", "boss", "boss@hanzo.ai", "pw")
 	seedUserInOrg(t, db, "hanzo", "nobody", "nobody@hanzo.ai", "pw")
+	edit(t, db, "admin", "z", func(u *schema.User) { u.IsAdmin = true })
+	edit(t, db, "admin", "y", func(u *schema.User) { u.IsAdmin = true })
 	edit(t, db, "hanzo", "boss", func(u *schema.User) { u.IsAdmin = true })
 
 	return &impRig{app: app, db: db, cookie: session(t, app, "admin", "admin-console", "z")}

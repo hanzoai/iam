@@ -19,7 +19,7 @@ func TestRed_AdminByMembershipCannotResetTheSuperAdmin(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 
-	seedUser(t, h.db, "admin", "z", false) // the operator's account lives here
+	seedUser(t, h.db, "admin", "z", true) // the operator's account lives here
 	seedUser(t, h.db, "mallory", "mallory", false)
 	for _, m := range [][3]string{
 		{"admin/z", "hanzo", store.RoleMember},

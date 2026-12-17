@@ -47,14 +47,16 @@ func TestAnAdminMembershipIsNotSudo(t *testing.T) {
 	}
 }
 
-// The reserved org's own people hold it, whether or not they administer it.
+// Only the reserved org's admins hold platform scope; a non-admin in the
+// reserved org does not.
 func TestAPersonInTheReservedOrgIsSudo(t *testing.T) {
 	h := newHarness(t)
 	seedUser(t, h.db, policy.AdminOrg, "ops", false, false, false)
-	for _, sub := range []string{"admin/root", "admin/ops"} {
-		if !listsEveryTenant(t, h, sub) {
-			t.Fatalf("%s, a person in the reserved org, lost platform scope", sub)
-		}
+	if !listsEveryTenant(t, h, "admin/root") {
+		t.Fatal("admin/root, an admin person in the reserved org, lost platform scope")
+	}
+	if listsEveryTenant(t, h, "admin/ops") {
+		t.Fatal("admin/ops, a non-admin in the reserved org, reached every tenant")
 	}
 }
 
