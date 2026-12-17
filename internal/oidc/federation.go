@@ -977,7 +977,7 @@ func provisionFederatedUser(ctx context.Context, db orm.DB, app *schema.Applicat
 		return nil, errNoFederatedEmail
 	}
 	org := app.Organization
-	name, err := federatedName(ctx, db, org, id, prov.Type)
+	name, err := federatedName(ctx, db, org, id)
 	if err != nil {
 		return nil, fmt.Errorf("federation: %w", err)
 	}

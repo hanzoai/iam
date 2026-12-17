@@ -281,7 +281,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			if email == "" {
 				return httpx.Err(c, "an email address or a username is required")
 			}
-			name, err := allocateName(ctx, db, f.Organization, app.Organization, email, "")
+			name, err := allocateName(ctx, db, f.Organization, app.Organization, email)
 			if err != nil {
 				return httpx.Err(c, err.Error())
 			}
@@ -465,6 +465,11 @@ func derive(ctx context.Context, db orm.DB, user *schema.User) (string, error) {
 	// would otherwise walk past every candidate and be refused at the end of its
 	// signup, for a rule about a name it never chose.
 	base := personalOrgSlug(user.Name)
+	// An account named like a well-known company still signs up: its org is named for
+	// the account's id, and the person names one of their own at onboarding.
+	if schema.CompanySlug(base) {
+		base = "org-" + personalOrgSlug(user.Id)
+	}
 	if room := maxOrgSlug - len(strconv.Itoa(nameAttempts)); len(base) > room {
 		base = base[:room]
 	}
@@ -675,19 +680,14 @@ func allocate(base string, free func(string) (bool, error)) (string, error) {
 //
 // What an address yields is schema.Handle's to decide, and only the ADDRESS may
 // become an identity: an IdP profile says "Grace Hopper", which is not a username
-// in any spelling and must never be turned into one. fallback is the value to
-// derive from when the address yields nothing — the provider TYPE ("google") for a
-// federated signup, which is the only other value on that path that is not a
-// human's name. Empty when the caller has no such value.
+// in any spelling and must never be turned into one. An address that yields nothing
+// names the account "user": never the provider, whose name is not the person's.
 //
 // The walk is [allocate]'s: alice@gmail.com becomes "alice", then "alice2",
 // "alice3". That replaced a random 8-hex suffix on EVERY name ("z-3f9ab21c"),
 // which made collisions impossible by making every name unrecognisable.
-func allocateName(ctx context.Context, db orm.DB, org, registrar, email, fallback string) (string, error) {
+func allocateName(ctx context.Context, db orm.DB, org, registrar, email string) (string, error) {
 	base := schema.Handle(email)
-	if base == "" {
-		base, _ = schema.Username(fallback)
-	}
 	if base == "" {
 		base = "user"
 	}
@@ -706,7 +706,7 @@ func allocateName(ctx context.Context, db orm.DB, org, registrar, email, fallbac
 //
 // Only a HANDLE qualifies, never a display name ("Grace Hopper"), and a provider
 // with no handles (Google) gets the address's name as before.
-func federatedName(ctx context.Context, db orm.DB, org string, id federatedIdentity, fallback string) (string, error) {
+func federatedName(ctx context.Context, db orm.DB, org string, id federatedIdentity) (string, error) {
 	if handle, err := schema.Username(id.handle); err == nil {
 		taken, err := nameTaken(ctx, db, org, org, handle)
 		if err != nil {
@@ -716,7 +716,7 @@ func federatedName(ctx context.Context, db orm.DB, org string, id federatedIdent
 			return handle, nil
 		}
 	}
-	return allocateName(ctx, db, org, org, id.email, fallback)
+	return allocateName(ctx, db, org, org, id.email)
 }
 
 // displayName is the user's display name: the supplied name, a "First Last"

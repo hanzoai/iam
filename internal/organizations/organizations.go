@@ -151,6 +151,10 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	if schema.ReservedSlug(org.Name) {
 		return nil, zip.ErrBadRequest("\"" + org.Name + "\" is reserved")
 	}
+	// A well-known company's organization is the platform's to open, for that company.
+	if schema.CompanySlug(org.Name) && !authz.IsSuper(ctx) {
+		return nil, zip.ErrBadRequest("\"" + org.Name + "\" is reserved for the company of that name")
+	}
 	display, err := schema.OrgDisplayName(org.DisplayName)
 	if err != nil {
 		return nil, zip.ErrBadRequest(err.Error())

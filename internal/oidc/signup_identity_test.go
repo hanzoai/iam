@@ -182,11 +182,10 @@ func TestSignup_NeedsAnAddress(t *testing.T) {
 // named "Grace Hopper".
 func TestAllocateName_DerivesFromTheAddress(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		email    string
-		fallback string
-		taken    []string
-		want     string
+		name  string
+		email string
+		taken []string
+		want  string
 	}{
 		{name: "the local part", email: "z@hanzo.ai", want: "z"},
 		{name: "case folded", email: "Zach.Kelling@hanzo.ai", want: "zach.kelling"},
@@ -196,11 +195,9 @@ func TestAllocateName_DerivesFromTheAddress(t *testing.T) {
 		// collisions impossible by making every username unrecognisable.
 		{name: "first free name wins", email: "z@hanzo.ai", taken: []string{"z"}, want: "z2"},
 		{name: "walks past a run of them", email: "z@hanzo.ai", taken: []string{"z", "z2", "z3"}, want: "z4"},
-		// No usable address: the fallback the caller supplies (a provider TYPE),
-		// never the display name, which this never sees.
-		{name: "no address falls back", email: "", fallback: "google", want: "google"},
-		{name: "unusable address falls back", email: "!!!@hanzo.ai", fallback: "github", want: "github"},
-		{name: "nothing usable at all", email: "", fallback: "", want: "user"},
+		// No usable address names nobody: not the provider, and not the display name.
+		{name: "no address", email: "", want: "user"},
+		{name: "unusable address", email: "!!!@hanzo.ai", want: "user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -213,12 +210,12 @@ func TestAllocateName_DerivesFromTheAddress(t *testing.T) {
 					t.Fatalf("seed hanzo/%s: %v", held, err)
 				}
 			}
-			got, err := allocateName(ctx, db, "hanzo", "hanzo", tc.email, tc.fallback)
+			got, err := allocateName(ctx, db, "hanzo", "hanzo", tc.email)
 			if err != nil {
-				t.Fatalf("allocateName(%q, %q): %v", tc.email, tc.fallback, err)
+				t.Fatalf("allocateName(%q): %v", tc.email, err)
 			}
 			if got != tc.want {
-				t.Fatalf("allocateName(%q, %q) = %q, want %q", tc.email, tc.fallback, got, tc.want)
+				t.Fatalf("allocateName(%q) = %q, want %q", tc.email, got, tc.want)
 			}
 			// Whatever it derives must be storable as-is.
 			if _, err := schema.Username(got); err != nil {
