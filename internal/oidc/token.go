@@ -611,6 +611,12 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	if user.NeedUpdatePassword {
 		return tokenError(c, 400, "invalid_grant", "password update is required before signing in")
 	}
+	// A wallet account with no address a code proved is granted nothing, whichever
+	// door asks: this one is asked last, after the password, so it says nothing to a
+	// caller who does not hold it.
+	if err := RefuseUnconfirmed(ctx, db, user.Owner+"/"+user.Name); err != nil {
+		return mintError(c, err)
+	}
 
 	// Build a fresh grant row (owner/name upfront so newFamilyID has a stable id),
 	// then mint through the ONE shared token path (access + id_token on openid +
