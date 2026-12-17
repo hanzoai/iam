@@ -48,7 +48,8 @@ type rig struct {
 	app   *zip.App
 	key   *rsa.PrivateKey
 	db    orm.DB
-	scope string // the scope claim bearer signs, none when empty
+	scope string         // the scope claim bearer signs, none when empty
+	act   map[string]any // the act claim bearer signs, none when nil
 }
 
 func newRig(t *testing.T) *rig {
@@ -69,9 +70,9 @@ func newRig(t *testing.T) *rig {
 
 	seedCert(t, db, policy.AdminOrg, kid, pemOf(t, key))
 	seedApp(t, db, policy.AdminOrg, "console", clientID, kid)
-	seedUser(t, db, policy.AdminOrg, "z", true)  // the operator: admin in reserved org IS SuperAdmin
-	seedUser(t, db, "hanzo", "boss", true)       // administers hanzo, and nothing else
-	seedUser(t, db, "hanzo", "nobody", false)    // administers nothing
+	seedUser(t, db, policy.AdminOrg, "z", true) // the operator: admin in reserved org IS SuperAdmin
+	seedUser(t, db, "hanzo", "boss", true)      // administers hanzo, and nothing else
+	seedUser(t, db, "hanzo", "nobody", false)   // administers nothing
 	seedOrg(t, db, "hanzo")
 	seedOrg(t, db, "acme")
 
@@ -114,6 +115,9 @@ func (r *rig) bearer(t *testing.T, sub string) string {
 	}
 	if r.scope != "" {
 		claims["scope"] = r.scope
+	}
+	if r.act != nil {
+		claims["act"] = r.act
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = kid
@@ -330,6 +334,28 @@ func TestRelease_dropsTheTenant(t *testing.T) {
 	}
 	if has(orgsIn(claims), "acme") {
 		t.Fatalf("orgs=%v still reaches acme after stepping out", orgsIn(claims))
+	}
+}
+
+// A token somebody else holds for the operator — an exchanged or as() token,
+// which names its actor in `act` — steps neither in nor out: re-scoping it would
+// hand back the operator's own token without the actor and on a fresh clock.
+// The refusal is recorded under the actor.
+func TestRescope_refusesATokenHeldForSomeoneElse(t *testing.T) {
+	r := newRig(t)
+	r.act = map[string]any{"sub": "admin/hanzo-sandbox", "owner": "admin", "name": "hanzo-sandbox"}
+	for _, c := range []struct{ path, body string }{{assume, `{"org":"acme"}`}, {release, `{}`}} {
+		status, body := r.post(t, c.path, "admin/z", c.body)
+		if status != 403 {
+			t.Fatalf("%s with an acted token: status=%d body=%s, want 403", c.path, status, body)
+		}
+		if strings.Contains(body, "accessToken") {
+			t.Fatalf("%s with an acted token minted one: %s", c.path, body)
+		}
+	}
+	n, err := orm.TypedQuery[schema.AuditLog](r.db).Filter("User=", "admin/hanzo-sandbox").Count(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("refusals recorded under the actor = %d, %v; want 2", n, err)
 	}
 }
 

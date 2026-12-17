@@ -91,7 +91,7 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	r.Post(PathAssume, assumeHandler(db),
 		zip.WithStatus(200, 400, 401, 403, 404), zip.WithTags("auth"))
 	r.Post(PathRelease, releaseHandler(db),
-		zip.WithStatus(200, 400, 401), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 401, 403), zip.WithTags("auth"))
 	// A platform operator founding the org of an account that never reached it.
 	// It authenticates on the operator's own bearer like assume.
 	r.Post(PathCharter, charterHandler(db),

@@ -111,11 +111,13 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 		return httpx.Bad(401, "the access token is not valid", CodeLoginRequired), nil
 	}
 	ip := httpx.Visitor(in.Connecting, in.Forwarded)
-	// An impersonated session is the person it names, who steps into nothing; the
-	// refusal names the operator holding it, not that person.
-	if claims.Imp {
+	// A token somebody else holds for the person it names (`act`: an
+	// impersonation, an exchange, as()) steps into and out of nothing: re-scoping
+	// it would mint that person's own token, without the actor and on a fresh
+	// clock. The refusal names the actor holding it, not that person.
+	if claims.Imp || claims.Act != nil {
 		record(ctx, db, actionFor(org), actorKey(claims.Act), "", ip, 403)
-		return httpx.Bad(403, "an impersonated session cannot step into an organization", ""), nil
+		return httpx.Bad(403, "a token held for someone else cannot step into or out of an organization", ""), nil
 	}
 	user, err := store.GetUserBySubject(ctx, db, claims.Subject)
 	if err != nil {
