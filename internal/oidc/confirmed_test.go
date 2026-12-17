@@ -5,6 +5,8 @@ package oidc
 
 import (
 	"errors"
+	"net/http"
+	"net/url"
 	"testing"
 
 	"hanzo.ai/orm"
@@ -145,5 +147,51 @@ func TestRefresh_AnUnconfirmedWalletAccountWaitsForItsAddress(t *testing.T) {
 	}
 	if status, out := refresh(t, app, "pub", held, nil); status != 200 {
 		t.Fatalf("the same refresh token after the address was proven = %d %v, want 200", status, out)
+	}
+}
+
+// The password grant is a door like the rest: an account that signs in with a wallet
+// and holds no address a code proved is granted nothing by it either, and the
+// refusal is the one the other doors give. The refusal comes after the password is
+// checked, so it is no oracle for who holds a wallet; once the address is proven the
+// same request is answered.
+func TestPasswordGrant_RefusesAnUnconfirmedWalletAccount(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "correct horse") // an address, never proven
+	walletLinked(t, db, "hanzo", "alice")
+	grant := func(password string) (*http.Response, map[string]any) {
+		return postToken(t, app, url.Values{
+			"grant_type": {"password"}, "client_id": {"hanzo-console"}, "client_secret": {"top-secret"},
+			"username": {"alice@hanzo.ai"}, "password": {password}, "scope": {"openid offline_access"},
+		})
+	}
+
+	resp, tok := grant("correct horse")
+	requireError(t, resp, tok, 400, "invalid_grant")
+	if tok["access_token"] != nil || tok["refresh_token"] != nil || tok["id_token"] != nil {
+		t.Fatalf("the refused grant still carried a token: %v", tok)
+	}
+	if desc := tok["error_description"]; desc != ErrEmailRequired.Error() {
+		t.Fatalf("error_description = %v, want %q", desc, ErrEmailRequired.Error())
+	}
+	// A wrong password is answered as a wrong password, not as the missing address.
+	resp, tok = grant("wrong horse")
+	requireError(t, resp, tok, 400, "invalid_grant")
+	if desc := tok["error_description"]; desc == ErrEmailRequired.Error() {
+		t.Fatalf("a wrong password was answered with the address rule: %v", tok)
+	}
+
+	u, err := store.GetUserByName(tctx(), db, "hanzo", "alice")
+	if err != nil || u == nil {
+		t.Fatal(err)
+	}
+	u.EmailVerified = true
+	if err := u.UpdateCtx(tctx()); err != nil {
+		t.Fatal(err)
+	}
+	resp, tok = grant("correct horse")
+	if resp.StatusCode != 200 || tok["access_token"] == nil {
+		t.Fatalf("a confirmed account was refused: %d %v", resp.StatusCode, tok)
 	}
 }

@@ -423,6 +423,15 @@ func BindBetaGate(g BetaGate) { oidc.BindBetaGate(g) }
 // BetaGateBound reports whether this deployment supplied a flag source.
 func BetaGateBound() bool { return oidc.BetaGateBound() }
 
+// Ledger is the books a host installs into IAM: whether the wallet an account spends
+// from holds money. IAM links no ledger (cloud imports IAM), so the host that composes
+// both binds it. A host that binds nothing fails closed: no stranded account is founded
+// an org on sign-in, because none is known to hold nothing.
+type Ledger = oidc.Ledger
+
+// BindLedger installs the ledger. Call it at boot, before serving.
+func BindLedger(l Ledger) { oidc.BindLedger(l) }
+
 // SetIdentifierAdmit installs the count the identifier lookup spends its questions
 // on, in place of each process's own: a host running several replicas installs one
 // they share, so a client is held to one limit between them. f is handed the client

@@ -38,6 +38,9 @@ import (
 func Admin(ctx context.Context, db orm.DB, org, owner, name string, next bool) error {
 	p, ok := principal.From(ctx)
 	if !ok || (p.Sudo && p.App == nil) {
+		if !next && org == policy.AdminOrg {
+			return Last(ctx, db, org, owner, name)
+		}
 		return nil
 	}
 	switch {
@@ -61,11 +64,22 @@ func Admin(ctx context.Context, db orm.DB, org, owner, name string, next bool) e
 // one: an org with no admin has nobody to run it but the platform. A SuperAdmin
 // is not refused, since the platform must be able to take an org back. An
 // account that is not counted as an admin (store.Admins) leaves nobody behind.
+//
+// The admin org is the exception to the exception: nobody takes the platform back
+// from itself, so the last SuperAdmin (store.SuperAdmins) stays whoever asks, the
+// host's own calls included. With none left there is nobody to raise another, and a
+// declaration grants admin only to an account it creates.
 func Last(ctx context.Context, db orm.DB, org, owner, name string) error {
-	if p, ok := principal.From(ctx); ok && p.Sudo && p.App == nil {
-		return nil
+	var admins []string
+	var err error
+	if org == policy.AdminOrg {
+		admins, err = store.SuperAdmins(ctx, db)
+	} else {
+		if p, ok := principal.From(ctx); ok && p.Sudo && p.App == nil {
+			return nil
+		}
+		admins, err = store.Admins(ctx, db, org)
 	}
-	admins, err := store.Admins(ctx, db, org)
 	if err != nil {
 		return zip.ErrInternal(err.Error())
 	}

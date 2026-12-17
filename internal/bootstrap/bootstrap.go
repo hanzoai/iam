@@ -503,11 +503,23 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 			// "did I make this?" is unanswerable. The TRANSITION is answerable, and it
 			// is the half that matters — leaving the bit where it was found grants
 			// nothing, which is exactly what every steady-state reconcile does.
-			// Lowering it stays open: a revocation is safe from any caller.
+			// Lowering it stays open on every row but a SuperAdmin's (below): a
+			// revocation is safe from any caller.
 			if in.IsAdmin && !existing.IsAdmin {
 				return refuse(400, fmt.Sprintf(
 					"account %s/%s already exists without org-admin, and a declaration grants "+
 						"it only to an account it creates", in.Owner, in.Name)), nil
+			}
+			// A declaration never lowers a SuperAdmin. IsAdmin is what makes a row of
+			// the admin org one, and a steady-state declaration that says nothing about
+			// it reads as false: converging it would strip the platform operator and
+			// void every token they hold, from a service token that is no SuperAdmin.
+			// Taking the role away is the users surface, asked by a SuperAdmin, which
+			// keeps the last one.
+			if existing.SuperAdmin() && !in.IsAdmin {
+				return refuse(400, fmt.Sprintf(
+					"account %s/%s is a SuperAdmin, and a declaration does not lower one: "+
+						"state isAdmin true, or have a SuperAdmin change it", in.Owner, in.Name)), nil
 			}
 			// A SuperAdmin's password, address and phone are how they sign in and how
 			// they recover, so a declaration sets them at creation and never again. The

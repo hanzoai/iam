@@ -23,6 +23,7 @@ const settlePassword = "correct horse battery staple"
 // caller then makes it a founding application, as it is in production.
 func registeredInHanzo(t *testing.T, email string) (*schema.Application, orm.DB, *schema.User, func() map[string]any) {
 	t.Helper()
+	bindBooks(t, books{})
 	srv, db := newServer(t)
 	seedApp(t, db, appOpts{clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true})
 	seedOrg(t, db, "hanzo")
@@ -290,4 +291,60 @@ func TestSettle_AReplayCarriesWhatTheStoppedFoundingLeft(t *testing.T) {
 		t.Fatalf("key = %+v, want it held by replay/replay", got)
 	}
 	_ = user
+}
+
+// books is a stand-in for the host's ledger: the wallets that hold money, by "owner/name".
+type books map[string]bool
+
+func (b books) Holds(_ context.Context, owner, name string) (bool, error) {
+	return b[owner+"/"+name], nil
+}
+
+// bindBooks installs the ledger for the test and takes it away after.
+func bindBooks(t *testing.T, l Ledger) {
+	t.Helper()
+	BindLedger(l)
+	t.Cleanup(func() { BindLedger(nil) })
+}
+
+// brokenBooks cannot be read.
+type brokenBooks struct{}
+
+func (brokenBooks) Holds(context.Context, string, string) (bool, error) {
+	return false, errors.New("ledger unavailable")
+}
+
+// A balance is the money's own book's to carry. The wallet of an account in `hanzo`
+// is ledger wallet:<name> under org hanzo, and the org the move founds spends its own
+// pool, so a move before the carry leaves the money where its owner can no longer
+// spend it. An account whose wallet holds anything is left where it is, working, and
+// is founded the first time it signs in after the carry; one the ledger cannot answer
+// for is left too, and so is every account when no ledger was bound.
+func TestSettle_LeavesAnAccountHoldingMoneyUntilItIsCarried(t *testing.T) {
+	app, db, user, signIn := registeredInHanzo(t, "funded@example.com")
+	ledger := books{"hanzo/funded": true}
+	BindLedger(ledger)
+
+	for what, l := range map[string]Ledger{"money held": ledger, "ledger unreadable": brokenBooks{}, "no ledger bound": nil} {
+		BindLedger(l)
+		got, _ := Settle(tctx(), db, app, user)
+		if got != user {
+			t.Errorf("%s: Settle returned %v, want the account as it was", what, got)
+		}
+		if m := signIn(); m["status"] != "ok" {
+			t.Fatalf("%s: the person was refused: %v", what, m)
+		}
+		if u, _ := store.GetUserByName(tctx(), db, "hanzo", "funded"); u == nil {
+			t.Fatalf("%s: the account was moved out from under its balance", what)
+		}
+	}
+
+	// The carry reads the wallet at zero, and the next sign-in founds the org.
+	BindLedger(books{})
+	if m := signIn(); m["status"] != "ok" {
+		t.Fatalf("sign-in refused after the carry: %v", m)
+	}
+	if u, _ := store.GetUserByName(tctx(), db, "funded", "funded"); u == nil {
+		t.Fatal("the carried account was not founded its org")
+	}
 }

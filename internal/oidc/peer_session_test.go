@@ -195,3 +195,30 @@ func requireHop(t *testing.T, resp *http.Response, wantHost string) string {
 	}
 	return hop
 }
+
+// The marker is there or it is not: a request that spells it with no value has still
+// been through the pair, so a hop that finds it asks nobody and the request ends at the
+// issuer's own login. Read as "no value, no marker" it sent the request back and forth
+// between the two hosts for as long as the client followed redirects.
+func TestPeerSession_AnEmptyMarkerStillSaysTheRequestWasSent(t *testing.T) {
+	app, _ := peerDeployment(t)
+	rawURL := authorizeURL(silentQuery("verifier-peer-session-empty-0123456789012345678901")) + "&_peer="
+
+	for _, start := range []string{"hanzo.ai", "hanzo.id"} {
+		host, next := start, rawURL
+		for hops := 0; ; hops++ {
+			resp := askAt(t, app, host, next, "")
+			if resp.StatusCode != http.StatusFound {
+				t.Fatalf("from %s: hop %d on %s answered %d, want a redirect", start, hops, host, resp.StatusCode)
+			}
+			loc := resp.Header.Get("Location")
+			if strings.HasPrefix(loc, hostedLoginPath+"?") {
+				break
+			}
+			if hops >= 2 {
+				t.Fatalf("from %s: still hopping after %d redirects: %s", start, hops+1, loc)
+			}
+			host, next = onHost(t, loc)
+		}
+	}
+}
