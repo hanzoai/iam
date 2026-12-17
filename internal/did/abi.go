@@ -6,8 +6,8 @@ package did
 import (
 	"math/big"
 
-	luxcrypto "github.com/luxfi/crypto"
-	"github.com/luxfi/crypto/common"
+	luxcrypto "github.com/luxfi/geth/crypto"
+	"github.com/luxfi/geth/common"
 )
 
 // Solidity call encoding for the four DIDRegistry methods this package uses.

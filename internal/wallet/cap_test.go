@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"hanzo.ai/orm"
-	luxcrypto "github.com/luxfi/crypto"
+	luxcrypto "github.com/luxfi/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"zap-proto.io/zip"
 
