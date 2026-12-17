@@ -72,16 +72,13 @@ func authorizeSpan(ctx context.Context, in, existing *schema.Application) error 
 	return nil
 }
 
-// reserved are the scopes a resource server reads as site administration (the
-// forge's `read:admin` and `write:admin`, internal/oidc/forgescope.go). A token
-// carries one only when its application declares it, so the declaration is the
-// grant, and it is a SuperAdmin's to make.
-var reserved = map[string]bool{"read:admin": true, "write:admin": true}
-
 // authorizeScopes refuses a write, by anyone but a SuperAdmin, that declares a
-// reserved scope the application did not already hold (existing, nil on a
-// create). Keeping a reserved scope a SuperAdmin declared, or removing one, is
-// anyone's who may write the application.
+// reserved scope (schema.ReservedScope: the forge's read:admin and write:admin)
+// the application did not already hold (existing, nil on a create). Keeping a
+// reserved scope a SuperAdmin declared, or removing one, is anyone's who may
+// write the application. A token carries one only for a platform application
+// (internal/oidc grantable and Signer.reserves): this guards the declaration,
+// those guard the grant.
 func authorizeScopes(ctx context.Context, in, existing *schema.Application) error {
 	if authz.IsSuper(ctx) {
 		return nil
@@ -98,7 +95,7 @@ func authorizeScopes(ctx context.Context, in, existing *schema.Application) erro
 		if s == nil {
 			continue
 		}
-		if name := strings.TrimSpace(s.Name); reserved[name] && !held[name] {
+		if name := strings.TrimSpace(s.Name); schema.ReservedScope(name) && !held[name] {
 			return zip.ErrForbidden("only a SuperAdmin may declare the scope " + name)
 		}
 	}
@@ -468,7 +465,7 @@ func Update(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 // written answers a refused write: the row's own refusal is the caller's to fix,
 // anything else is the store's.
 func written(err error) error {
-	if errors.Is(err, schema.ErrUnconfined) {
+	if errors.Is(err, schema.ErrUnconfined) || errors.Is(err, schema.ErrScopeName) {
 		return zip.ErrBadRequest(err.Error())
 	}
 	return zip.ErrInternal(err.Error())

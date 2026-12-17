@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -232,6 +233,10 @@ type Signer struct {
 	// trail records a token carrying SuperAdmin authority (superadmin_trail.go).
 	// A Signer without one refuses to sign such a token.
 	trail func(Claims) error
+	// platform is the client id of the platform application this Signer was
+	// built for (signerFor), empty for any other. A token naming read:admin or
+	// write:admin is signed only with azp equal to it.
+	platform string
 }
 
 // NewSignerFromCert builds a Signer from a Cert, selecting the algorithm from
@@ -460,6 +465,9 @@ func (s *Signer) signClaims(claims Claims) (string, error) {
 	if s == nil {
 		return "", errors.New("jwt: nil signer")
 	}
+	if s.reserves(claims) {
+		return "", errReservedScope
+	}
 	sudo := claims.sudo()
 	if sudo && s.trail == nil {
 		return "", errNoTrail
@@ -478,6 +486,26 @@ func (s *Signer) signClaims(claims Claims) (string, error) {
 
 // errNoTrail refuses a SuperAdmin token from a signer that cannot record it.
 var errNoTrail = errors.New("jwt: a SuperAdmin token is signed only where its record is written")
+
+// errReservedScope refuses a token naming read:admin or write:admin for any
+// party but the platform application its Signer was built for.
+var errReservedScope = errors.New("jwt: read:admin and write:admin are signed only for the platform's own applications")
+
+// reserves reports whether claims name a reserved scope (schema.ReservedScope),
+// read as every resource server reads the claim (RFC 9068 §2.2.3: scopes
+// separated by spaces), for a party other than the platform application this
+// Signer was built for. Every grant holds a request to what its application may
+// be granted first (forgescope.go grantable); this is the mint's own check, so no
+// path that carries a scope from elsewhere — a refresh, an exchange, an agent's
+// assertion — signs one for anybody else.
+func (s *Signer) reserves(c Claims) bool {
+	for _, scope := range strings.Fields(c.Scope) {
+		if schema.ReservedScope(scope) && (s.platform == "" || c.Azp != s.platform) {
+			return true
+		}
+	}
+	return false
+}
 
 // sudo reports whether a resource server reading these claims grants SuperAdmin
 // authority: authz.Claims.Sudo, asked of the same membership set and class.

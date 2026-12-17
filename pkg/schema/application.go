@@ -94,6 +94,35 @@ type ScopeItem struct {
 	Tools       []string `json:"tools"`
 }
 
+// ScopeToken reports whether s is one scope as RFC 6749 §3.3 spells it:
+// scope-token = 1*( %x21 / %x23-5B / %x5D-7E ). A token's `scope` claim is
+// scope-tokens joined by spaces (RFC 9068 §2.2.3), so a name outside the grammar
+// reads as something other than the one scope declared: "openid write:admin" is
+// two.
+func ScopeToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// ReservedScope reports whether s is a scope a resource server reads as site
+// administration: the forge's read:admin and write:admin. IAM grants and signs
+// one only for a platform application (Application.Platform), and only a
+// SuperAdmin declares one (internal/applications authorizeScopes).
+func ReservedScope(s string) bool {
+	return s == "read:admin" || s == "write:admin"
+}
+
+// ErrScopeName refuses an application declaring a scope whose name is not one
+// RFC 6749 §3.3 scope-token.
+var ErrScopeName = errors.New("a scope name is one RFC 6749 scope-token: printable ASCII, no space, no '\"' and no '\\'")
+
 // ProviderItem binds a federated identity Provider into an application and
 // records how it may be used (sign-up/sign-in/unlink), its binding rule, and
 // the resolved Provider on read.
@@ -269,18 +298,26 @@ func (a *Application) ServesAnyOrg() bool {
 // serves other orgs.
 var ErrUnconfined = errors.New("an application of a reserved organization serves that organization alone: it cannot be shared or offer an org choice")
 
-// BeforeCreate refuses to store an unconfined application of a reserved org.
-// The rule sits on the row, so the applications API, the operator upsert and
-// the seed all meet it.
+// BeforeCreate refuses to store an unconfined application of a reserved org, or
+// one declaring a scope whose name is not one scope-token (ScopeToken). An item
+// with an empty name declares nothing, as every reader of Scopes takes it. The
+// rules sit on the row, so the applications API, the operator upsert, dynamic
+// registration and the seed all meet them.
 func (a *Application) BeforeCreate() error {
 	if a.Spans() && policy.IsReservedOrg(a.Organization) {
 		return ErrUnconfined
+	}
+	for _, s := range a.Scopes {
+		if s != nil && s.Name != "" && !ScopeToken(s.Name) {
+			return fmt.Errorf("%w: %q", ErrScopeName, s.Name)
+		}
 	}
 	return nil
 }
 
 // BeforeUpdate refuses the same on every update, a stored row included: such
-// a row is written again only once it serves its own org alone.
+// a row is written again only once it serves its own org alone and every scope
+// it declares is one scope-token.
 func (a *Application) BeforeUpdate(*Application) error {
 	return a.BeforeCreate()
 }
