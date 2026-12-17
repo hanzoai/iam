@@ -928,7 +928,7 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	}
 	s.trail = tokenTrail(ctx, db, at)
 	if app.Platform {
-		s.platform = app.ClientId
+		s.platform = app
 	}
 	return s, nil
 }

@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,10 +234,10 @@ type Signer struct {
 	// trail records a token carrying SuperAdmin authority (superadmin_trail.go).
 	// A Signer without one refuses to sign such a token.
 	trail func(Claims) error
-	// platform is the client id of the platform application this Signer was
-	// built for (signerFor), empty for any other. A token naming read:admin or
-	// write:admin is signed only with azp equal to it.
-	platform string
+	// platform is the platform application this Signer was built for
+	// (signerFor), nil for any other. A token naming read:admin or write:admin
+	// is signed only for it (reserves).
+	platform *schema.Application
 }
 
 // NewSignerFromCert builds a Signer from a Cert, selecting the algorithm from
@@ -494,17 +495,19 @@ var errReservedScope = errors.New("jwt: read:admin and write:admin are signed on
 // reserves reports whether claims name a reserved scope (schema.ReservedScope),
 // read as every resource server reads the claim (RFC 9068 §2.2.3: scopes
 // separated by spaces), for a party other than the platform application this
-// Signer was built for. Every grant holds a request to what its application may
-// be granted first (forgescope.go grantable); this is the mint's own check, so no
-// path that carries a scope from elsewhere — a refresh, an exchange, an agent's
-// assertion — signs one for anybody else.
+// Signer was built for: azp must be its client id, and a token of a machine
+// class (Type set, schema.Program) must have it as subject too, so that no
+// exchange lends its scopes to another machine. Every grant holds a request to
+// what its application may be granted first (forgescope.go grantable); this is
+// the mint's own check, so no path that carries a scope from elsewhere — a
+// refresh, an exchange, an agent's assertion — signs one for anybody else.
 func (s *Signer) reserves(c Claims) bool {
-	for _, scope := range strings.Fields(c.Scope) {
-		if schema.ReservedScope(scope) && (s.platform == "" || c.Azp != s.platform) {
-			return true
-		}
+	p := s.platform
+	held := p != nil && p.ClientId != "" && c.Azp == p.ClientId && (c.Type == "" || c.Subject == p.GetId())
+	if held {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(strings.Fields(c.Scope), schema.ReservedScope)
 }
 
 // sudo reports whether a resource server reading these claims grants SuperAdmin

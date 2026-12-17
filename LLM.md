@@ -2127,16 +2127,22 @@ The forge narrows once more to the holder's role and resource permissions.
   flag): `grantable` drops them for any other, so a tenant's machine grant asking
   for one alone is `invalid_scope`;
 - signed only for one: a `Signer` built for a platform application (`signerFor`)
-  signs them with `azp` that application and nothing else; every other Signer
-  refuses (`errReservedScope` → 400 `invalid_scope`). Refresh, exchange, agent and
-  delegation paths carry scopes from elsewhere and meet the same check, so a grant
-  stored before the reservation renews nothing.
+  signs them with `azp` that application and, on a machine-class token (`type`
+  set), `sub` that application too; every other Signer refuses
+  (`errReservedScope` → 400 `invalid_scope`, from the token endpoint, the
+  exchange and `/v1/iam/assume` alike). Refresh, exchange, agent and delegation
+  paths carry scopes from elsewhere and meet the same check, so a grant stored
+  before the reservation renews nothing and no exchange lends the platform
+  application's scope to a service account.
 
 A scope name is one RFC 6749 §3.3 scope-token (`schema.ScopeToken`): printable
 ASCII, no space, `"` or `\`. `Application.BeforeCreate`/`BeforeUpdate` refuse any
 other (`ErrScopeName` → 400), so the API, the operator upsert, dynamic
 registration and the seed all meet it. A stored name outside the grammar grants
-nothing (`grantable` skips it), and the row is writable again once it is removed.
+nothing beyond its trimmed form (`grantable` trims, then skips a non-token), and
+the row is writable again once it is corrected. Until then the seed records the
+row in `Summary.Refused` and goes on, and deleting an org whose provider that row
+links answers 409, leaving the org in place.
 
 ## Moving the platform issuer: IAM_ACCEPTED_ISSUERS
 `IAM_ACCEPTED_ISSUERS` is a comma list of https origins (`https://hanzo.id,https://hanzo.ai`):

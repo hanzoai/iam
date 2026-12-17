@@ -121,6 +121,49 @@ func TestDelete_crossOrgProviderLinksAreRemoved(t *testing.T) {
 	}
 }
 
+// An application linking the org's provider whose stored scope names cannot be
+// written again keeps its link, so the delete is refused 409 and the org stays;
+// once the application is corrected the same delete removes the link.
+func TestDelete_refusedWhileAProviderLinkCannotBeRemoved(t *testing.T) {
+	db := freshDB(t)
+	api := organizations.NewOrganizationAPI(db)
+	ctx := context.Background()
+	put(t, db, "widgets")
+	put(t, db, "acme")
+	seedRow(t, db, "widgets/okta", func(r *schema.Provider) {
+		r.Owner, r.Name, r.Type, r.ClientId = "widgets", "okta", "Okta", "victim-client"
+	})
+	seedRow(t, db, "acme/portal", func(r *schema.Application) {
+		r.Owner, r.Name, r.Organization = "acme", "portal", "acme"
+		r.Providers = []*schema.ProviderItem{{Owner: "widgets", Name: "okta", CanSignIn: true}}
+	})
+	app, err := orm.Get[schema.Application](db, "acme/portal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As an earlier release stored it: written raw, past the row hooks.
+	app.Scopes = []*schema.ScopeItem{{Name: "read:repository "}}
+	if _, err := db.Put(ctx, app.Key(), app); err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.Delete(ctx, &organizations.DeleteOrganizationInput{Owner: policy.AdminOrg, Name: "widgets"})
+	if got := code(t, err); got != 409 {
+		t.Fatalf("delete: status=%d (%v), want 409", got, err)
+	}
+	if _, err := orm.Get[schema.Organization](db, "admin/widgets"); err != nil {
+		t.Fatalf("the org went with a link left standing: %v", err)
+	}
+	app, _ = orm.Get[schema.Application](db, "acme/portal")
+	app.Scopes = []*schema.ScopeItem{{Name: "read:repository"}}
+	if err := app.UpdateCtx(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deleteOrg(t, api, "widgets")
+	if app, _ = orm.Get[schema.Application](db, "acme/portal"); len(app.Providers) != 0 {
+		t.Fatalf("acme/portal still links %v", app.Providers)
+	}
+}
+
 // IAM's own create takes only a name no customer is refused and only in the shape
 // every person-facing path produces: lowercase ASCII.
 func TestCreate_refusesHeldAndNonLowercaseNames(t *testing.T) {

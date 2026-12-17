@@ -66,32 +66,40 @@ func TestGrantable_ReservedScopeOnlyForAPlatformApplication(t *testing.T) {
 
 // The Signer is the mint's own check: whatever scope a path hands it, a token
 // naming read:admin or write:admin is signed only with azp the platform
-// application the Signer was built for, read as the forge reads the claim
-// (split on spaces).
+// application the Signer was built for and, for a machine class, that
+// application as subject, read as the forge reads the claim (split on spaces).
 func TestSigner_ReservedScopeOnlyForItsPlatformApplication(t *testing.T) {
 	now := time.Now()
-	id := Identity{Id: "admin/hanzo-cloud", Name: "hanzo-cloud", Type: schema.Program}
+	self := Identity{Id: "admin/hanzo-cloud", Name: "hanzo-cloud", Type: schema.Program}
+	bot := Identity{Id: "admin/deploy-bot", Name: "deploy-bot", Type: schema.Program}
+	person := Identity{Id: "hanzo/z", Name: "z"}
 	tenant := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
 	platform := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
-	platform.platform = "hanzo-cloud"
+	platform.platform = &schema.Application{Owner: "admin", Name: "hanzo-cloud", ClientId: "hanzo-cloud", Platform: true}
+	nameless := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
+	nameless.platform = &schema.Application{Owner: "admin", Name: "x", Platform: true}
 
 	for _, c := range []struct {
 		name   string
 		s      *Signer
+		id     Identity
 		azp    string
 		scope  string
 		signed bool
 	}{
-		{"tenant signer, write:admin", tenant, "acme-ops", "write:admin", false},
-		{"tenant signer, read:admin among others", tenant, "acme-ops", "openid read:admin write:repository", false},
-		{"tenant signer, the smuggled pair", tenant, "acme-ops", "openid write:admin", false},
-		{"tenant signer, tab-separated", tenant, "acme-ops", "openid\twrite:admin", false},
-		{"tenant signer, no reserved scope", tenant, "acme-ops", "openid write:repository", true},
-		{"platform signer, its own application", platform, "hanzo-cloud", "write:admin write:repository", true},
-		{"platform signer, another azp", platform, "acme-ops", "write:admin", false},
-		{"platform signer, no azp", platform, "", "write:admin", false},
+		{"tenant signer, write:admin", tenant, self, "acme-ops", "write:admin", false},
+		{"tenant signer, read:admin among others", tenant, self, "acme-ops", "openid read:admin write:repository", false},
+		{"tenant signer, the smuggled pair", tenant, self, "acme-ops", "openid write:admin", false},
+		{"tenant signer, tab-separated", tenant, self, "acme-ops", "openid\twrite:admin", false},
+		{"tenant signer, no reserved scope", tenant, self, "acme-ops", "openid write:repository", true},
+		{"platform signer, its own application", platform, self, "hanzo-cloud", "write:admin write:repository", true},
+		{"platform signer, a person through it", platform, person, "hanzo-cloud", "write:admin", true},
+		{"platform signer, another machine through it", platform, bot, "hanzo-cloud", "write:admin", false},
+		{"platform signer, another azp", platform, self, "acme-ops", "write:admin", false},
+		{"platform signer, no azp", platform, self, "", "write:admin", false},
+		{"platform signer without a client id, no azp", nameless, Identity{Id: "admin/x", Type: schema.Program}, "", "write:admin", false},
 	} {
-		_, err := c.s.SignUserToken(id, "hanzo", "https://git.hanzo.ai", c.azp, c.scope, time.Hour, now)
+		_, err := c.s.SignUserToken(c.id, "hanzo", "https://git.hanzo.ai", c.azp, c.scope, time.Hour, now)
 		if c.signed && err != nil {
 			t.Errorf("%s: %v, want a token", c.name, err)
 		}
