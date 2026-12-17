@@ -83,7 +83,7 @@ func TestSuperAdminTrail_EveryMintWritesAuditRowWithVerifiedIP(t *testing.T) {
 	t.Setenv("IAM_TOKEN_EXCHANGE_APPS", "admin-conf")
 	t.Setenv("IAM_ADMIN_TOKEN_EXCHANGE_APPS", "admin-conf")
 	app, db := newServer(t)
-	seedUserInOrg(t, db, "admin", "root", "root@admin.example", "pw")
+	seedSuperAdmin(t, db, "root", "root@admin.example", "pw")
 	seedUserInOrg(t, db, "hanzo", "alice", "alice@hanzo.ai", "pw")
 	adminApp := seedReservedApp(t, db, "admin-conf", "admin-s3cret", []string{testRedirect}, false)
 	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "hanzo-s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
@@ -326,7 +326,7 @@ func TestRefresh_ConcurrentSingleUseRace(t *testing.T) {
 			var clientID, secret, rt string
 			if tc.reserved {
 				clientID, secret = "admin-conf", "admin-s3cret"
-				seedUserInOrg(t, db, "admin", "root", "root@admin.example", "pw")
+				seedSuperAdmin(t, db, "root", "root@admin.example", "pw")
 				seedReservedApp(t, db, clientID, secret, []string{testRedirect}, false)
 				v := "verifier-race-admin-012345678901234567890123456789012"
 				code, _, _ := loginForCode(t, app, map[string]string{
@@ -543,7 +543,7 @@ func TestGroups_VerifiedMembershipAndExplicitReservedPrivilege(t *testing.T) {
 
 	seedUserInOrg(t, db, "hanzo", "op", "op@hanzo.ai", "pw")
 	seedUserInOrg(t, db, "hanzo", "plain", "plain@hanzo.ai", "pw")
-	seedUserInOrg(t, db, "admin", "root", "root@admin.example", "pw")
+	seedSuperAdmin(t, db, "root", "root@admin.example", "pw")
 	if _, err := store.EnsureMembership(tctx(), db, "hanzo/op", policy.AdminOrg, store.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
@@ -605,5 +605,67 @@ func TestGroups_VerifiedMembershipAndExplicitReservedPrivilege(t *testing.T) {
 	}
 	if !groupsIn(rootInfo)[policy.AdminOrg] {
 		t.Fatalf("SuperAdmin admin/root missing admin group: %v", rootInfo["groups"])
+	}
+}
+
+// A person of the admin org who is not its admin is no SuperAdmin, wherever the
+// token is read. IAM decides it on the row (owner admin AND IsAdmin) and mints the
+// row's role as the home membership, so a demoted SuperAdmin arrives as
+// {admin, member}: the shared predicate (authz.Claims.Sudo) refuses them, the
+// groups claim carries no `admin` for them, and no SuperAdmin token record is
+// written for a token that holds no such authority.
+func TestSuperAdmin_AdminOrgPersonWithoutTheFlagHoldsNothing(t *testing.T) {
+	app, db := newServer(t)
+	adminApp := seedReservedApp(t, db, "admin-conf", "admin-s3cret", []string{testRedirect}, false)
+	seedUserInOrg(t, db, "admin", "ops", "ops@admin.example", "pw") // IsAdmin false
+	seedSuperAdmin(t, db, "root", "root@admin.example", "pw")
+
+	mint := func(name string) (*Claims, map[string]any) {
+		t.Helper()
+		u, err := store.GetUserByName(tctx(), db, "admin", name)
+		if err != nil || u == nil {
+			t.Fatalf("load admin/%s: %v", name, err)
+		}
+		tok, _, err := MintUserToken(tctx(), db, adminApp, u, adminApp.ClientId, "hanzo.id", "/flagless-test")
+		if err != nil {
+			t.Fatalf("mint admin/%s: %v", name, err)
+		}
+		row, err := store.GetTokenByAccessTokenHash(tctx(), db, hashToken(tok))
+		if err != nil || row == nil {
+			t.Fatalf("load token row: %v", err)
+		}
+		row.Scope = "openid profile"
+		if err := store.SaveToken(tctx(), db, row); err != nil {
+			t.Fatal(err)
+		}
+		cl, err := verifyToken(tctx(), db, tok)
+		if err != nil {
+			t.Fatalf("verify: %v", err)
+		}
+		st, info := userinfo(t, app, tok)
+		if st != 200 {
+			t.Fatalf("userinfo admin/%s: %d %v", name, st, info)
+		}
+		return cl, info
+	}
+
+	root, rootInfo := mint("root")
+	if !root.sudo() || !groupsIn(rootInfo)[policy.AdminOrg] {
+		t.Fatalf("the SuperAdmin lost authority: sudo=%v groups=%v", root.sudo(), rootInfo["groups"])
+	}
+	before := len(superAdminAuditRows(t, db))
+
+	ops, opsInfo := mint("ops")
+	if len(ops.Orgs) == 0 || ops.Orgs[0].Org != policy.AdminOrg || ops.Orgs[0].Role != store.RoleMember {
+		t.Fatalf("precondition: the token should open with {admin, member}: %+v", ops.Orgs)
+	}
+	if ops.sudo() {
+		t.Error("a person of the admin org without the flag satisfies Claims.sudo()")
+	}
+	if groupsIn(opsInfo)[policy.AdminOrg] {
+		t.Errorf("a person of the admin org without the flag carries the admin group: %v", opsInfo["groups"])
+	}
+	if got := len(superAdminAuditRows(t, db)); got != before {
+		t.Errorf("a token with no platform authority wrote %d SuperAdmin record(s)", got-before)
 	}
 }

@@ -38,7 +38,7 @@ require (
 	golang.org/x/crypto v0.54.0
 	golang.org/x/sync v0.22.0
 	hanzo.ai/account v0.3.4
-	hanzo.ai/authz v1.10.48
+	hanzo.ai/authz v1.10.49
 	hanzo.ai/orm v0.6.46
 	hanzo.ai/outbound v1.0.1
 	zap-proto.io/fiber/v3 v3.4.2

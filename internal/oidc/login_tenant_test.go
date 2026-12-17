@@ -9,9 +9,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // seedUserInOrg creates a bcrypt-credentialed user in an arbitrary org.
@@ -30,6 +32,22 @@ func seedUserInOrg(t *testing.T, db orm.DB, org, name, email, password string) {
 	u.SetId(org + "/" + name)
 	if err := u.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed user %s/%s: %v", org, name, err)
+	}
+}
+
+// seedSuperAdmin seeds a person of the admin org WITH the org's admin flag, which is
+// what makes the row a SuperAdmin (schema.User.SuperAdmin) and what the token it is
+// minted carries as the admin role on its home membership.
+func seedSuperAdmin(t *testing.T, db orm.DB, name, email, password string) {
+	t.Helper()
+	seedUserInOrg(t, db, policy.AdminOrg, name, email, password)
+	u, err := store.GetUserByName(context.Background(), db, policy.AdminOrg, name)
+	if err != nil || u == nil {
+		t.Fatalf("read %s/%s: %v", policy.AdminOrg, name, err)
+	}
+	u.IsAdmin = true
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatalf("raise %s/%s: %v", policy.AdminOrg, name, err)
 	}
 }
 
