@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luxfi/crypto/pq/mldsa/mldsa65"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/schema"
 )

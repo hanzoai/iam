@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	luxcrypto "github.com/luxfi/geth/crypto"
+	luxcrypto "lux.network/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 

@@ -15,9 +15,9 @@ import (
 	"net/http"
 	"strings"
 
-	luxcrypto "github.com/luxfi/geth/crypto"
-	"github.com/luxfi/geth/common"
-	"github.com/luxfi/geth/rlp"
+	luxcrypto "lux.network/geth/crypto"
+	"lux.network/geth/common"
+	"lux.network/geth/rlp"
 )
 
 // The chain leg: a JSON-RPC client and a legacy EIP-155 transaction signer, and

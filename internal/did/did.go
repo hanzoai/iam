@@ -32,7 +32,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luxfi/geth/common"
+	"lux.network/geth/common"
 
 	"hanzo.ai/iam/pkg/schema"
 )

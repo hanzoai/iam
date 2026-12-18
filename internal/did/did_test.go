@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	luxcrypto "github.com/luxfi/geth/crypto"
-	"github.com/luxfi/geth/common"
-	"github.com/luxfi/geth/rlp"
+	luxcrypto "lux.network/geth/crypto"
+	"lux.network/geth/common"
+	"lux.network/geth/rlp"
 )
 
 // The anchor is exercised against a stub node rather than a chain: what has to
