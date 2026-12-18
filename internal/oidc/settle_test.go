@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"hanzo.ai/orm"
 
@@ -312,6 +313,42 @@ type brokenBooks struct{}
 
 func (brokenBooks) Holds(context.Context, string, string) (bool, error) {
 	return false, errors.New("ledger unavailable")
+}
+
+// stalledBooks never answers; it returns when the question is withdrawn.
+type stalledBooks struct{}
+
+func (stalledBooks) Holds(ctx context.Context, _, _ string) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// A ledger that hangs costs the sign-in its deadline and no more: the question is
+// withdrawn, and the account, whose wallet cannot be known to be empty, stays where it is.
+func TestSettle_ALedgerThatHangsIsAskedForOnlyItsDeadline(t *testing.T) {
+	app, db, user, signIn := registeredInHanzo(t, "slow@example.com")
+	BindLedger(stalledBooks{})
+
+	answered := make(chan *schema.User, 1)
+	go func() {
+		got, _ := Settle(tctx(), db, app, user)
+		answered <- got
+	}()
+	var got *schema.User
+	select {
+	case got = <-answered:
+	case <-time.After(ledgerDeadline + 2*time.Second):
+		t.Fatalf("Settle is still waiting on a ledger that never answers, want it back in about %v", ledgerDeadline)
+	}
+	if got != user {
+		t.Errorf("Settle returned %v, want the account as it was", got)
+	}
+	if m := signIn(); m["status"] != "ok" {
+		t.Fatalf("the person was refused: %v", m)
+	}
+	if u, _ := store.GetUserByName(tctx(), db, "hanzo", "slow"); u == nil {
+		t.Fatal("the account was moved on a balance nobody could read")
+	}
 }
 
 // A balance is the money's own book's to carry. The wallet of an account in `hanzo`
