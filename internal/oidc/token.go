@@ -376,7 +376,13 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 // survives: `cc` for a secret, `wl` for a cluster assertion. Reading it is how an
 // operator finds the services still holding a secret.
 func machineToken(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer, scope, resource, mark string, now time.Time) (tokenResponse, error) {
-	ttl := appTTL(app)
+	return machineTokenWithTTL(ctx, db, c, app, issuer, scope, resource, mark, appTTL(app), now)
+}
+
+func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer, scope, resource, mark string, ttl time.Duration, now time.Time) (tokenResponse, error) {
+	if ttl <= 0 {
+		ttl = appTTL(app)
+	}
 	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
 	if err != nil {
 		return tokenResponse{}, err

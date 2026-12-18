@@ -66,6 +66,11 @@ const (
 	// A SuperAdmin's impersonation hint (impersonate.go): the subject is the
 	// person to sign in as, the payload the operator, application and reason.
 	KindImpersonate = "impersonate"
+	// KindWorkloadJTI records a consumed single-use workload assertion jti
+	// (workload.go). Stored with Used=true and ExpireIn set to the assertion's
+	// expiry + skew leeway so concurrent or repeated exchanges with the same jti
+	// fail closed while expired rows are swept automatically.
+	KindWorkloadJTI = "workload-jti"
 )
 
 // ErrChallenge is the ONE opaque failure for every way a challenge can be refused

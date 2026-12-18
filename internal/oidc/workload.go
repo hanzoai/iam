@@ -4,8 +4,11 @@
 package oidc
 
 import (
+	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -92,10 +96,33 @@ const (
 	// assertionLeeway tolerates small clock skew (nbf/exp) between an external
 	// issuer such as GitHub Actions OIDC and this IAM node.
 	assertionLeeway = 30 * time.Second
+
+	// signingMaxTTL is the hard server-side lifetime ceiling for signing and
+	// high-assurance workload tokens (5 minutes = 300 seconds).
+	signingMaxTTL = 5 * time.Minute
+
+	// workloadJTIPrefix namespaces single-use assertion replay records inside the
+	// login_challenges table so they never collide with human MFA challenges.
+	workloadJTIPrefix        = "wl-jti-"
+	workloadJTIPurgeBatch    = 50
+	workloadJTISweepInterval = 60
 )
 
+// forbiddenSigningEvents are GitHub Actions trigger events that run untrusted
+// pull-request or external-contributor code and are unconditionally forbidden on
+// signing / high-assurance workload mappings, both at config load and at runtime.
+var forbiddenSigningEvents = []string{
+	"pull_request",
+	"pull_request_target",
+	"pull_request_review",
+	"pull_request_review_comment",
+	"issue_comment",
+	"fork",
+}
+
 // assertionClaims is what an assertion states: the registered claims every
-// issuer sets, and the repository claims GitHub adds to an Actions ID token.
+// issuer sets, and the repository/workflow claims GitHub adds to an Actions ID
+// token.
 type assertionClaims struct {
 	jwt.RegisteredClaims
 	RepositoryOwner   string `json:"repository_owner"`
@@ -103,6 +130,14 @@ type assertionClaims struct {
 	Repository        string `json:"repository"`
 	RepositoryID      string `json:"repository_id"`
 	Ref               string `json:"ref"`
+	RefProtected      string `json:"ref_protected"`
+	SHA               string `json:"sha"`
+	EventName         string `json:"event_name"`
+	Environment       string `json:"environment"`
+	JobWorkflowRef    string `json:"job_workflow_ref"`
+	JobWorkflowSHA    string `json:"job_workflow_sha"`
+	WorkflowRef       string `json:"workflow_ref"`
+	WorkflowSHA       string `json:"workflow_sha"`
 }
 
 // clusterAlgs is the closed set of algorithms a cluster assertion may be signed
@@ -148,7 +183,8 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 500, "server_error", "")
 	}
 	audiences := assertionAudiences(iss)
-	claims, err := verifyAssertion(assertion, audiences, set)
+	ghAudiences := repositoryAudiences(audiences, repos)
+	claims, err := verifyAssertion(assertion, audiences, ghAudiences, set)
 	if err != nil {
 		logAssertionFailure(err)
 		return tokenError(c, 400, "invalid_grant", "the assertion is invalid or expired")
@@ -162,17 +198,27 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	//    repository instead (repositoryApp), and reaches the one CI application
 	//    configured for it.
 	var org, clientID string
+	var matchedRepo *repository
 	if normalizeIssuer(claims.Issuer) == githubIssuer {
-		if org, clientID, err = repositoryApp(claims, repos); err != nil {
+		matchedRepo, org, clientID, err = repositoryApp(claims, repos)
+		if err != nil {
 			slog.Warn("iam: workload repository unauthorized",
 				"iss", normalizeIssuer(claims.Issuer),
 				"repository", claims.Repository,
+				"repository_id", claims.RepositoryID,
 				"repository_owner", claims.RepositoryOwner,
 				"repository_owner_id", claims.RepositoryOwnerID,
 				"ref", claims.Ref,
+				"event_name", claims.EventName,
+				"environment", claims.Environment,
+				"job_workflow_ref", claims.JobWorkflowRef,
 				"err", err,
 			)
 			return tokenError(c, 403, "unauthorized_client", err.Error())
+		}
+		if audErr := verifyRepositoryAudience(claims, matchedRepo, iss, audiences); audErr != nil {
+			logAssertionFailure(audErr)
+			return tokenError(c, 400, "invalid_grant", "the assertion audience is invalid")
 		}
 	} else {
 		namespace, account := serviceAccount(claims.Subject)
@@ -210,7 +256,45 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 400, "invalid_scope", err.Error())
 	}
-	resp, err := machineToken(ctx, db, c, app, iss, scope, resourceOf(c), "wl", now)
+	ttl, ttlStatus, ttlCode, ttlErr := resolveWorkloadTTL(app, matchedRepo, claims, requestedLifetime(c), now)
+	if ttlErr != nil {
+		if ttlCode == "invalid_grant" {
+			logAssertionFailure(&assertionFailure{
+				reason: "assertion_lifetime_exceeded",
+				iss:    normalizeIssuer(claims.Issuer),
+				err:    ttlErr,
+			})
+		}
+		return tokenError(c, ttlStatus, ttlCode, ttlErr.Error())
+	}
+	// Single-use jti replay protection for signing / high-assurance mappings
+	// (and any mapping that opts into require_single_use). Runs atomically right
+	// before minting so concurrent duplicate exchanges produce at most one token.
+	if matchedRepo != nil && (matchedRepo.Signing || matchedRepo.RequireSingleUse) {
+		jtiExp := claims.ExpiresAt.Time.Add(assertionLeeway)
+		if err := claimWorkloadJTI(ctx, db, claims.Issuer, claims.ID, claims.Subject, jtiExp, now); err != nil {
+			switch {
+			case errors.Is(err, errMissingJTI):
+				logAssertionFailure(&assertionFailure{
+					reason: "missing_jti",
+					iss:    normalizeIssuer(claims.Issuer),
+					err:    err,
+				})
+				return tokenError(c, 400, "invalid_grant", err.Error())
+			case errors.Is(err, errAssertionReplayed):
+				logAssertionFailure(&assertionFailure{
+					reason: "jti_replay",
+					iss:    normalizeIssuer(claims.Issuer),
+					err:    err,
+				})
+				return tokenError(c, 400, "invalid_grant", err.Error())
+			default:
+				slog.Error("iam: workload jti replay claim failed", "iss", normalizeIssuer(claims.Issuer), "err", err)
+				return tokenError(c, 500, "server_error", "")
+			}
+		}
+	}
+	resp, err := machineTokenWithTTL(ctx, db, c, app, iss, scope, resourceOf(c), "wl", ttl, now)
 	if err != nil {
 		return mintError(c, err)
 	}
@@ -264,6 +348,8 @@ func (f *assertionFailure) Unwrap() error { return f.err }
 var (
 	errUnconfiguredIssuer = errors.New("workload: issuer is not configured")
 	errMissingKid         = errors.New("workload: the assertion carries no kid")
+	errMissingJTI         = errors.New("the assertion is missing a required jti claim")
+	errAssertionReplayed  = errors.New("the assertion has already been used (jti replay detected)")
 )
 
 type jwksFetchError struct{ err error }
@@ -351,7 +437,7 @@ func classifyAssertionError(err error, claims *assertionClaims, alg, kid string)
 // returns its validated claims. Fail-closed by construction: the issuer selects
 // the key source, so an issuer nobody configured has no keys and therefore no
 // verification path at all — there is nothing to relax.
-func verifyAssertion(assertion string, audiences []string, set map[string]*cluster) (*assertionClaims, error) {
+func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[string]*cluster) (*assertionClaims, error) {
 	claims := &assertionClaims{}
 	var seenAlg, seenKid string
 	key := func(t *jwt.Token) (any, error) {
@@ -384,15 +470,20 @@ func verifyAssertion(assertion string, audiences []string, set map[string]*clust
 	); err != nil {
 		return nil, classifyAssertionError(err, claims, seenAlg, seenKid)
 	}
-	// The assertion is for this IAM: its audience is one of the issuers it answers as.
-	if !slices.ContainsFunc(claims.Audience, func(a string) bool { return slices.Contains(audiences, normalizeIssuer(a)) }) {
+	allowed := audiences
+	if normalizeIssuer(claims.Issuer) == githubIssuer && len(ghAudiences) > 0 {
+		allowed = ghAudiences
+	}
+	// The assertion is for this IAM: its audience is one of the issuers it answers as
+	// (or an explicit per-repository GitHub audience, re-checked strictly per mapping).
+	if len(claims.Audience) == 0 || !slices.ContainsFunc(claims.Audience, func(a string) bool { return slices.Contains(allowed, normalizeIssuer(a)) }) {
 		return nil, &assertionFailure{
 			reason:            "invalid_audience",
 			iss:               normalizeIssuer(claims.Issuer),
 			kid:               seenKid,
 			alg:               seenAlg,
 			aud:               []string(claims.Audience),
-			expectedAudiences: audiences,
+			expectedAudiences: allowed,
 			err:               jwt.ErrTokenInvalidAudience,
 		}
 	}
@@ -713,10 +804,35 @@ func workloads() (map[string]string, error) {
 // repository is one IAM_REPOSITORIES entry: the CI application a repository's
 // runs speak for, as the org it belongs to and its name in that org, and the id
 // of the GitHub account that must own the repository.
+//
+// When Signing is true (production signing / high-assurance principal), the entry
+// is fail-closed: it MUST pin an immutable repository_id, approved workflow
+// identities (job_workflow_refs), required deployment environments, an approved
+// event_name allowlist free of PR triggers, and protected release refs. At
+// runtime, every signing exchange additionally enforces strict single-audience
+// verification, valid git commit/workflow SHAs, a hard 5-minute (<=300s) token
+// lifetime ceiling, and atomic single-use jti replay rejection.
+//
+// Optional policy fields are also enforced whenever declared on non-signing
+// entries; omitting them preserves backwards compatibility for existing CI
+// mappings.
 type repository struct {
-	Org     string `json:"org"`
-	App     string `json:"app"`
-	OwnerID string `json:"owner_id"`
+	Org                 string   `json:"org"`
+	App                 string   `json:"app"`
+	OwnerID             string   `json:"owner_id"`
+	RepositoryID        string   `json:"repository_id,omitempty"`
+	Signing             bool     `json:"signing,omitempty"`
+	Audience            string   `json:"audience,omitempty"`
+	JobWorkflowRefs     []string `json:"job_workflow_refs,omitempty"`
+	JobWorkflowSHAs     []string `json:"job_workflow_shas,omitempty"`
+	WorkflowRefs        []string `json:"workflow_refs,omitempty"`
+	WorkflowSHAs        []string `json:"workflow_shas,omitempty"`
+	Refs                []string `json:"refs,omitempty"`
+	RequireRefProtected bool     `json:"require_ref_protected,omitempty"`
+	Environments        []string `json:"environments,omitempty"`
+	EventNames          []string `json:"event_names,omitempty"`
+	MaxTTLSeconds       int      `json:"max_ttl_seconds,omitempty"`
+	RequireSingleUse    bool     `json:"require_single_use,omitempty"`
 }
 
 // repositories reads IAM_REPOSITORIES — which GitHub repositories speak, and
@@ -729,8 +845,9 @@ type repository struct {
 // A key is an account, one repository of it, or one ref of that repository,
 // always exact. The account id is required: a GitHub account can be renamed and
 // its old name registered by someone else, and the id is the one claim that
-// cannot follow the name. An entry missing any field refuses the whole map, for
-// the reason workloads gives.
+// cannot follow the name. An entry missing any required field or violating
+// signing-principal invariants refuses the whole map, for the reason workloads
+// gives.
 func repositories() (map[string]repository, error) {
 	raw := strings.TrimSpace(os.Getenv(envRepositories))
 	if raw == "" {
@@ -741,38 +858,562 @@ func repositories() (map[string]repository, error) {
 		return nil, fmt.Errorf("%s: invalid JSON: %w", envRepositories, err)
 	}
 	for key, r := range repos {
-		name, ref, _ := strings.Cut(key, "@")
-		owner, repo, hasRepo := strings.Cut(name, "/")
-		bad := owner == "" || strings.ContainsAny(key, " *?") ||
-			(hasRepo && (repo == "" || strings.Contains(repo, "/"))) ||
-			(strings.Contains(key, "@") && (!hasRepo || !strings.HasPrefix(ref, "refs/")))
-		if _, err := strconv.ParseInt(r.OwnerID, 10, 64); bad || err != nil || r.Org == "" || r.App == "" {
-			return nil, fmt.Errorf("%s: %q must map an account, <owner>/<repo> or <owner>/<repo>@<ref> to {org, app, owner_id}", envRepositories, key)
+		if err := validateRepositoryConfig(key, r); err != nil {
+			return nil, fmt.Errorf("%s: %w", envRepositories, err)
 		}
 	}
 	return repos, nil
 }
 
-// repositoryApp is the org and clientId a GitHub run speaks for: the most
-// specific entry that names it — the ref, then the repository, then the account
-// — provided the account that owns the repository is the one the entry was
-// written for.
-func repositoryApp(claims *assertionClaims, repos map[string]repository) (string, string, error) {
+func validateRepositoryConfig(key string, r repository) error {
+	name, keyRef, hasAt := strings.Cut(key, "@")
+	owner, repo, hasRepo := strings.Cut(name, "/")
+	bad := owner == "" || strings.ContainsAny(key, " *?") ||
+		(hasRepo && (repo == "" || strings.Contains(repo, "/"))) ||
+		(hasAt && (!hasRepo || !strings.HasPrefix(keyRef, "refs/")))
+	ownerID, err := strconv.ParseInt(r.OwnerID, 10, 64)
+	if bad || err != nil || ownerID <= 0 || r.Org == "" || r.App == "" {
+		return fmt.Errorf("%q must map an account, <owner>/<repo> or <owner>/<repo>@<ref> to {org, app, owner_id}", key)
+	}
+	if r.RepositoryID != "" {
+		if !hasRepo {
+			return fmt.Errorf("%q sets repository_id on an account-wide key; pin a specific <owner>/<repo>", key)
+		}
+		repoID, err := strconv.ParseInt(r.RepositoryID, 10, 64)
+		if err != nil || repoID <= 0 {
+			return fmt.Errorf("%q has invalid repository_id %q", key, r.RepositoryID)
+		}
+	}
+	if r.Audience != "" {
+		if normalizeIssuer(r.Audience) == "" || strings.ContainsAny(r.Audience, " \t\r\n*?") {
+			return fmt.Errorf("%q has invalid audience %q", key, r.Audience)
+		}
+	}
+	if r.MaxTTLSeconds < 0 {
+		return fmt.Errorf("%q has negative max_ttl_seconds %d", key, r.MaxTTLSeconds)
+	}
+	for _, refPat := range r.Refs {
+		if !validRefPattern(refPat) {
+			return fmt.Errorf("%q has invalid release ref pattern %q", key, refPat)
+		}
+	}
+	for _, wfPat := range r.JobWorkflowRefs {
+		if !validWorkflowRefPattern(wfPat) {
+			return fmt.Errorf("%q has invalid job_workflow_ref pattern %q", key, wfPat)
+		}
+	}
+	for _, wfSHA := range r.JobWorkflowSHAs {
+		if !isGitSHA(wfSHA) {
+			return fmt.Errorf("%q has invalid job_workflow_sha %q", key, wfSHA)
+		}
+	}
+	for _, wfPat := range r.WorkflowRefs {
+		if !validWorkflowRefPattern(wfPat) {
+			return fmt.Errorf("%q has invalid workflow_ref pattern %q", key, wfPat)
+		}
+	}
+	for _, wfSHA := range r.WorkflowSHAs {
+		if !isGitSHA(wfSHA) {
+			return fmt.Errorf("%q has invalid workflow_sha %q", key, wfSHA)
+		}
+	}
+	for _, env := range r.Environments {
+		if env == "" || strings.ContainsAny(env, " \t\r\n*?") {
+			return fmt.Errorf("%q has invalid environment %q", key, env)
+		}
+	}
+	for _, ev := range r.EventNames {
+		if ev == "" || strings.ContainsAny(ev, " \t\r\n*?") {
+			return fmt.Errorf("%q has invalid event_name %q", key, ev)
+		}
+	}
+	if r.Signing {
+		if !hasRepo {
+			return fmt.Errorf("%q: signing mapping must pin a specific <owner>/<repo>", key)
+		}
+		if r.RepositoryID == "" {
+			return fmt.Errorf("%q: signing mapping must declare immutable repository_id", key)
+		}
+		if len(r.JobWorkflowRefs) == 0 {
+			return fmt.Errorf("%q: signing mapping must declare approved job_workflow_refs", key)
+		}
+		if len(r.Environments) == 0 {
+			return fmt.Errorf("%q: signing mapping must declare required environments", key)
+		}
+		if len(r.EventNames) == 0 {
+			return fmt.Errorf("%q: signing mapping must declare approved event_names", key)
+		}
+		for _, ev := range r.EventNames {
+			if slices.Contains(forbiddenSigningEvents, ev) {
+				return fmt.Errorf("%q: signing mapping forbids event_name %q", key, ev)
+			}
+		}
+		if hasAt {
+			if !validRefPattern(keyRef) {
+				return fmt.Errorf("%q: signing mapping key ref %q is not a protected release ref", key, keyRef)
+			}
+		} else if len(r.Refs) == 0 {
+			return fmt.Errorf("%q: signing mapping must pin protected release refs", key)
+		}
+		if r.MaxTTLSeconds > int(signingMaxTTL.Seconds()) {
+			return fmt.Errorf("%q: signing mapping max_ttl_seconds %d exceeds %ds ceiling", key, r.MaxTTLSeconds, int(signingMaxTTL.Seconds()))
+		}
+	}
+	return nil
+}
+
+// repositoryAudiences returns IAM's own audiences plus any explicit per-repo
+// audience configured in IAM_REPOSITORIES. Non-GitHub assertions never see the
+// extra entries, and GitHub assertions are re-checked strictly against the
+// matched mapping in verifyRepositoryAudience.
+func repositoryAudiences(base []string, repos map[string]repository) []string {
+	out := slices.Clone(base)
+	for _, r := range repos {
+		if aud := normalizeIssuer(r.Audience); aud != "" && !slices.Contains(out, aud) {
+			out = append(out, aud)
+		}
+	}
+	return out
+}
+
+// verifyRepositoryAudience enforces exact audience binding for a matched GitHub
+// repository mapping. Signing mappings (and any mapping with an explicit
+// audience) require a single unambiguous `aud` claim matching the expected
+// audience; non-signing mappings without a custom audience require one of IAM's
+// own issuers (never another mapping's custom audience).
+func verifyRepositoryAudience(claims *assertionClaims, r *repository, primaryIss string, iamAudiences []string) *assertionFailure {
+	if r == nil {
+		return nil
+	}
+	if r.Audience != "" {
+		want := normalizeIssuer(r.Audience)
+		if len(claims.Audience) == 1 && normalizeIssuer(claims.Audience[0]) == want {
+			return nil
+		}
+		return &assertionFailure{
+			reason:            "invalid_audience",
+			iss:               normalizeIssuer(claims.Issuer),
+			aud:               []string(claims.Audience),
+			expectedAudiences: []string{want},
+			err:               jwt.ErrTokenInvalidAudience,
+		}
+	}
+	if r.Signing {
+		want := normalizeIssuer(primaryIss)
+		if len(claims.Audience) == 1 && normalizeIssuer(claims.Audience[0]) == want {
+			return nil
+		}
+		return &assertionFailure{
+			reason:            "invalid_audience",
+			iss:               normalizeIssuer(claims.Issuer),
+			aud:               []string(claims.Audience),
+			expectedAudiences: []string{want},
+			err:               jwt.ErrTokenInvalidAudience,
+		}
+	}
+	if slices.ContainsFunc(claims.Audience, func(a string) bool { return slices.Contains(iamAudiences, normalizeIssuer(a)) }) {
+		return nil
+	}
+	return &assertionFailure{
+		reason:            "invalid_audience",
+		iss:               normalizeIssuer(claims.Issuer),
+		aud:               []string(claims.Audience),
+		expectedAudiences: iamAudiences,
+		err:               jwt.ErrTokenInvalidAudience,
+	}
+}
+
+// repositoryApp is the matched policy, org, and clientId a GitHub run speaks
+// for: the most specific entry that names it — the ref, then the repository,
+// then the account — provided every configured identity, repository, workflow,
+// ref, environment, and event invariant holds.
+func repositoryApp(claims *assertionClaims, repos map[string]repository) (*repository, string, string, error) {
+	if normalizeIssuer(claims.Issuer) != githubIssuer {
+		return nil, "", "", errors.New("the assertion was not issued by GitHub Actions OIDC")
+	}
 	owner, repo := claims.RepositoryOwner, claims.Repository
 	if owner == "" || !strings.HasPrefix(repo, owner+"/") || !namesRepository(claims) {
-		return "", "", errors.New("the assertion does not name a repository")
+		return nil, "", "", errors.New("the assertion does not name a repository")
 	}
 	for _, key := range []string{repo + "@" + claims.Ref, repo, owner} {
 		r, ok := repos[key]
 		if !ok {
 			continue
 		}
-		if r.OwnerID != claims.RepositoryOwnerID {
-			return "", "", fmt.Errorf("%s is configured for GitHub account %s, and this run belongs to account %s", key, r.OwnerID, claims.RepositoryOwnerID)
+		if err := verifyRepositoryClaims(key, &r, claims); err != nil {
+			return nil, "", "", err
 		}
-		return r.Org, r.Org + "-" + r.App, nil
+		return &r, r.Org, r.Org + "-" + r.App, nil
 	}
-	return "", "", fmt.Errorf("no CI application is configured for the repository %s", repo)
+	return nil, "", "", fmt.Errorf("no CI application is configured for the repository %s", repo)
+}
+
+func verifyRepositoryClaims(key string, r *repository, claims *assertionClaims) error {
+	if claims.RepositoryOwnerID == "" || r.OwnerID != claims.RepositoryOwnerID {
+		return fmt.Errorf("%s is configured for GitHub account %s, and this run belongs to account %s", key, r.OwnerID, claims.RepositoryOwnerID)
+	}
+	if r.RepositoryID != "" {
+		if claims.RepositoryID == "" {
+			return fmt.Errorf("%s requires immutable repository_id %s, but the assertion omitted repository_id", key, r.RepositoryID)
+		}
+		if claims.RepositoryID != r.RepositoryID {
+			return fmt.Errorf("%s is configured for repository_id %s, and this run belongs to repository_id %s", key, r.RepositoryID, claims.RepositoryID)
+		}
+	}
+	if r.Signing {
+		if !isGitSHA(claims.SHA) {
+			return fmt.Errorf("%s requires a valid commit sha, got %q", key, claims.SHA)
+		}
+		if claims.Ref == "" || !validReleaseRefValue(claims.Ref) {
+			return fmt.Errorf("%s requires a protected release ref, got %q", key, claims.Ref)
+		}
+	}
+	if len(r.Refs) > 0 {
+		if claims.Ref == "" || !matchAnyRefPattern(r.Refs, claims.Ref) {
+			return fmt.Errorf("%s does not permit ref %q", key, claims.Ref)
+		}
+	}
+	if r.RequireRefProtected && claims.RefProtected != "true" {
+		return fmt.Errorf("%s requires ref_protected=true, got %q", key, claims.RefProtected)
+	}
+	if r.Signing || len(r.JobWorkflowRefs) > 0 {
+		if claims.JobWorkflowRef == "" || !matchAnyWorkflowRefPattern(r.JobWorkflowRefs, claims.JobWorkflowRef) {
+			return fmt.Errorf("%s does not permit job_workflow_ref %q", key, claims.JobWorkflowRef)
+		}
+	}
+	if r.Signing || len(r.JobWorkflowRefs) > 0 || len(r.JobWorkflowSHAs) > 0 {
+		if !isGitSHA(claims.JobWorkflowSHA) {
+			return fmt.Errorf("%s requires a valid immutable job_workflow_sha, got %q", key, claims.JobWorkflowSHA)
+		}
+		if len(r.JobWorkflowSHAs) > 0 && !slices.Contains(r.JobWorkflowSHAs, claims.JobWorkflowSHA) {
+			return fmt.Errorf("%s does not permit job_workflow_sha %q", key, claims.JobWorkflowSHA)
+		}
+	}
+	if len(r.WorkflowRefs) > 0 {
+		if claims.WorkflowRef == "" || !matchAnyWorkflowRefPattern(r.WorkflowRefs, claims.WorkflowRef) {
+			return fmt.Errorf("%s does not permit workflow_ref %q", key, claims.WorkflowRef)
+		}
+		if !isGitSHA(claims.WorkflowSHA) {
+			return fmt.Errorf("%s requires a valid immutable workflow_sha, got %q", key, claims.WorkflowSHA)
+		}
+	} else if r.Signing && (claims.WorkflowRef != "" || claims.WorkflowSHA != "") {
+		if !isGitSHA(claims.WorkflowSHA) {
+			return fmt.Errorf("%s requires a valid immutable workflow_sha when workflow_ref is present, got %q", key, claims.WorkflowSHA)
+		}
+	}
+	if len(r.WorkflowSHAs) > 0 && !slices.Contains(r.WorkflowSHAs, claims.WorkflowSHA) {
+		return fmt.Errorf("%s does not permit workflow_sha %q", key, claims.WorkflowSHA)
+	}
+	if r.Signing || len(r.Environments) > 0 {
+		if claims.Environment == "" || !slices.Contains(r.Environments, claims.Environment) {
+			return fmt.Errorf("%s does not permit environment %q", key, claims.Environment)
+		}
+	}
+	if r.Signing {
+		if claims.EventName == "" || slices.Contains(forbiddenSigningEvents, claims.EventName) {
+			return fmt.Errorf("%s forbids event_name %q for signing", key, claims.EventName)
+		}
+	}
+	if r.Signing || len(r.EventNames) > 0 {
+		if claims.EventName == "" || !slices.Contains(r.EventNames, claims.EventName) {
+			return fmt.Errorf("%s does not permit event_name %q", key, claims.EventName)
+		}
+	}
+	return nil
+}
+
+// isGitSHA reports whether s is a lowercase 40-char (SHA-1) or 64-char (SHA-256)
+// hexadecimal git object ID.
+func isGitSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// validReleaseRefValue reports whether ref is a safe concrete branch or tag ref
+// (never a pull-request ref, never relative traversal, never whitespace).
+func validReleaseRefValue(ref string) bool {
+	if ref == "" || strings.ContainsAny(ref, " \t\r\n*?") || strings.Contains(ref, "..") {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return rest != ""
+	}
+	if rest, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		return rest != ""
+	}
+	return false
+}
+
+// validRefPattern validates a release ref allowlist entry: an exact branch/tag
+// ref or a bounded trailing-wildcard prefix under refs/tags/ or a named
+// refs/heads/<prefix>* branch hierarchy. PR refs, bare wildcards, and
+// refs/heads/* are rejected.
+func validRefPattern(pat string) bool {
+	if pat == "" || strings.ContainsAny(pat, " \t\r\n?") || strings.Contains(pat, "..") {
+		return false
+	}
+	if star := strings.IndexByte(pat, '*'); star >= 0 && star != len(pat)-1 {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(pat, "refs/tags/"); ok {
+		return rest != ""
+	}
+	if rest, ok := strings.CutPrefix(pat, "refs/heads/"); ok {
+		return rest != "" && rest != "*"
+	}
+	return false
+}
+
+func matchRefPattern(pat, val string) bool {
+	if !validReleaseRefValue(val) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(pat, "*"); ok {
+		return strings.HasPrefix(val, prefix) && len(val) > len(prefix)
+	}
+	return val == pat
+}
+
+func matchAnyRefPattern(pats []string, val string) bool {
+	for _, p := range pats {
+		if matchRefPattern(p, val) {
+			return true
+		}
+	}
+	return false
+}
+
+// validWorkflowRefPattern validates an approved workflow reference pattern:
+// `<owner>/<repo>/.github/workflows/<file>@<ref-pattern-or-git-sha>`.
+// The workflow path before `@` must be exact (no wildcards or traversal).
+func validWorkflowRefPattern(pat string) bool {
+	if pat == "" || strings.ContainsAny(pat, " \t\r\n?") || strings.Contains(pat, "..") {
+		return false
+	}
+	wfPath, target, ok := strings.Cut(pat, "@")
+	if !ok || wfPath == "" || target == "" || strings.Contains(target, "@") {
+		return false
+	}
+	if strings.Contains(wfPath, "*") {
+		return false
+	}
+	repoPart, filePart, ok := strings.Cut(wfPath, "/.github/workflows/")
+	if !ok || filePart == "" || strings.HasPrefix(filePart, "/") {
+		return false
+	}
+	owner, repo, ok := strings.Cut(repoPart, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return false
+	}
+	return isGitSHA(target) || validRefPattern(target)
+}
+
+func matchWorkflowRefPattern(pat, val string) bool {
+	if val == "" || strings.ContainsAny(val, " \t\r\n*?") || strings.Contains(val, "..") {
+		return false
+	}
+	patPath, patTarget, ok := strings.Cut(pat, "@")
+	if !ok {
+		return false
+	}
+	valPath, valTarget, ok := strings.Cut(val, "@")
+	if !ok || valPath != patPath || strings.Contains(valTarget, "@") {
+		return false
+	}
+	if isGitSHA(patTarget) {
+		return valTarget == patTarget
+	}
+	return matchRefPattern(patTarget, valTarget)
+}
+
+func matchAnyWorkflowRefPattern(pats []string, val string) bool {
+	for _, p := range pats {
+		if matchWorkflowRefPattern(p, val) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestedLifetime(c *zip.Ctx) string {
+	for _, k := range []string{"lifetime", "ttl", "expires_in"} {
+		if v := strings.TrimSpace(param(c, k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// resolveWorkloadTTL computes the minted access token lifetime, clamping
+// signing / high-assurance principals server-side to <= 300s, rejecting
+// explicit requests exceeding the ceiling, and rejecting over-long signing
+// assertions.
+func resolveWorkloadTTL(app *schema.Application, r *repository, claims *assertionClaims, requested string, now time.Time) (time.Duration, int, string, error) {
+	var maxTTL time.Duration
+	if r != nil && r.Signing {
+		maxTTL = signingMaxTTL
+		if r.MaxTTLSeconds > 0 {
+			if configured := time.Duration(r.MaxTTLSeconds) * time.Second; configured < maxTTL {
+				maxTTL = configured
+			}
+		}
+		if claims.ExpiresAt == nil || claims.ExpiresAt.Time.Sub(now) > signingMaxTTL+assertionLeeway {
+			return 0, 400, "invalid_grant", fmt.Errorf("assertion lifetime exceeds maximum %ds for signing principal", int(signingMaxTTL.Seconds()))
+		}
+		if claims.IssuedAt != nil && claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time) > signingMaxTTL+2*assertionLeeway {
+			return 0, 400, "invalid_grant", fmt.Errorf("assertion validity window exceeds maximum %ds for signing principal", int(signingMaxTTL.Seconds()))
+		}
+	} else if r != nil && r.MaxTTLSeconds > 0 {
+		maxTTL = time.Duration(r.MaxTTLSeconds) * time.Second
+	}
+
+	ttl := appTTL(app)
+	if maxTTL > 0 && ttl > maxTTL {
+		ttl = maxTTL
+	}
+	if requested != "" {
+		sec, err := strconv.Atoi(requested)
+		if err != nil || sec <= 0 {
+			return 0, 400, "invalid_request", errors.New("lifetime must be a positive integer number of seconds")
+		}
+		want := time.Duration(sec) * time.Second
+		if maxTTL > 0 && want > maxTTL {
+			return 0, 400, "invalid_request", fmt.Errorf("requested lifetime %ds exceeds maximum %ds", sec, int(maxTTL.Seconds()))
+		}
+		if want < ttl {
+			ttl = want
+		}
+	}
+	return ttl, 0, "", nil
+}
+
+// workloadJTIName derives a fixed-length, issuer-scoped storage key for an
+// assertion jti so two issuers can never collide and raw jti values stay out of
+// storage keys.
+func workloadJTIName(issuer, jti string) string {
+	sum := sha256.Sum256([]byte(normalizeIssuer(issuer) + "\x00" + jti))
+	return workloadJTIPrefix + hex.EncodeToString(sum[:])
+}
+
+// workloadJTIPurged is when expired workload jti rows were last swept, in unix seconds.
+var workloadJTIPurged atomic.Int64
+
+// claimWorkloadJTI atomically records (issuer, jti) as consumed until expiresAt.
+// Uses orm.DB.CreateIfAbsent (first-writer-wins across both SQLite and Hanzo SQL
+// replicas), so concurrent exchanges presenting the same jti let at most one
+// proceed and reject every replay with errAssertionReplayed. Expired rows are
+// swept opportunistically and may be reclaimed atomically under a row lock.
+func claimWorkloadJTI(ctx context.Context, db orm.DB, issuer, jti, subject string, expiresAt, now time.Time) error {
+	if strings.TrimSpace(jti) == "" {
+		return errMissingJTI
+	}
+	name := workloadJTIName(issuer, jti)
+	id := challengeOwner + "/" + name
+	exp := expiresAt.Unix()
+	if minExp := now.Add(assertionLeeway).Unix(); exp < minExp {
+		exp = minExp
+	}
+
+	row := orm.New[schema.LoginChallenge](db)
+	row.Owner = challengeOwner
+	row.Name = name
+	row.CreatedTime = now.UTC().Format(time.RFC3339)
+	row.Kind = KindWorkloadJTI
+	row.Subject = subject
+	row.Used = true
+	row.ExpireIn = exp
+	row.SetId(id)
+	row.CreatedAt, row.UpdatedAt = now, now
+	if err := orm.SerializeFields(row); err != nil {
+		return err
+	}
+	created, err := db.CreateIfAbsent(ctx, row.Key(), row)
+	if err != nil {
+		return err
+	}
+	if created {
+		sweepWorkloadJTIs(ctx, db, now)
+		return nil
+	}
+
+	// Row already exists. Under a row lock, reject live claims as replays and
+	// atomically reclaim rows whose TTL has already elapsed.
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		existing, err := orm.GetForUpdate[schema.LoginChallenge](tx, id)
+		if err != nil {
+			return err
+		}
+		if existing.Kind != KindWorkloadJTI || existing.ExpireIn >= now.Unix() {
+			return errAssertionReplayed
+		}
+		existing.CreatedTime = now.UTC().Format(time.RFC3339)
+		existing.Subject = subject
+		existing.Used = true
+		existing.ExpireIn = exp
+		return existing.UpdateCtx(ctx)
+	})
+	if errors.Is(err, orm.ErrNotFound) {
+		// An expired row was swept between CreateIfAbsent and GetForUpdate; retry once.
+		created, err = db.CreateIfAbsent(ctx, row.Key(), row)
+		if err != nil {
+			return err
+		}
+		if !created {
+			return errAssertionReplayed
+		}
+	} else if err != nil {
+		return err
+	}
+	sweepWorkloadJTIs(ctx, db, now)
+	return nil
+}
+
+// sweepWorkloadJTIs opportunistically evicts expired workload jti rows at most
+// once per workloadJTISweepInterval seconds.
+func sweepWorkloadJTIs(ctx context.Context, db orm.DB, now time.Time) {
+	last := workloadJTIPurged.Load()
+	if now.Unix()-last < workloadJTISweepInterval || !workloadJTIPurged.CompareAndSwap(last, now.Unix()) {
+		return
+	}
+	if _, err := purgeWorkloadJTIs(ctx, db, now, workloadJTIPurgeBatch); err != nil {
+		slog.Warn("iam: workload jti sweep failed", "err", err)
+	}
+}
+
+// purgeWorkloadJTIs deletes up to limit expired workload jti replay records.
+func purgeWorkloadJTIs(ctx context.Context, db orm.DB, cutoff time.Time, limit int) (int, error) {
+	stale, err := orm.TypedQuery[schema.LoginChallenge](db).
+		Filter("Owner=", challengeOwner).
+		Filter("Kind=", KindWorkloadJTI).
+		Filter("ExpireIn>", 0).
+		Filter("ExpireIn<", cutoff.Unix()).
+		Limit(limit).
+		GetAll(ctx)
+	if err != nil {
+		if errors.Is(err, orm.ErrNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	n := 0
+	for _, row := range stale {
+		if row == nil || row.Kind != KindWorkloadJTI {
+			continue
+		}
+		if err := row.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // namesRepository reports whether the run's subject is the repository its claims
