@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/luxfi/crypto/pq/mldsa/mldsa65"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/schema"
 )

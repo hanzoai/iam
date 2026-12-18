@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	luxcrypto "github.com/luxfi/geth/crypto"
+	luxcrypto "lux.network/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"

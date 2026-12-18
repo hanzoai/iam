@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luxfi/geth/common"
+	"lux.network/geth/common"
 )
 
 // A wrong encoding does not fail here — it fails on chain, as a revert with no
