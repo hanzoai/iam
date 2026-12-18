@@ -23,6 +23,7 @@ import (
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/principal"
@@ -47,6 +48,7 @@ func Route(app *zip.Group, db orm.DB) {
 	app.Post("/v1/iam/keys", create(db), zip.WithTags("keys"))
 	app.Get("/v1/iam/keys/:owner/:name", get(db), zip.WithTags("keys"))
 	app.Put("/v1/iam/keys/:owner/:name", update(db), zip.WithTags("keys"))
+	app.Post("/v1/iam/keys/:owner/:name/revoke", revoke(db), zip.WithTags("keys"))
 	app.Delete("/v1/iam/keys/:owner/:name", del(db), zip.WithTags("keys"))
 }
 
@@ -66,6 +68,14 @@ type ListResponse struct {
 type Ref struct {
 	Owner string `json:"owner"`
 	Name  string `json:"name"`
+}
+
+// RevokeRequest identifies one key to revoke atomically without touching its
+// editable policy fields (display name, scope, expiration).
+type RevokeRequest struct {
+	Owner   string `json:"owner"`
+	Name    string `json:"name"`
+	Revoker string `json:"revoker,omitempty"`
 }
 
 // DeleteResponse reports whether the key was removed.
@@ -255,8 +265,8 @@ func update(db orm.DB) zip.TypedHandler[schema.Key, schema.Key] {
 
 // edit is update's body, run inside its transaction.
 func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
-	k, err := orm.Get[schema.Key](db, id(in.Owner, in.Name))
-	if errors.Is(err, orm.ErrNotFound) {
+	k, err := orm.GetForUpdate[schema.Key](db, id(in.Owner, in.Name))
+	if errors.Is(err, orm.ErrNotFound) || errors.Is(err, ormdb.ErrNoSuchEntity) {
 		return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
 	}
 	if err != nil {
@@ -264,6 +274,9 @@ func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
 	}
 	if k.State == schema.KeyStateRevoked {
 		return nil, zip.ErrConflict("a revoked key is final; create a new key instead")
+	}
+	if in.UpdatedTime != "" && k.UpdatedTime != "" && in.UpdatedTime != k.UpdatedTime {
+		return nil, zip.ErrConflict("key was modified concurrently; re-read and retry")
 	}
 	// A member's key names its member for as long as it exists. Its secret is in
 	// the member's hands, so repointing it would hand them whoever it now names.
@@ -302,7 +315,7 @@ func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
 		// never attach a confidential sk- secret to a pk--only browser key.
 		k.AccessSecret = ""
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := nextTimestamp(k.UpdatedTime)
 	k.UpdatedTime = now
 	if k.State == schema.KeyStateRevoked {
 		// Revoking keeps the row and says who and when. A person revokes as
@@ -333,6 +346,87 @@ func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
 	// An edit is not a mint: the secret is revealed ONCE, by create. Echoing it
 	// from every update would turn "rename this key" into "re-read its secret".
 	return k.Mask(), nil
+}
+
+// revoke atomically transitions one API key into the terminal Revoked state
+// without touching any editable policy fields (display name, scope, expiration).
+// If the key is already revoked, it returns the authoritative row untouched so
+// the first revoker and revoke timestamp are always preserved.
+func revoke(db orm.DB) zip.TypedHandler[RevokeRequest, schema.Key] {
+	return func(ctx context.Context, in *RevokeRequest) (*schema.Key, error) {
+		if in.Owner == "" || in.Name == "" {
+			return nil, zip.ErrBadRequest("owner and name are required")
+		}
+		var out *schema.Key
+		err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+			var err error
+			out, err = revokeTx(ctx, tx, in)
+			return err
+		})
+		var refused *zip.HTTPError
+		if errors.As(err, &refused) {
+			return nil, err
+		}
+		if err != nil {
+			return nil, zip.ErrInternal(err.Error())
+		}
+		return out, nil
+	}
+}
+
+// revokeTx is revoke's body, executed under a row lock inside a transaction.
+func revokeTx(ctx context.Context, db orm.DB, in *RevokeRequest) (*schema.Key, error) {
+	k, err := orm.GetForUpdate[schema.Key](db, id(in.Owner, in.Name))
+	if errors.Is(err, orm.ErrNotFound) || errors.Is(err, ormdb.ErrNoSuchEntity) {
+		return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
+	}
+	if err != nil {
+		return nil, zip.ErrInternal(err.Error())
+	}
+	// Monotonic terminal state: an already-revoked key keeps its first
+	// authoritative revoker, revoke time, and policy fields untouched.
+	if k.State == schema.KeyStateRevoked {
+		return k.Mask(), nil
+	}
+	now := nextTimestamp(k.UpdatedTime)
+	revoker := strings.TrimSpace(in.Revoker)
+	if p, ok := person(ctx); ok {
+		revoker = self(p)
+	}
+	k.State = schema.KeyStateRevoked
+	k.Revoker = revoker
+	k.RevokeTime = now
+	k.UpdatedTime = now
+	if err := k.UpdateCtx(ctx); err != nil {
+		return nil, zip.ErrInternal(err.Error())
+	}
+	if p, ok := principal.From(ctx); ok && p != nil {
+		store.Record(ctx, db, &schema.AuditLog{
+			Owner:        in.Owner,
+			Organization: in.Owner,
+			User:         p.Org + "/" + p.User,
+			ClientIp:     zip.CallerOf(ctx).IP,
+			Action:       schema.ActionKeyRevoke,
+			Object:       k.Name,
+			Method:       "POST",
+			RequestUri:   "/v1/iam/keys/" + in.Owner + "/" + in.Name + "/revoke",
+			StatusCode:   200,
+		})
+	}
+	return k.Mask(), nil
+}
+
+// nextTimestamp returns a UTC RFC3339Nano timestamp strictly distinct from prev
+// so rapid sequential writes advance UpdatedTime for optimistic concurrency.
+func nextTimestamp(prev string) string {
+	t := time.Now().UTC()
+	ts := t.Format(time.RFC3339Nano)
+	if ts == prev {
+		if parsed, err := time.Parse(time.RFC3339Nano, prev); err == nil {
+			ts = parsed.Add(time.Nanosecond).UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return ts
 }
 
 // del revokes an API key. Anything still presenting it stops being authorized at
