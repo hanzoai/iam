@@ -342,7 +342,9 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 	// minted a token whose principal is the application. Checked after client
 	// authentication, so a wrong secret answers invalid_client whatever the app
 	// declares.
-	if !appGrants(app, "client_credentials") {
+	// Service provisioning may declare client_credentials by default. A
+	// release principal must still prove its workflow on every exchange.
+	if releasePrincipal(app.ClientId) || !appGrants(app, "client_credentials") {
 		return tokenError(c, 400, "unauthorized_client", "the application does not permit the client_credentials grant")
 	}
 
@@ -376,7 +378,10 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 // survives: `cc` for a secret, `wl` for a cluster assertion. Reading it is how an
 // operator finds the services still holding a secret.
 func machineToken(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer, scope, resource, mark string, now time.Time) (tokenResponse, error) {
-	ttl := appTTL(app)
+	return machineTokenWithTTL(ctx, db, c, app, issuer, scope, resource, mark, now, appTTL(app))
+}
+
+func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer, scope, resource, mark string, now time.Time, ttl time.Duration) (tokenResponse, error) {
 	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
 	if err != nil {
 		return tokenResponse{}, err

@@ -103,6 +103,11 @@ type assertionClaims struct {
 	Repository        string `json:"repository"`
 	RepositoryID      string `json:"repository_id"`
 	Ref               string `json:"ref"`
+	WorkflowRef       string `json:"workflow_ref"`
+	JobWorkflowRef    string `json:"job_workflow_ref"`
+	JobWorkflowSHA    string `json:"job_workflow_sha"`
+	Environment       string `json:"environment"`
+	EventName         string `json:"event_name"`
 }
 
 // clusterAlgs is the closed set of algorithms a cluster assertion may be signed
@@ -185,13 +190,21 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		clientID = org + "-" + account
 	}
+	release := releasePrincipal(clientID)
+	if release && (claims.Issuer != githubIssuer || assertion != formOnly(c, "assertion") || c.Query("assertion") != "") {
+		return tokenError(c, 403, "unauthorized_client", "release workloads require GitHub Actions")
+	}
+	// A client_id may assert which role the job expects. It cannot select one.
+	if want := param(c, "client_id"); want != "" && want != clientID && (release || releasePrincipal(want)) {
+		return tokenError(c, 403, "unauthorized_client", "unexpected release principal")
+	}
 	app, err := store.GetApplicationByClientId(ctx, db, clientID)
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
 	// The application must ALREADY exist, belong to the org the account is
-	// configured in, and declare BOTH grants in play: jwt-bearer, which says a pod may speak
-	// for it, and client_credentials, whose token it is about to be handed. Never
+	// configured in, and declare jwt-bearer. Ordinary service accounts must
+	// also declare client_credentials. A release job is assertion-only. Never
 	// auto-created: a registration that appears because a pod asked for one is a
 	// registration nobody reviewed. The org check is what keeps the mapping
 	// honest — a clientId is a globally unique STRING, so `zoo-pkg` registered
@@ -199,7 +212,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	// token. The jwt-bearer check is what keeps the REGISTRATION honest: an account
 	// configured to speak reaches only an app that agreed to be spoken for.
 	if app == nil || app.Organization != org ||
-		!appGrants(app, grantTypeAssertion) || !appGrants(app, "client_credentials") ||
+		!appGrants(app, grantTypeAssertion) || (!release && !appGrants(app, "client_credentials")) ||
 		publicTokenEndpointForbidden(app) {
 		return tokenError(c, 403, "unauthorized_client", clientID+" is not a declared workload application")
 	}
@@ -210,7 +223,24 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 400, "invalid_scope", err.Error())
 	}
-	resp, err := machineToken(ctx, db, c, app, iss, scope, resourceOf(c), "wl", now)
+	ttl := appTTL(app)
+	if release {
+		// Recheck time after network and registration lookups. Do not let an
+		// access token outlive the assertion, including during clock leeway.
+		now = nowFunc()
+		ttl = min(ttl, releaseLifetime(claims, now)).Truncate(time.Second)
+		if ttl <= 0 || resourceOf(c) != "" {
+			return tokenError(c, 400, "invalid_grant", "invalid release assertion or resource")
+		}
+		won, err := consumeReleaseAssertion(ctx, db, claims)
+		if err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		if !won {
+			return tokenError(c, 400, "invalid_grant", "invalid release assertion")
+		}
+	}
+	resp, err := machineTokenWithTTL(ctx, db, c, app, iss, scope, resourceOf(c), "wl", now, ttl)
 	if err != nil {
 		return mintError(c, err)
 	}
@@ -714,9 +744,14 @@ func workloads() (map[string]string, error) {
 // runs speak for, as the org it belongs to and its name in that org, and the id
 // of the GitHub account that must own the repository.
 type repository struct {
-	Org     string `json:"org"`
-	App     string `json:"app"`
-	OwnerID string `json:"owner_id"`
+	Org            string `json:"org"`
+	App            string `json:"app"`
+	OwnerID        string `json:"owner_id"`
+	RepositoryID   string `json:"repository_id,omitempty"`
+	JobWorkflowRef string `json:"job_workflow_ref,omitempty"`
+	JobWorkflowSHA string `json:"job_workflow_sha,omitempty"`
+	Environment    string `json:"environment,omitempty"`
+	EventName      string `json:"event_name,omitempty"`
 }
 
 // repositories reads IAM_REPOSITORIES — which GitHub repositories speak, and
@@ -726,7 +761,7 @@ type repository struct {
 //	 "hanzo-apps/network":  {"org":"hanzo","app":"sites-ci","owner_id":"…"},
 //	 "luxfi/node@refs/heads/main": {"org":"lux","app":"ci","owner_id":"…"}}
 //
-// A key is an account, one repository of it, or one ref of that repository,
+// A key is an account, one repository, one ref or a release environment,
 // always exact. The account id is required: a GitHub account can be renamed and
 // its old name registered by someone else, and the id is the one claim that
 // cannot follow the name. An entry missing any field refuses the whole map, for
@@ -743,6 +778,12 @@ func repositories() (map[string]repository, error) {
 	for key, r := range repos {
 		name, ref, _ := strings.Cut(key, "@")
 		owner, repo, hasRepo := strings.Cut(name, "/")
+		if releasePrincipal(r.Org + "-" + r.App) {
+			if !r.validReleasePolicy(key) {
+				return nil, fmt.Errorf("%s: invalid release policy for %q", envRepositories, key)
+			}
+			continue
+		}
 		bad := owner == "" || strings.ContainsAny(key, " *?") ||
 			(hasRepo && (repo == "" || strings.Contains(repo, "/"))) ||
 			(strings.Contains(key, "@") && (!hasRepo || !strings.HasPrefix(ref, "refs/")))
@@ -762,10 +803,22 @@ func repositoryApp(claims *assertionClaims, repos map[string]repository) (string
 	if owner == "" || !strings.HasPrefix(repo, owner+"/") || !namesRepository(claims) {
 		return "", "", errors.New("the assertion does not name a repository")
 	}
+	if claims.Environment != "" {
+		key := repo + "@environment:" + claims.Environment
+		if r, ok := repos[key]; ok {
+			if !r.validReleasePolicy(key) || !r.matchesRelease(claims) {
+				return "", "", errors.New("the assertion does not match the release policy")
+			}
+			return r.Org, r.Org + "-" + r.App, nil
+		}
+	}
 	for _, key := range []string{repo + "@" + claims.Ref, repo, owner} {
 		r, ok := repos[key]
 		if !ok {
 			continue
+		}
+		if releasePrincipal(r.Org + "-" + r.App) {
+			return "", "", errors.New("a release principal requires an environment binding")
 		}
 		if r.OwnerID != claims.RepositoryOwnerID {
 			return "", "", fmt.Errorf("%s is configured for GitHub account %s, and this run belongs to account %s", key, r.OwnerID, claims.RepositoryOwnerID)
