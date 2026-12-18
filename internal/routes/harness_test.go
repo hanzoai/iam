@@ -73,6 +73,7 @@ func newHarness(t *testing.T) *harness {
 	seedCert(t, db, "admin", signingKid, pemOf(t, key))
 
 	// One principal per scope, across two tenants.
+	seedOrganization(t, db, "admin")         // the reserved org's own row, which the last-SuperAdmin lock takes
 	seedUser(t, db, "admin", "root", true)   // SuperAdmin (org == admin)
 	seedUser(t, db, "hanzo", "boss", true)   // org-admin of hanzo
 	seedUser(t, db, "hanzo", "alice", false) // regular user in hanzo
@@ -148,6 +149,16 @@ func seedCert(t *testing.T, db orm.DB, owner, name, privPEM string) {
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)
+	}
+}
+
+func seedOrganization(t *testing.T, db orm.DB, name string) {
+	t.Helper()
+	o := orm.New[schema.Organization](db)
+	o.Owner, o.Name = "admin", name
+	o.SetId("admin/" + name)
+	if err := o.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed organization %s: %v", name, err)
 	}
 }
 

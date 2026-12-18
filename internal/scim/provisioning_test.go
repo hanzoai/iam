@@ -23,6 +23,9 @@ import (
 	"strings"
 	"testing"
 
+	"hanzo.ai/orm"
+
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -224,5 +227,33 @@ func TestRed_enterpriseExtension_cannotNameTheTenant(t *testing.T) {
 	}
 	if u, _ := store.GetUserByName(ctx, h.db, "hanzo", "mallory"); u == nil {
 		t.Fatal("user did not land in the caller's own org")
+	}
+}
+
+// active:false on the last live SuperAdmin takes the platform's only owner out of it
+// as surely as a demotion does, so it is refused on every verb that carries it.
+func TestSCIM_lastSuperAdminCannotBeDeactivated(t *testing.T) {
+	h := newHarness(t)
+	o := orm.New[schema.Organization](h.db)
+	o.Owner, o.Name = "admin", "admin"
+	o.SetId("admin/admin")
+	if err := o.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed admin org: %v", err)
+	}
+	root := h.token(t, "admin/root")
+
+	put := `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"root","active":false,
+		"urn:ietf:params:scim:schemas:extension:hanzo:2.0:User":{"isAdmin":true}}`
+	if status, out := h.do(t, "PUT", scimUsers+"/admin/root", root, put); status != 409 {
+		t.Errorf("PUT active:false on the last SuperAdmin = %d, want 409; body=%s", status, out)
+	}
+	patch := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+		"Operations":[{"op":"replace","path":"active","value":false}]}`
+	if status, out := h.do(t, "PATCH", scimUsers+"/admin/root", root, patch); status != 409 {
+		t.Errorf("PATCH active=false on the last SuperAdmin = %d, want 409; body=%s", status, out)
+	}
+	u, _ := store.GetUserByName(context.Background(), h.db, "admin", "root")
+	if u == nil || u.IsForbidden {
+		t.Fatalf("the last SuperAdmin is suspended: %+v", u)
 	}
 }
