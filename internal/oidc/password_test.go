@@ -333,3 +333,87 @@ func sessionFor(t *testing.T, app *zip.App, password string) string {
 	}
 	return cookieKV(resp.Header.Get("Set-Cookie"))
 }
+
+// A password policy failure must not burn a valid verification code, so the
+// person can fix their chosen password and resubmit with the same code — and
+// once a policy-compliant password lands, the code is retired as one-time.
+func TestResetDoesNotBurnCodeOnPasswordPolicyFailure(t *testing.T) {
+	bindSender(t, &fakeSender{})
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedOrg(t, db, "hanzo", "Aa123", "SpecialChar")
+	seedUser(t, db, "alice", "alice@hanzo.ai", "old correct horse")
+	ctx := context.Background()
+
+	code := deliveredCode(t, app, db, "alice@hanzo.ai", "email")
+	for name, pw := range map[string]string{
+		"under the platform floor":  "short",
+		"missing the org's classes": "all lowercase letters",
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, env := putPassword(t, app, "", `{"organization":"hanzo","username":"alice@hanzo.ai",`+
+				`"code":"`+code+`","password":"`+pw+`"}`)
+			if status == 200 && env["status"] == "ok" {
+				t.Fatalf("%q was accepted", pw)
+			}
+			if msg, _ := env["msg"].(string); msg == errPasswordCode {
+				t.Fatalf("policy failure for %q returned code refusal %q instead of policy error", pw, msg)
+			}
+		})
+	}
+
+	// Same code still works once the password satisfies policy.
+	status, env := putPassword(t, app, "", `{"organization":"hanzo","username":"alice@hanzo.ai",`+
+		`"code":"`+code+`","password":"ValidPassword123!"}`)
+	if status != 200 || env["status"] != "ok" {
+		t.Fatalf("valid password after policy rejections was refused: status=%d env=%v", status, env)
+	}
+	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
+	if !users.VerifyPassword(u, "ValidPassword123!", "") {
+		t.Fatal("the valid password was not persisted")
+	}
+
+	// Replay is still refused now that the reset succeeded.
+	status, env = putPassword(t, app, "", `{"organization":"hanzo","username":"alice@hanzo.ai",`+
+		`"code":"`+code+`","password":"AnotherValid123!"}`)
+	if status == 200 && env["status"] == "ok" {
+		t.Fatal("replayed code succeeded after reset")
+	}
+}
+
+// Leading/trailing whitespace on pasted verification codes or email addresses
+// must not cause a valid password reset to fail.
+func TestResetTrimsWhitespaceOnUsernameAndCode(t *testing.T) {
+	app, db := recoveryServer(t)
+	ctx := context.Background()
+
+	code := deliveredCode(t, app, db, "alice@hanzo.ai", "email")
+	status, env := putPassword(t, app, "", fmt.Sprintf(
+		`{"organization":"hanzo","username":" alice@hanzo.ai ","code":" %s\n","password":"new trimmed password"}`, code))
+	if status != 200 || env["status"] != "ok" {
+		t.Fatalf("password reset with padded username/code failed: status=%d env=%v", status, env)
+	}
+	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
+	if !users.VerifyPassword(u, "new trimmed password", "") {
+		t.Fatal("new password was not persisted")
+	}
+}
+
+// Ambiguous email collisions in PUT /v1/iam/password must collapse to the same
+// opaque refusal rather than leaking ErrEmailAmbiguous as an account oracle.
+func TestResetAmbiguousEmailReturnsOpaqueError(t *testing.T) {
+	bindSender(t, &fakeSender{})
+	app, db := newServer(t)
+	seedOrg(t, db, "hanzo")
+	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedUser(t, db, "dup1", "dup@hanzo.ai", "first password")
+	seedUser(t, db, "dup2", "dup@hanzo.ai", "second password")
+
+	status, env := putPassword(t, app, "", `{"organization":"hanzo","username":"dup@hanzo.ai","code":"123456","password":"new correct horse"}`)
+	if status == 200 && env["status"] == "ok" {
+		t.Fatal("ambiguous email reset was accepted")
+	}
+	if msg, _ := env["msg"].(string); msg != errPasswordCode {
+		t.Fatalf("msg = %q, want opaque %q", msg, errPasswordCode)
+	}
+}
