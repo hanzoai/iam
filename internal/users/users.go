@@ -742,12 +742,23 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 	// Last inside the transaction so concurrent demotions of the last two admins
 	// cannot both pass, then voids every credential the account holds so the
 	// claims it was minted with stop working now rather than when they expire.
+	// A SuperAdmin suspended or flagged deleted holds the flag and signs in nowhere, which
+	// takes them out of the platform as surely as a demotion: the same lock and the same
+	// check, in the same transaction as the write.
+	leaves := existing.SuperAdmin() && !existing.IsForbidden && !existing.IsDeleted && (u.IsForbidden || u.IsDeleted)
 	err = a.db.RunInTransaction(ctx, func(tx orm.DB) error {
 		if moved && !admin {
 			if err := store.LockOrg(ctx, tx, existing.Owner); err != nil {
 				return err
 			}
 			if err := Last(ctx, tx, existing.Owner, existing.Owner, existing.Name); err != nil {
+				return err
+			}
+		} else if leaves {
+			if err := store.LockOrg(ctx, tx, policy.AdminOrg); err != nil {
+				return err
+			}
+			if err := Last(ctx, tx, policy.AdminOrg, existing.Owner, existing.Name); err != nil {
 				return err
 			}
 		}

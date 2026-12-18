@@ -301,6 +301,78 @@ func TestLastSuperAdminStays(t *testing.T) {
 	}
 }
 
+// Suspending or deleting a SuperAdmin takes them out of the platform as surely as demoting
+// them: a forbidden or deleted row holds the flag and signs in nowhere. The last one stays,
+// by every road in, SCIM's active=false included (it is the same update).
+func TestLastSuperAdminIsNotSuspendedOrRemoved(t *testing.T) {
+	h := newHarness(t)
+	root := h.token(t, "admin/root")
+	const path = "/v1/iam/users/admin/root"
+	for what, body := range map[string]string{
+		"suspended":       `{"user":{"owner":"admin","name":"root","isAdmin":true,"isForbidden":true}}`,
+		"flagged deleted": `{"user":{"owner":"admin","name":"root","isAdmin":true,"isDeleted":true}}`,
+	} {
+		if status, out := h.write(t, root, "PUT", path, body, ""); status != 409 {
+			t.Fatalf("the last SuperAdmin %s = %d %s, want 409", what, status, out)
+		}
+	}
+	if u := h.stored(t, "admin", "root"); u == nil || !u.SuperAdmin() || u.IsForbidden || u.IsDeleted {
+		t.Fatalf("a refused write touched the last SuperAdmin: %+v", u)
+	}
+
+	// With a second one the first may be suspended, and the second is then the last.
+	seedUser(t, h.db, "admin", "ops", true)
+	if status, out := h.write(t, root, "PUT", "/v1/iam/users/admin/ops", `{"user":{"owner":"admin","name":"ops","isAdmin":true,"isForbidden":true}}`, ""); status != 200 {
+		t.Fatalf("suspending one of two SuperAdmins = %d %s, want 200", status, out)
+	}
+	if status, out := h.write(t, root, "PUT", path, `{"user":{"owner":"admin","name":"root","isAdmin":true,"isForbidden":true}}`, ""); status != 409 {
+		t.Fatalf("suspending the SuperAdmin that is now the last = %d %s, want 409", status, out)
+	}
+}
+
+// Two SuperAdmins suspending each other at once leave one: the check and the write share a
+// transaction that holds the admin org's row.
+func TestConcurrentSuspensionOfTheLastTwoSuperAdminsLeavesOne(t *testing.T) {
+	h := newHarness(t)
+	seedUser(t, h.db, "admin", "ops", true)
+	rootTok := h.token(t, "admin/root")
+	opsTok := h.token(t, "admin/ops")
+
+	start := make(chan struct{})
+	statuses := make([]int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		statuses[0], _ = h.write(t, rootTok, "PUT", "/v1/iam/users/admin/ops", `{"user":{"owner":"admin","name":"ops","isAdmin":true,"isForbidden":true}}`, "race-1")
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		statuses[1], _ = h.write(t, opsTok, "PUT", "/v1/iam/users/admin/root", `{"user":{"owner":"admin","name":"root","isAdmin":true,"isForbidden":true}}`, "race-2")
+	}()
+	close(start)
+	wg.Wait()
+
+	okCount, refused := 0, 0
+	for _, st := range statuses {
+		switch st {
+		case 200:
+			okCount++
+		case 409, 401:
+			refused++
+		}
+	}
+	if okCount != 1 || refused != 1 {
+		t.Fatalf("concurrent suspensions = %v, want one 200 and one refusal (409, or 401 once the winner's write voided the loser's bearer)", statuses)
+	}
+	live, err := store.SuperAdmins(context.Background(), h.db)
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live SuperAdmins = %v (%v), want exactly one", live, err)
+	}
+}
+
 // A revoke takes effect now. carol is made an admin and holds a token; once she
 // is demoted that token, her refresh grants and her sessions are gone, and only a
 // token minted after the demotion works.

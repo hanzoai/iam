@@ -94,17 +94,32 @@ func Void(ctx context.Context, db orm.DB, owner, name string, act Act) error {
 	}))
 }
 
+// ErrNoAdminOrg is the refusal of a lock on the admin org when it has no row.
+var ErrNoAdminOrg = errors.New("store: the admin organization has no row to lock, so the last SuperAdmin cannot be kept")
+
 // LockOrg takes a row lock on org's Organization record inside the caller's
 // transaction so concurrent admin demotions and removals serialize their
 // last-admin checks. A missing Organization row (e.g. a minimal test store) is
-// treated as a no-op; SQLite serializes write transactions on its own.
+// treated as a no-op for an ordinary org; SQLite serializes write transactions on
+// its own.
+//
+// The admin org is the exception: its lock is what keeps the last SuperAdmin from
+// being taken by two writes that each saw another one standing, so a deployment whose
+// admin org has no row to lock is refused ([ErrNoAdminOrg]) rather than let the check
+// go unserialized.
 func LockOrg(ctx context.Context, db orm.DB, org string) error {
 	if org == "" {
 		return nil
 	}
 	o, err := GetOrganizationByName(ctx, db, org)
-	if err != nil || o == nil {
+	if err != nil {
 		return err
+	}
+	if o == nil {
+		if org == policy.AdminOrg {
+			return ErrNoAdminOrg
+		}
+		return nil
 	}
 	_, err = orm.GetForUpdate[schema.Organization](db, o.Key().Encode())
 	if errors.Is(err, orm.ErrNotFound) {
