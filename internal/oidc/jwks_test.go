@@ -109,13 +109,18 @@ func TestJWKS_PublishesMLDSAKey(t *testing.T) {
 	app, db := newServer(t)
 	seedMLDSACert(t, db, "cert-pq")
 
-	_, body := do(t, app, formReqNoBody("GET", PathJWKS))
-	k := jwkByKid(t, body, "cert-pq")
-	if k["kty"] != "MLDSA" || k["alg"] != "MLDSA65" || k["use"] != "sig" {
-		t.Errorf("mldsa jwk header wrong: %v", k)
-	}
-	if x, _ := k["x"].(string); x == "" {
-		t.Error("mldsa jwk missing raw public key x")
+	for _, path := range []string{PathJWKS, PathJWKSJSONV1, PathJWKSRoot, PathJWKSJSON} {
+		resp, body := do(t, app, formReqNoBody("GET", path))
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
+		}
+		k := jwkByKid(t, body, "cert-pq")
+		if k["kty"] != "MLDSA" || k["alg"] != "MLDSA65" || k["use"] != "sig" {
+			t.Errorf("%s: mldsa jwk header wrong: %v", path, k)
+		}
+		if x, _ := k["x"].(string); x == "" {
+			t.Errorf("%s: mldsa jwk missing raw public key x", path)
+		}
 	}
 }
 

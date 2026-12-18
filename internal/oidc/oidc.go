@@ -28,8 +28,10 @@ const (
 	PathToken     = "/v1/iam/oauth/token"
 	PathUserInfo  = "/v1/iam/oauth/userinfo"
 	PathLogout    = "/v1/iam/oauth/logout"
-	PathJWKS      = "/v1/iam/.well-known/jwks"
-	PathJWKSRoot  = "/.well-known/jwks"
+	PathJWKS       = "/v1/iam/.well-known/jwks"
+	PathJWKSJSONV1 = "/v1/iam/.well-known/jwks.json"
+	PathJWKSRoot   = "/.well-known/jwks"
+	PathJWKSJSON   = "/.well-known/jwks.json"
 	// PathDelegationKeys serves the public half of the delegation key to a client
 	// allowed to delegate, and to nobody else (delegate.go).
 	PathDelegationKeys = "/v1/iam/oauth/delegation/keys"
@@ -121,15 +123,19 @@ func Route(r *zip.Group, db orm.DB) {
 	// client that looks for `oauth-authorization-server` finds the AS too.
 	r.Raw(http.MethodGet, PathASMetadata, Discovery)
 	r.Raw(http.MethodGet, PathASMetadataV1, Discovery)
-	// One handler, two addresses: the same key set under the subsystem's prefix
-	// and at the host root, because a relying party configured with either must
-	// find it.
-	r.Raw(http.MethodGet, PathJWKS, jwksHandler(db))
-	r.Raw(http.MethodGet, PathJWKSRoot, jwksHandler(db))
+	// One handler, shared across canonical and .json aliases under /v1/iam and
+	// the host root, because relying parties configured with /.well-known/jwks
+	// or /.well-known/jwks.json must resolve the same key set.
+	jwks := jwksHandler(db)
+	r.Raw(http.MethodGet, PathJWKS, jwks)
+	r.Raw(http.MethodGet, PathJWKSJSONV1, jwks)
+	r.Raw(http.MethodGet, PathJWKSRoot, jwks)
+	r.Raw(http.MethodGet, PathJWKSJSON, jwks)
 	// An organization's own issuer is `<origin>/<org>`: its discovery document and
 	// key set, from its own tenant certs and no platform cert (tenant.go).
 	r.Raw(http.MethodGet, "/:org"+PathDiscovery, tenantDiscovery(db))
 	r.Raw(http.MethodGet, "/:org"+PathJWKSRoot, tenantJWKSHandler(db))
+	r.Raw(http.MethodGet, "/:org"+PathJWKSJSON, tenantJWKSHandler(db))
 	// The delegation key, which the set above never carries: served only to a
 	// client allowed to delegate (delegate.go).
 	r.Raw(http.MethodGet, PathDelegationKeys, delegationKeysHandler(db))
