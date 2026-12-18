@@ -42,7 +42,7 @@ func TestEntityOf_EveryKeyRouteNamesOneEntity(t *testing.T) {
 	for _, path := range []string{
 		"/v1/iam/keys",
 		"/v1/iam/keys/lux/browser",
-		"/v1/iam/keys/lux/browser/revoke",
+		"/v1/iam/keys/lux/browser/revocation",
 		"/v1/iam/keys/org",
 		"/v1/iam/keys/principal",
 	} {

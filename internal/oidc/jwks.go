@@ -37,28 +37,32 @@ var signingAlgs = map[string]bool{
 	"MLDSA65": true,
 }
 
-// jwksHandler publishes the public keys that verify the tokens issued here — the
+// jwksSource holds the published key set once and serves it at every address the set
+// is mounted on, so the aliases of one document cannot disagree about which keys exist.
+type jwksSource struct {
+	db  orm.DB
+	set keySet
+}
+
+// serve publishes the public keys that verify the tokens issued here — the
 // one URL you point a service at so it can check a token itself, offline, without
 // calling back and without holding any secret of ours.
 //
 // Keys appear here before they start signing and stay after they stop, so a
 // rotation never leaves a live token unverifiable. Nothing private is ever
 // published.
-func jwksHandler(db orm.DB) zip.Handler {
-	var set keySet
-	return func(c *zip.Ctx) error {
-		body, etag, err := set.current(func() ([]byte, string, error) { return publish(c.Context(), db) })
-		if err != nil {
-			return c.JSON(500, map[string]string{"error": "server_error"})
-		}
-		c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(jwksTTL/time.Second)))
-		c.SetHeader("ETag", etag)
-		if c.Header("If-None-Match") == etag {
-			return c.NoContent(304)
-		}
-		c.SetHeader("Content-Type", "application/json")
-		return c.Bytes(200, body)
+func (s *jwksSource) serve(c *zip.Ctx) error {
+	body, etag, err := s.set.current(func() ([]byte, string, error) { return publish(c.Context(), s.db) })
+	if err != nil {
+		return c.JSON(500, map[string]string{"error": "server_error"})
 	}
+	c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(jwksTTL/time.Second)))
+	c.SetHeader("ETag", etag)
+	if c.Header("If-None-Match") == etag {
+		return c.NoContent(304)
+	}
+	c.SetHeader("Content-Type", "application/json")
+	return c.Bytes(200, body)
 }
 
 // jwksTTL is how long a published key set stands before it is read again. It is the

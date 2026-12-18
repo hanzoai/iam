@@ -126,11 +126,11 @@ func Route(r *zip.Group, db orm.DB) {
 	// One handler, shared across canonical and .json aliases under /v1/iam and
 	// the host root, because relying parties configured with /.well-known/jwks
 	// or /.well-known/jwks.json must resolve the same key set.
-	jwks := jwksHandler(db)
-	r.Raw(http.MethodGet, PathJWKS, jwks)
-	r.Raw(http.MethodGet, PathJWKSJSONV1, jwks)
-	r.Raw(http.MethodGet, PathJWKSRoot, jwks)
-	r.Raw(http.MethodGet, PathJWKSJSON, jwks)
+	jwks := &jwksSource{db: db}
+	r.Raw(http.MethodGet, PathJWKS, jwks.serve)
+	r.Raw(http.MethodGet, PathJWKSJSONV1, jwks.serve)
+	r.Raw(http.MethodGet, PathJWKSRoot, jwks.serve)
+	r.Raw(http.MethodGet, PathJWKSJSON, jwks.serve)
 	// An organization's own issuer is `<origin>/<org>`: its discovery document and
 	// key set, from its own tenant certs and no platform cert (tenant.go).
 	r.Raw(http.MethodGet, "/:org"+PathDiscovery, tenantDiscovery(db))

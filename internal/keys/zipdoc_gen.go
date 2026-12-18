@@ -64,7 +64,7 @@ func init() {
 			"Model[github.com/hanzoai/iam/pkg/schema.Key].id": "Persisted fields",
 		},
 	})
-	zip.Describe("hanzo.ai/iam/internal/keys POST /v1/iam/keys/:owner/:name/revoke", zip.Doc{
+	zip.Describe("hanzo.ai/iam/internal/keys POST /v1/iam/keys/:owner/:name/revocation", zip.Doc{
 		Description: "Atomically transitions one API key into the terminal Revoked state\nwithout touching any editable policy fields (display name, scope, expiration).\nIf the key is already revoked, it returns the authoritative row untouched so\nthe first revoker and revoke timestamp are always preserved.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/keys PUT /v1/iam/keys/:owner/:name", zip.Doc{

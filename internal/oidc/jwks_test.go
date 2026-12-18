@@ -8,12 +8,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
 	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
+	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
@@ -356,5 +358,27 @@ func TestARecoveredStoreIsTrustedAgain(t *testing.T) {
 	}
 	if !set.failed.IsZero() {
 		t.Error("a successful read left the failure mark standing, so the next refresh would back off")
+	}
+}
+
+// Every address a key set is served at says what it does. These routes are untyped, so a
+// sentence reaches the spec only when a doc comment was lifted for its "METHOD /path"
+// into zipdoc_gen.go; an alias added without that lift published an address and
+// silence, and the cloud host refused to describe the whole app until it was said.
+func TestJWKS_EveryAddressSaysWhatItDoes(t *testing.T) {
+	app, _ := newServer(t)
+	served := 0
+	for _, r := range app.Routes() {
+		if r.Method != "GET" || !strings.Contains(r.Pattern, "/.well-known/jwks") {
+			continue
+		}
+		served++
+		if _, _, ok := zip.Prose(r.Method, r.Pattern); !ok {
+			t.Errorf("%s %s says nothing about itself", r.Method, r.Pattern)
+		}
+	}
+	// The platform's four spellings and an organization's two.
+	if served != 6 {
+		t.Errorf("%d addresses serve a key set, want 6", served)
 	}
 }

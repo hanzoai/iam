@@ -48,7 +48,7 @@ func Route(app *zip.Group, db orm.DB) {
 	app.Post("/v1/iam/keys", create(db), zip.WithTags("keys"))
 	app.Get("/v1/iam/keys/:owner/:name", get(db), zip.WithTags("keys"))
 	app.Put("/v1/iam/keys/:owner/:name", update(db), zip.WithTags("keys"))
-	app.Post("/v1/iam/keys/:owner/:name/revoke", revoke(db), zip.WithTags("keys"))
+	app.Post("/v1/iam/keys/:owner/:name/revocation", revoke(db), zip.WithTags("keys"))
 	app.Delete("/v1/iam/keys/:owner/:name", del(db), zip.WithTags("keys"))
 }
 
@@ -75,7 +75,7 @@ type Ref struct {
 type RevokeRequest struct {
 	Owner   string `json:"owner"`
 	Name    string `json:"name"`
-	Revoker string `json:"revoker,omitempty"`
+	Revoker string `json:"revoker,omitempty" url:"-"`
 }
 
 // DeleteResponse reports whether the key was removed.
@@ -409,7 +409,7 @@ func revokeTx(ctx context.Context, db orm.DB, in *RevokeRequest) (*schema.Key, e
 			Action:       schema.ActionKeyRevoke,
 			Object:       k.Name,
 			Method:       "POST",
-			RequestUri:   "/v1/iam/keys/" + in.Owner + "/" + in.Name + "/revoke",
+			RequestUri:   "/v1/iam/keys/" + in.Owner + "/" + in.Name + "/revocation",
 			StatusCode:   200,
 		})
 	}
