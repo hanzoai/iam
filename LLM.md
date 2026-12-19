@@ -2179,24 +2179,57 @@ a SuperAdmin clears the flag.
 ## Runner credentials — a person holds standing for one owner's runners, and nothing else
 
 What a runner of the Factory (git.hanzo.ai) holds in place of a shared account
-(`internal/oidc/runner.go`, `runner_credential.go`, `schema.RunnerCredential`).
+(`internal/oidc/runner.go`, `runner_credential.go`, `runner_key.go`, `schema.RunnerCredential`).
 
     POST   /v1/iam/credentials   Authorization: Bearer <the person's own access token>
-           {"for":"acme","scope":"runner","resource":"hanzo-git","ttl":"720h","name":"label"}
+           {"for":"acme","scope":"runner","resource":"hanzo-git","ttl":"168h","name":"label"}
            → {"id":"rcr_…","credential":"<assertion>","expires":"<RFC 3339>"}   (shown once)
+    GET    /v1/iam/credentials   same bearer
+           → {"credentials":[{id,kind,for,name,client,by,created,expires,used?,status}]}
+             the caller's own and those of the orgs they own or administer, newest first,
+             at most 200; status live | revoked | expired; never the credential
     DELETE /v1/iam/credentials/<id>   → 204 (also when already ended), 404 when unknown or not yours
     POST   /v1/iam/oauth/token  grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
-           assertion=<credential>  resource=hanzo-git  scope=runner  [lifetime=<seconds>]
+           assertion=<credential>  [resource=hanzo-git  scope=runner  lifetime=<seconds>]
            → access_token, token_type Bearer, expires_in, scope runner      (no client authentication)
+    GET    /v1/iam/oauth/runner/keys   the runner key set (JWKS), unauthenticated; no discovery entry
+
+**Configuration, all fail closed.** `IAM_RUNNER_APPS` names, by clientId, the applications
+runner credentials are issued and exchanged for (the Factory's own, `hanzo-git`): the list is
+the whole opt-in, so the application declares no `runner` scope. `IAM_RUNNER_ISSUERS` names the
+applications whose sign-in may ask for one (the CLI and the console that shows a person their
+credentials). `runnerAllowed`: owned by a signing org, not `Platform`, on the list, and
+allowed at the public token endpoint. `runnerIssuer`: owned by a signing org, on the list.
+
+**The runner key signs a runner's access token and nothing else.** A Cert with
+`scope: runner` (`schema.CertRunner`, owner `admin`, name `cert-runner`, `x509`, `RS256`)
+is never in the JWKS (`isSigningCert`), never signs for an application (`signerFor`), keys no
+session MAC (`PlatformSigningCert`). It is tied to the marker both ways: `signClaims`
+signs a runner's token only from the runner signer (`Signer.runs`, set by `runnerSigner`
+alone) and signs nothing else from it, and `parseToken` verifies a token carrying the
+marker or the scope only under that key and that key only for such a token. Every other
+verifier in the estate checks a signature against the public JWKS, where the key is
+not, so the token is nobody's bearer but the Factory's, which reads
+`GET /v1/iam/oauth/runner/keys` (`PathRunnerKeys`) and demands the marker. The newest mounted
+runner key signs, every one is served (add before signing; keep until what it signed
+expires, 12 minutes). Provisioned like every signing key: the Cert row, and a PEM named
+`cert-runner` in the `$IAM_SIGNING_KEYS` mount, projected from Hanzo KMS by KMSSecret; the KMS
+path is the deployment's (`<org>/internal`), never a value here. None mounted takes down
+runners and never identity: the process boots and serves, `server.RequireSigning` prints
+one loud line (`oidc.RunnerReady`, naming the certificate and the directory), and the
+exchange and the key address answer 503 `temporarily_unavailable` "runner key not
+mounted". **Rotating the key ends every runner's access token, within 12 minutes, and no
+credential**: the credential is signed under the application's own cert, not this key, so
+a runner asks again and gets a token under the new key. It needs no deploy order: nothing
+the Factory accepts is signed under any key the public JWKS carries.
 
 **The `runner` scope is reserved, three times.** No grant yields it: `grantable` skips
 the name whoever declares it and `forgeScoped` drops it from every request, so a client
 asking for it gets the rest of its scopes (`machineScope` therefore never carries it).
 No mint signs it: `signClaims` refuses a claim set that names `runner` without the
-`hanzo_runner` marker, or the marker with any scope but exactly `runner`
-(`errReservedRunner` → 400 `invalid_scope`; a refresh row that stored it renews
-nothing). One path writes both: `SignRunnerToken`. A scope alone proves nothing, so the
-Factory reads the marker.
+`hanzo_runner` marker, or the marker with any scope but exactly `runner`, or either from
+any key but the runner key (`errReservedRunner` → 400 `invalid_scope`; a refresh row that
+stored it renews nothing). One path writes both: `SignRunnerToken`.
 
 **The token** is a person's access token for the Factory's own client: `sub` the
 person's subject, `aud` [client id] and `azp` the client id, `owner` that client's org
@@ -2208,39 +2241,62 @@ subject and `orgs` is theirs, home first, less any reserved org. `exp` is at mos
 minutes ahead and never past the credential's own, and `lifetime` only shortens it.
 
 **Who may hold one** is `runnerIdentity`, one rule asked at issue and again at every
-exchange, from the person's rows and never from claims in the bearer that asked: for
-themselves (home org not reserved, so no runner is a SuperAdmin's), or for an org they
-own or administer in IAM's tenancy (`policy.Claims.OrgAdmin`: a membership that opens the
-org with a role that writes), never a reserved org, never a brand's directory, never
-another tenant's. The bearer must be the person's own sign-in through a platform
-application (owner `admin`/`built-in`, never a tenant's registration or dynamic client),
-not a program's, not an actor's, not an impersonation, and never a runner's own token.
-`runnerAllowed` names the applications credentials are for: owned by a signing org, not
-`Platform`, not `<org>-iam`, and declaring `runner` in `scopes:`.
+exchange, from the person's rows and never from claims in the bearer that asked:
+- never a SuperAdmin's: a person whose home org is reserved (`policy.IsReservedOrg`,
+  owner `admin`) holds none, for themselves or for any org; a SuperAdmin's reach into an
+  org is not membership in it;
+- for themselves (the token's `orgs` less any reserved org), or for an org they own or
+  administer in IAM's tenancy (`policy.Claims.OrgAdmin`: a membership that opens the org
+  with a role that writes);
+- never an org the platform runs (`policy.IsPlatformOrg`: a reserved org, a brand, a
+  brand's directory, the estate's own namespaces). A person of a brand org holds a person's
+  credential and no org's.
+
+**Who may ask.** The bearer is the person's own sign-in through a platform application
+(owner `admin`/`built-in`, never a tenant's registration or dynamic client), not a
+program's, not an actor's, not an impersonation, never a runner's token (`verifyBearer`).
+Listing and ending a credential only narrow, so any such application may. Issuing is the
+most deliberate act of a sign-in and is held to more: the application must be on
+`IAM_RUNNER_ISSUERS`, and the grant behind the token must record a sign-in within 10
+minutes (`runnerRecent`). Otherwise 401 `insufficient_user_authentication` with
+`WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="600"` (RFC 9470).
+`Token.AuthTime` (unix seconds) is stamped by the password grant and by the login that
+proves a credential (the code carries it: `Mint.AuthTime`), carried unchanged across refresh
+rotation (a refresh never renews a sign-in), inherited by a session-answered code from the
+sign-in the session records, and absent (0, never recent) for an impersonation, a device
+approval and a program's grant.
 
 **The credential** is an assertion IAM signs (`typ runner-credential+jwt`, `iss`/`aud`
-the issuer, `sub` the id, `client_id`, `exp` = ttl, 1 minute to 720 hours, default 24h)
+the issuer, `sub` the id, `client_id`, `exp` = ttl, 1 minute to 168 hours, default 24h)
 whose meaning is the row: IAM re-reads the row, the application and the person at every
-exchange, so it never rotates and never widens. A revocation, a deleted, banned or
-machine account, a void (`User.Epoch`) after it was issued, a person who stopped
-owning the org, or an application that stopped declaring `runner` ends it at its next
-exchange; tokens already minted live out their 12 minutes. Deleting an account removes
-the credentials it issued (`store.ForgetCredentials`), deleting an org the ones acting
-for it (`orgRows`). A person holds 30 issues an hour and 50 live; a credential
-exchanges 30 times a minute.
+exchange, so it never rotates and never widens. A revocation (rechecked under the row
+lock that stamps its use, so one ended mid-exchange yields nothing), a deleted, banned or
+machine account, a void (`User.Epoch`) after it was issued, a password change after it was
+issued (`passwordChangedSince`: a password change sets `LastChangePasswordTime` and does
+not void, so the exchange asks it), a person who stopped owning the org, an org that
+became one the platform runs, or an application that left `IAM_RUNNER_APPS` ends it at its
+next exchange; tokens already minted live out their 12 minutes. The assertion is read from
+the form body only. Deleting an account removes the credentials it issued
+(`store.ForgetCredentials`), deleting an org the ones acting for it (`orgRows`). A person
+holds 30 issues an hour and 50 live; a credential exchanges 30 times a minute. The rates
+are held in memory by each replica, so n replicas allow n times as many; the live cap is
+the store's and holds across them. The issue budget is charged after the request is
+validated, and the exchange budget only for a credential that verifies and is known, so a
+malformed or forged request spends none.
 
-**It is the Factory's and nobody else's.** `verifyBearer` refuses a token that carries
-the marker or the scope (`errRunnerBearer`), so no IAM route, Guard, userinfo or
-registry takes it as the person, and the RFC 8693 exchange refuses it as a subject_token.
-The credential assertion carries no tokenType, so no verifier takes it as a bearer
-either.
+**It is the Factory's and nobody else's.** `verifyBearer`, `verifyHint` and
+`verifyIssuedBearer` refuse a token that carries the marker or the scope
+(`errRunnerBearer`), so no IAM route, Guard, userinfo or registry takes it as the person,
+and the RFC 8693 exchange refuses it as a subject_token. The credential assertion carries no
+tokenType, so no verifier takes it as a bearer either.
 
 **Audited**, `PlatformWritten`: `runner-credential-issue`, `-revoke` and `-exchange`,
-filed under the org it acts for, User the person, Object `{id, kind, for, client, note}`
-and never the credential. The issue and the revoke write their row in the transaction
-that changes the credential, the exchange writes its row before the token is released
-(a failed write returns none), and a refused exchange of a known credential is recorded
-at most 3 an hour.
+filed under the org it acts for (a person's own: their home org, where the person can
+read it; its lifecycle is also readable by them at `GET /v1/iam/credentials`), User the
+person, Object `{id, kind, for, client, note}` and never the credential. The issue and the
+revoke write their row in the transaction that changes the credential, the exchange
+writes its row in the one that stamps `used`, before the token is released (a failed write
+returns none), and a refused exchange of a known credential is recorded at most 3 an hour.
 
 Not built: credentials of Factory scopes for an org's automation (`read:repository` and
 the like). Only `runner` is issued.
