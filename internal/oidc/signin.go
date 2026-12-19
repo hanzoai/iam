@@ -86,8 +86,11 @@ func signinHandler(db orm.DB) zip.Handler {
 		}
 
 		// Establish the durable session the portal + gateway admin-guard read via
-		// get-account. Its sid is registered for revocation (sessions.Set).
-		if err := sessions.Set(ctx, c.Fiber(), db, owner, name, tok.Application); err != nil {
+		// get-account. Its sid is registered for revocation (sessions.Set). The
+		// session is only as fresh as the sign-in the code recorded: this call
+		// presents no credential and no client, so it cannot make a stale sign-in
+		// look recent to a relying party's max_age, or to a runner credential.
+		if err := sessions.Set(ctx, c.Fiber(), db, owner, name, tok.Application, tok.AuthTime); err != nil {
 			return httpx.Err(c, err.Error())
 		}
 

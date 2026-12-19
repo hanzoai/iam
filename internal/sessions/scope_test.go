@@ -26,18 +26,17 @@ func TestCookieName_IsBrowserEnforcedHostOnly(t *testing.T) {
 	}
 }
 
-// auth_time is recorded at issue, because a session that cannot say WHEN the
-// human authenticated cannot answer a relying party's max_age — and after silent
-// re-authentication, nothing else asks.
-func TestCookie_RecordsAuthTime(t *testing.T) {
+// A cookie minted with no auth_time carries none. The moment a cookie is issued is
+// not the moment anyone proved who they are, so stamping "now" would turn every
+// session opened from a code into a fresh sign-in for a relying party's max_age.
+func TestCookie_NeverInventsAnAuthTime(t *testing.T) {
 	key := SessionKey("cert")
-	before := time.Now().Unix()
 	got, err := Verify(Issue(Cookie{Owner: "hanzo", Name: "alice"}, key, time.Hour), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AuthTime < before || got.AuthTime > time.Now().Unix() {
-		t.Fatalf("AuthTime = %d, want ~now (%d)", got.AuthTime, before)
+	if got.AuthTime != 0 {
+		t.Fatalf("AuthTime = %d, want 0: nothing proved this session", got.AuthTime)
 	}
 }
 
