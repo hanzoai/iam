@@ -1027,6 +1027,12 @@ secret path), so nothing that worked broke. The rule lives on the GRANT, not in 
 document, because registration shape must not be able to open a credential
 surface — the same lesson as `Token.PublicGrant` above, in the other direction.
 
+**A password grant's row is keyed as a code's is**, by the application it was minted for:
+`Owner` and `Organization` are the application's, `User` is the person's `<org>/<name>`.
+Refresh and introspection find the application again by `(Owner, Application)`
+(`resolveTokenApp`), so a person whose home org is not the application's refreshes like one
+whose home it is, and never resolves to a tenant's application of the same name.
+
 **One client id.** `hanzo-cli` is the id BOTH CLIs authenticate as — Rust
 `hanzoai/cli` (`src/iam/oauth.rs` `CLIENT_ID`) and the Go control CLI
 (`hanzoai/cloud` `cli/cli.go` `defaultClientID`). The Go one had been borrowing a
@@ -2219,7 +2225,8 @@ marker or the scope only under that key and that key only for such a token. Ever
 verifier in the estate checks a signature against the public JWKS, where the key is
 not, so the token is nobody's bearer but the Factory's, which reads
 `GET /v1/iam/oauth/runner/keys` (`PathRunnerKeys`, `Cache-Control: no-store`) and demands
-the marker. Every mounted runner key is served at once; the one that signs is the newest
+the marker. Every declared runner key is served at once, from the certificate its row holds, so
+every replica serves one set whatever it has mounted; the one that signs is the newest
 declared at least `runnerKeyAge` (15 minutes) ago (`signingRunnerCert`), and a key not yet that
 old signs nothing, the first one a deployment declares included: with no key old enough the
 exchange answers 503 `temporarily_unavailable` "runner key not yet published long enough to
@@ -2227,17 +2234,29 @@ sign" (`errRunnerKeyAging`) and signs under no other key. 15 minutes is longer t
 Factory trusts a runner key set it has read (5) and one it cannot read again (5 more), with
 five of margin, so every reader has read a key before a token under it exists; the Factory
 states the same constant in `services/auth/runnerkeys.go`, and a change to one is a change
-to both. Declare the new key, wait, and remove the old one once what it signed has expired
-(12 minutes). The key is RSA or EC: the Factory reads the runner key set as those two
-types and no other, so `runnerCerts` ignores a runner cert of another type (ML-DSA) and
-`RunnerReady` names it in the loud report at boot (runner credentials are down, identity
-serves, as for a missing key). Provisioned like every signing key: the Cert row, and a PEM named
+to both. Declare the new key, wait, and remove the old one (its row and its PEM) once what it signed
+has expired (12 minutes): a token verifies under the certificate its row holds, so the row
+going is what ends it. **A new runner key is a new name, never a swap in place**: its age counts from
+its row's `createdTime`, the moment the row first published its certificate, so a key changed
+under an old row would sign at once with an age it has not earned. A mounted PEM that
+disagrees with its row's certificate is refused at boot (`server.RequireSigning`,
+`oidc.SigningHalvesAgree`), which is why a runner cert must carry its `Certificate`: the
+Factory is served that certificate, and a row without one has no half to agree with. A runner
+cert is a runner key only with all three of a type the Factory reads, a `Certificate` and a
+`createdTime` that parses (RFC 3339): `runnerKeyFault` names which is missing, `runnerCerts`
+ignores the cert (neither served nor signing), and `RunnerReady` names it in the loud report
+at boot (runner credentials are down, identity serves, as for a missing key). The seed dates
+a cert it creates (a declared `createdTime` is kept, a row already stored is never
+rewritten, as the seed never overwrites), so a seeded runner cert is declared with its
+certificate and ages from the first start. The type is RSA or EC: the Factory reads the runner
+key set as those two types and no other, so a runner cert of another type (ML-DSA) is one of
+those. Provisioned like every signing key: the Cert row, and a PEM named
 `cert-runner` in the `$IAM_SIGNING_KEYS` mount, projected from Hanzo KMS by KMSSecret; the KMS
 path is the deployment's (`<org>/internal`), never a value here. None mounted takes down
 runners and never identity: the process boots and serves, `server.RequireSigning` prints
 one loud line (`oidc.RunnerReady`, naming the certificate and the directory), and the
-exchange and the key address answer 503 `temporarily_unavailable` "runner key not
-mounted". **Rotating the key ends every runner's access token, within 12 minutes, and no
+exchange answers 503 `temporarily_unavailable` "runner key not mounted" (the key address does
+so only when no runner key is declared at all). **Rotating the key ends every runner's access token, within 12 minutes, and no
 credential**: the credential is signed under the application's own cert, not this key, so
 a runner asks again and gets a token under the new key. It needs no deploy order: nothing
 the Factory accepts is signed under any key the public JWKS carries.
