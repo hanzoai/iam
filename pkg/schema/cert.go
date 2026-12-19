@@ -85,6 +85,27 @@ const CertDelegation = "delegation"
 // Delegates reports whether the cert is a delegation key (CertDelegation).
 func (c *Cert) Delegates() bool { return c != nil && c.Scope == CertDelegation }
 
+// CertRunner is the Scope of the second signing Cert the JWKS never publishes: the
+// key the access tokens of a runner credential are signed with (iam LLM.md "Runner
+// credentials").
+//
+// A runner's token names a person, and to every verifier that reads a signature
+// against the public JWKS a token IS its person, so a job that reads the runner's
+// token could speak as that person at every service that verifies. Signed with a
+// key no public verifier holds, the token verifies only where the key set at
+// PathRunnerKeys was read on purpose: the Factory, which asks for the runner marker
+// and nothing else.
+//
+// It signs nothing but a runner's access token, and nothing but a runner's access
+// token verifies under it (parseToken), both ways. An application naming it signs no
+// token (signerFor), and it keys no session MAC (store.PlatformSigningCert). Its
+// public half is served unauthenticated at PathRunnerKeys: it is a public key, and
+// the hazard of a published key is the verifier that trusts it, not the key.
+const CertRunner = "runner"
+
+// Runs reports whether the cert is the runner key (CertRunner).
+func (c *Cert) Runs() bool { return c != nil && c.Scope == CertRunner }
+
 // CertTenant is the Scope of an ORGANIZATION'S OWN signing Cert: a key IAM
 // generated for one org's applications and holds in the org's custody (the
 // keyring Vault), never in the deployment's platform mount. It is owned by that

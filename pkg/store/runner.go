@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 
 	"hanzo.ai/orm"
@@ -38,4 +39,41 @@ func LiveRunnerCredentials(ctx context.Context, db orm.DB, user string, now time
 		return 0, nil
 	}
 	return n, err
+}
+
+// ListRunnerCredentials lists the credentials the person named by the "<owner>/<name>"
+// key issued, and those acting for each org in orgs, newest first and at most limit.
+func ListRunnerCredentials(ctx context.Context, db orm.DB, user string, orgs []string, limit int) ([]*schema.RunnerCredential, error) {
+	seen := map[string]bool{}
+	var out []*schema.RunnerCredential
+	add := func(rows []*schema.RunnerCredential, err error) error {
+		if err != nil && !errors.Is(err, orm.ErrNotFound) {
+			return err
+		}
+		for _, r := range rows {
+			if r != nil && !seen[r.Name] {
+				seen[r.Name] = true
+				out = append(out, r)
+			}
+		}
+		return nil
+	}
+	if err := add(orm.TypedQuery[schema.RunnerCredential](db).Filter("User=", user).GetAll(ctx)); err != nil {
+		return nil, err
+	}
+	for _, org := range orgs {
+		if err := add(orm.TypedQuery[schema.RunnerCredential](db).Filter("Org=", org).Filter("Kind=", "org").GetAll(ctx)); err != nil {
+			return nil, err
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CreatedTime != out[j].CreatedTime {
+			return out[i].CreatedTime > out[j].CreatedTime
+		}
+		return out[i].Name > out[j].Name
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }

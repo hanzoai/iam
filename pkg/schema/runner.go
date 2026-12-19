@@ -45,6 +45,9 @@ type RunnerCredential struct {
 
 	// Expires is when the credential stops being exchangeable, RFC 3339 in UTC.
 	Expires string `json:"expires"`
+	// Used is the last exchange of the credential, RFC 3339 in UTC; empty for one
+	// never exchanged.
+	Used string `json:"used,omitempty"`
 
 	Revoked     bool   `json:"revoked,omitempty"`
 	RevokedBy   string `json:"revokedBy,omitempty"`
