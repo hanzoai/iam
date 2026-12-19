@@ -140,6 +140,8 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 			// Carry establishment properties forward across rotation.
 			PublicGrant: cur.PublicGrant,
 			Device:      cur.Device,
+			// The sign-in is dated once; a rotation does not renew it.
+			AuthTime: cur.AuthTime,
 		}
 		nu.Name = "rt-" + nameSeed[:24]
 		r, err := issueTokens(ctx, tx, c, app, nu, cur.RefreshFamily, now)

@@ -638,9 +638,10 @@ func agentAssertion(c *zip.Ctx) bool { return assertionOf(c, agentAssertionTyp) 
 // for this issuer under the JOSE `typ` typ: its `typ` is typ and its `iss` is the
 // issuer the request was asked of. Read unverified — it only chooses which grant
 // verifies it — so anything else, a malformed assertion included, goes to the
-// next grant exactly as it always did.
+// next grant exactly as it always did. The assertion is a credential, so it is read
+// from the form body and never from a URL, here as where it is verified.
 func assertionOf(c *zip.Ctx, typ string) bool {
-	raw := param(c, "assertion")
+	raw := formOnly(c, "assertion")
 	if raw == "" {
 		return false
 	}

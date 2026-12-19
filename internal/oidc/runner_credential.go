@@ -31,6 +31,7 @@ import (
 // take one owner's jobs without a shared account and without a person at the keyboard.
 //
 //	POST   /v1/iam/credentials        a person asks for one, with their own access token
+//	GET    /v1/iam/credentials        they list theirs, and those of orgs they administer
 //	DELETE /v1/iam/credentials/<id>   the person, an administrator of its org, or a
 //	                                  SuperAdmin ends it
 //	POST   /v1/iam/oauth/token        the holder exchanges it (RFC 7523, jwt-bearer)
@@ -39,16 +40,19 @@ import (
 // agent's: agent.go) whose subject is the id of a row (schema.RunnerCredential). The
 // assertion states nothing about who may use it; the row and the person behind it do,
 // and IAM asks both at EVERY exchange. So the credential never rotates and never
-// widens: a revocation, a person who is gone, banned or voided, a person who stopped
-// owning the org, an application that stopped declaring `runner`, each ends it at its
-// next exchange, and the access tokens it already yielded live at most runnerAccessTTL.
+// widens: a revocation, a person who is gone, banned or voided, a person who changed
+// their password since, a person who stopped owning the org, an application that left
+// IAM_RUNNER_APPS, each ends it at its next exchange, and the access tokens it already
+// yielded live at most runnerAccessTTL.
 //
 // Who may hold one is decided in one place, runnerIdentity, from the person's rows
 // and never from claims in the token that asked: for themselves, or for an org they
-// own or administer, never a reserved org, never another tenant's, never above
-// `runner`. The request's own token must be a person's own sign-in through a platform
-// application: not a program's, not an actor's, not an impersonation, and never a
-// runner's own token.
+// own or administer, never a SuperAdmin's, never an org the platform runs, never above
+// `runner`. Issuing is the most deliberate act of a sign-in, so its request is held to
+// more than the others: the access token must be the person's own, issued to an
+// application on IAM_RUNNER_ISSUERS, and of a grant whose sign-in is no older than
+// runnerRecent (Token.AuthTime; a refresh does not renew it). It is not a program's, not
+// an actor's, not an impersonation, and never a runner's own token.
 
 const (
 	// runnerCredentialTyp is the JOSE `typ` of the assertion IAM signs for a runner
@@ -65,13 +69,19 @@ const (
 	// takes one job asks for one that ends with the job.
 	runnerCredentialMin     = time.Minute
 	runnerCredentialDefault = 24 * time.Hour
-	runnerCredentialMax     = 720 * time.Hour
+	runnerCredentialMax     = 168 * time.Hour
+	// runnerRecent is how old the sign-in behind an issuing request may be.
+	runnerRecent = 10 * time.Minute
 
 	runnerBodyLimit = 4096
 	runnerLabelMax  = 64
+	// runnerListMax is the most credentials one listing returns, newest first.
+	runnerListMax = 200
 
 	// What one person may issue: so many an hour, and so many live at once. What one
-	// credential may exchange: so many a minute, since each is audited.
+	// credential may exchange: so many a minute, since each is audited. These are
+	// held in memory by each replica, so a deployment of n replicas allows up to n times
+	// as many; the live cap is the store's and holds across them.
 	runnerIssueWindow            = time.Hour
 	runnerIssuesPerPerson        = 30
 	runnerLivePerPerson          = 50
@@ -87,10 +97,12 @@ var (
 	runnerRefusals  = newBudget(time.Hour, runnerRefusalsPerCredential)
 )
 
-// routeCredentials registers the issue and the revocation on the PUBLIC group: each
-// authenticates itself by the bearer it is sent, as userinfo and impersonate do.
+// routeCredentials registers the issue, the listing and the revocation on the PUBLIC
+// group: each authenticates itself by the bearer it is sent, as userinfo and
+// impersonate do.
 func routeCredentials(r *zip.Group, db orm.DB) {
 	r.Raw(http.MethodPost, PathCredentials, issueCredentialHandler(db))
+	r.Raw(http.MethodGet, PathCredentials, listCredentialsHandler(db))
 	r.Raw(http.MethodDelete, PathCredentials+"/:id", revokeCredentialHandler(db))
 }
 
@@ -123,20 +135,17 @@ type credentialResponse struct {
 // The credential acts as that person for exactly one owner and carries exactly the
 // `runner` scope, for the application named as the resource. It is an assertion to be
 // exchanged at the token endpoint, never a bearer for anything of IAM's. Every
-// issue is audited under the org it acts for, and a person is held to so many an
-// hour and so many at once.
+// issue is audited under the org it acts for. A person is held to so many an hour and
+// so many at once, counted once the request is one that would be issued.
 func issueCredentialHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		setTokenCacheHeaders(c)
 		ctx := c.Context()
 		now := nowFunc()
 
-		user, claims, refused := credentialRequester(c, db)
+		user, claims, refused := credentialRequester(c, db, true)
 		if user == nil {
 			return refused
-		}
-		if !runnerIssues.within("s:"+claims.Subject, now) {
-			return runnerLimited(c, runnerIssues.left("s:"+claims.Subject, now))
 		}
 
 		body := c.Body()
@@ -167,7 +176,7 @@ func issueCredentialHandler(db orm.DB) zip.Handler {
 		if in.TTL != "" {
 			d, err := time.ParseDuration(in.TTL)
 			if err != nil || d < runnerCredentialMin || d > runnerCredentialMax {
-				return tokenError(c, 400, "invalid_request", "ttl is a duration from 1m to 720h")
+				return tokenError(c, 400, "invalid_request", "ttl is a duration from 1m to 168h")
 			}
 			ttl = d
 		}
@@ -191,6 +200,9 @@ func issueCredentialHandler(db orm.DB) zip.Handler {
 		acting, err := runnerIdentity(id, m)
 		if err != nil {
 			return tokenError(c, 403, "access_denied", "a runner credential is held by a person for themselves, or by an owner or administrator for their org")
+		}
+		if !runnerIssues.within("s:"+claims.Subject, now) {
+			return runnerLimited(c, runnerIssues.left("s:"+claims.Subject, now))
 		}
 		live, err := store.LiveRunnerCredentials(ctx, db, user.Owner+"/"+user.Name, now)
 		if err != nil {
@@ -241,6 +253,77 @@ func issueCredentialHandler(db orm.DB) zip.Handler {
 	}
 }
 
+// credentialItem is one credential in a listing: everything about it but the credential,
+// which IAM never kept.
+type credentialItem struct {
+	ID string `json:"id"`
+	// Kind is "person" or "org", and For is whom.
+	Kind string `json:"kind"`
+	For  string `json:"for"`
+	// Name is the label its issuer gave it, Client the application it is for, and By
+	// the person who issued it.
+	Name   string `json:"name,omitempty"`
+	Client string `json:"client"`
+	By     string `json:"by"`
+	// Created, Expires and Used are RFC 3339 in UTC; Used is the last exchange, absent
+	// for one never exchanged.
+	Created string `json:"created"`
+	Expires string `json:"expires"`
+	Used    string `json:"used,omitempty"`
+	// Status is "live", "revoked" or "expired".
+	Status string `json:"status"`
+}
+
+// listCredentialsHandler lists the runner credentials the person whose own access token
+// it is sent holds, and those of the orgs they own or administer (the rule that lets
+// them issue one for the org), newest first and at most runnerListMax. It shows each
+// credential's id, owner, label, application, issuer, creation, expiry, last use and
+// status, and never the credential.
+func listCredentialsHandler(db orm.DB) zip.Handler {
+	return func(c *zip.Ctx) error {
+		setTokenCacheHeaders(c)
+		ctx := c.Context()
+		now := nowFunc()
+
+		user, _, refused := credentialRequester(c, db, false)
+		if user == nil {
+			return refused
+		}
+		rows, err := store.ListRunnerCredentials(ctx, db, user.Owner+"/"+user.Name, administered(identityOf(ctx, db, user)), runnerListMax)
+		if err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		out := make([]credentialItem, 0, len(rows))
+		for _, r := range rows {
+			status := "live"
+			until, perr := time.Parse(time.RFC3339, r.Expires)
+			switch {
+			case r.Revoked:
+				status = "revoked"
+			case perr != nil || !now.Before(until):
+				status = "expired"
+			}
+			out = append(out, credentialItem{
+				ID: r.Name, Kind: r.Kind, For: r.For, Name: r.Label, Client: r.Client, By: r.User,
+				Created: r.CreatedTime, Expires: r.Expires, Used: r.Used, Status: status,
+			})
+		}
+		return c.JSON(200, map[string]any{"credentials": out})
+	}
+}
+
+// administered is the orgs the identity may hold a runner credential for (runnerIdentity):
+// the ones they own or administer that the platform does not run.
+func administered(id Identity) []string {
+	var out []string
+	for _, o := range id.Orgs {
+		if _, err := runnerIdentity(id, RunnerMarker{Kind: runnerOfOrg, For: o.Org, ID: "-"}); err == nil {
+			out = append(out, o.Org)
+		}
+	}
+	return out
+}
+
 // revokeCredentialHandler ends a runner credential: the person who issued it, an
 // owner or administrator of the org it acts for, or a SuperAdmin may. It answers 204
 // whether the credential was live or already ended, and 404 for one that is unknown
@@ -251,7 +334,7 @@ func revokeCredentialHandler(db orm.DB) zip.Handler {
 		ctx := c.Context()
 		now := nowFunc()
 
-		user, _, refused := credentialRequester(c, db)
+		user, _, refused := credentialRequester(c, db, false)
 		if user == nil {
 			return refused
 		}
@@ -306,9 +389,8 @@ func mayRevoke(ctx context.Context, db orm.DB, user *schema.User, row *schema.Ru
 	return err == nil
 }
 
-// credentialRequester resolves the person a request to issue or revoke a runner
-// credential speaks for, from the bearer it carries. A refusal is already answered
-// and the user is nil.
+// credentialRequester resolves the person a request about runner credentials speaks
+// for, from the bearer it carries. A refusal is already answered and the user is nil.
 //
 // The bearer is the person's own sign-in: an access token IAM issued (verifyBearer,
 // which refuses a runner's, a confined token and a voided one), not a program's, not
@@ -316,7 +398,15 @@ func mayRevoke(ctx context.Context, db orm.DB, user *schema.User, row *schema.Ru
 // and not one a tenant registered, for a person who is live and not a machine. What
 // they may have is decided from their rows (runnerIdentity), never from the claims
 // the bearer carries.
-func credentialRequester(c *zip.Ctx, db orm.DB) (*schema.User, *Claims, error) {
+//
+// Issuing asks more (issuing is true): the application must be on IAM_RUNNER_ISSUERS,
+// and the grant behind the token must record a sign-in within runnerRecent. A token
+// that is older than that, or whose grant records none, is answered
+// insufficient_user_authentication with the max_age to sign in again within (RFC 9470),
+// so a stolen access token, which outlives a sign-in by its own life, cannot mint a
+// credential that outlives it by days. Listing and ending a credential only narrow, so
+// any application of the platform's own may ask them, at any age.
+func credentialRequester(c *zip.Ctx, db orm.DB, issuing bool) (*schema.User, *Claims, error) {
 	ctx := c.Context()
 	bearer := bearerToken(c)
 	if bearer == "" {
@@ -336,6 +426,9 @@ func credentialRequester(c *zip.Ctx, db orm.DB) (*schema.User, *Claims, error) {
 	if err != nil {
 		return nil, nil, tokenError(c, 500, "server_error", "")
 	}
+	if issuing && !runnerIssuer(client) {
+		return nil, nil, tokenError(c, 403, "access_denied", "this application may not issue runner credentials")
+	}
 	if client == nil || !policy.IsSigningOwner(client.Owner) {
 		return nil, nil, tokenError(c, 403, "access_denied", "this application may not manage runner credentials")
 	}
@@ -346,7 +439,32 @@ func credentialRequester(c *zip.Ctx, db orm.DB) (*schema.User, *Claims, error) {
 	if user == nil || user.IsDeleted || user.IsForbidden || user.Machine() {
 		return nil, nil, tokenError(c, 403, "access_denied", "the access token names no account that may hold a runner credential")
 	}
+	if issuing {
+		recent, err := signedInRecently(ctx, db, bearer, user, nowFunc())
+		if err != nil {
+			return nil, nil, tokenError(c, 500, "server_error", "")
+		}
+		if !recent {
+			c.SetHeader("WWW-Authenticate", `Bearer error="insufficient_user_authentication", error_description="sign in again", max_age="`+
+				strconv.Itoa(int(runnerRecent.Seconds()))+`"`)
+			return nil, nil, tokenError(c, 401, "insufficient_user_authentication", "sign in again: a runner credential is issued within 10 minutes of a sign-in")
+		}
+	}
 	return user, claims, nil
+}
+
+// signedInRecently reports whether the grant the access token bearer belongs to records
+// a sign-in of user's within runnerRecent of now (Token.AuthTime). A token with no row,
+// the row of another account, or a grant that records no sign-in is not recent.
+func signedInRecently(ctx context.Context, db orm.DB, bearer string, user *schema.User, now time.Time) (bool, error) {
+	row, err := store.GetTokenByAccessTokenHash(ctx, db, hashToken(bearer))
+	if err != nil {
+		return false, err
+	}
+	if row == nil || row.User != user.Owner+"/"+user.Name || row.AuthTime <= 0 {
+		return false, nil
+	}
+	return now.Sub(time.Unix(row.AuthTime, 0)) <= runnerRecent, nil
 }
 
 // unprintable reports a control or format rune, which a label read in a terminal or a
@@ -456,13 +574,17 @@ var errNotRunnerCredential = errors.New("runner: not a runner credential")
 // owner (RFC 7523): the person's subject, the one org it acts for (or their own orgs
 // for a person's own credential), scope exactly `runner`, the Factory's client as
 // audience and `azp`, the `hanzo_runner` marker, and a life of at most runnerAccessTTL
-// that never passes the credential's own. No client authenticates: the credential is
-// the holder's proof, so it is read from the form body and nowhere else.
+// that never passes the credential's own. The token is signed under the runner key and
+// no other (runnerSigner). No client authenticates: the credential is the holder's
+// proof, so it is read from the form body and nowhere else.
 //
 // Every exchange asks again whether the credential is live, whether its application
-// still takes runner credentials, whether the person is live and not voided since it
-// was issued, and whether they still may have it for its owner (runnerIdentity). Each
-// exchange is audited, and so is the refusal of one whose credential is known.
+// still takes runner credentials, whether the person is live, not voided and has not
+// changed their password since it was issued, and whether they still may have it for
+// its owner (runnerIdentity). Each exchange is audited and stamps the credential's last
+// use, in the one transaction that rechecks the revocation, so a credential ended
+// before the exchange commits yields nothing; the refusal of one whose credential is
+// known is audited too.
 func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	ctx := c.Context()
 	now := nowFunc()
@@ -497,7 +619,7 @@ func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	until, err := time.Parse(time.RFC3339, row.Expires)
 	if row.Revoked {
-		return refuse("the credential is revoked")
+		return refuse(reasonRunnerRevoked)
 	}
 	if err != nil || !now.Before(until) {
 		return refuse("the credential is expired")
@@ -527,13 +649,19 @@ func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if user.Voids(claims.IssuedAt.Unix()) {
 		return refuse("the person's sessions were voided after the credential was issued")
 	}
+	if passwordChangedSince(user, claims.IssuedAt.Unix()) {
+		return refuse("the person changed their password after the credential was issued")
+	}
 	ttl := min(runnerAccessTTL, appTTL(app), until.Sub(now))
 	if want := seconds(param(c, "lifetime")); want > 0 && want < ttl {
 		ttl = want
 	}
-	signer, err := signerFor(ctx, db, app, iss, originOf(c))
+	signer, err := runnerSigner(ctx, db, iss)
+	if errors.Is(err, ErrNoSigningCert) {
+		return tokenError(c, 503, "temporarily_unavailable", runnerKeyNotMounted)
+	}
 	if err != nil {
-		return mintError(c, err)
+		return tokenError(c, 500, "server_error", "")
 	}
 	marker := RunnerMarker{For: row.For, Kind: row.Kind, ID: row.Name}
 	access, err := signer.SignRunnerToken(identityOf(ctx, db, user), app, marker, ttl, now)
@@ -543,8 +671,27 @@ func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return mintError(c, err)
 	}
-	// A token whose record cannot be written is not released.
-	if err := store.Append(ctx, db, runnerTrail(c, row, schema.ActionRunnerExchange, row.User, http.StatusOK, "")); err != nil {
+	// A token whose record cannot be written is not released, and one whose credential
+	// was ended meanwhile is not either: the use is stamped under the row's lock.
+	entry := runnerTrail(c, row, schema.ActionRunnerExchange, row.User, http.StatusOK, "")
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		cur, err := orm.GetForUpdate[schema.RunnerCredential](tx, row.Key().Encode())
+		if err != nil {
+			return err
+		}
+		if cur.Revoked {
+			return errRunnerRevoked
+		}
+		cur.Used = now.UTC().Format(time.RFC3339)
+		if err := cur.UpdateCtx(ctx); err != nil {
+			return err
+		}
+		return store.Append(ctx, tx, entry)
+	})
+	if errors.Is(err, errRunnerRevoked) {
+		return refuse(reasonRunnerRevoked)
+	}
+	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
 	return c.JSON(200, tokenResponse{
@@ -553,4 +700,19 @@ func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 		ExpiresIn:   int(ttl.Seconds()),
 		Scope:       runnerScope,
 	})
+}
+
+// errRunnerRevoked is a credential found ended under the lock that stamps its use.
+var errRunnerRevoked = errors.New("runner: the credential is revoked")
+
+// reasonRunnerRevoked is what an exchange of an ended credential is told.
+const reasonRunnerRevoked = "the credential is revoked"
+
+// passwordChangedSince reports whether the person changed their password at or after
+// iat (Unix seconds, a credential's issue time): the same fail-closed second that
+// User.Voids takes. A credential is the person's standing, and the one thing a person
+// who fears a copied credential does is change their password.
+func passwordChangedSince(u *schema.User, iat int64) bool {
+	changed, err := time.Parse(time.RFC3339, u.LastChangePasswordTime)
+	return err == nil && iat <= changed.Unix()
 }

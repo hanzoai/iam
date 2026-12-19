@@ -30,8 +30,10 @@ import (
 // relying party accepts a runner on the claim, for its own client as `azp`.
 //
 // The token is the Factory's and nobody else's: it is no bearer here (verifyBearer),
-// and no subject_token (tokenExchangeGrant), so a runner's credential is good for the
-// runner protocol and for nothing of IAM's.
+// no subject_token (tokenExchangeGrant), and it is signed under the runner key, which
+// no public verifier holds (runner_key.go), so a runner's credential is good for the
+// runner protocol and for nothing else: not for IAM's, not for any service that checks
+// a signature against the JWKS.
 
 // runnerScope is the scope of a runner credential's access token and nothing else's.
 const runnerScope = "runner"
@@ -74,18 +76,33 @@ func (c Claims) isRunner() bool {
 	return c.Runner != nil || slices.Contains(strings.Fields(c.Scope), runnerScope)
 }
 
+const (
+	// envRunnerApps lists, by clientId, the applications runner credentials are issued
+	// for: the Factory's own client. The list is the whole opt-in, so the application's
+	// own provision document declares nothing for it. Fail closed: unset, no runner
+	// credential is issued or exchanged.
+	envRunnerApps = "IAM_RUNNER_APPS"
+	// envRunnerIssuers lists, by clientId, the applications whose sign-in a person may
+	// ask for a runner credential with: the console that shows a person their
+	// credentials. A person's access token from any other client is refused. Fail
+	// closed.
+	envRunnerIssuers = "IAM_RUNNER_ISSUERS"
+)
+
 // runnerAllowed reports whether the application is one runner credentials are issued
-// for: the Factory's own client, which declares `runner` in the `scopes:` of its
-// provision document, is one of the platform's (owned by a reserved signing org, not
-// a tenant's registration and not one of the platform's own bearers), and may be
-// asked for tokens at the public endpoint. An application that does not is refused,
-// whoever asks.
+// for: on IAM_RUNNER_APPS, one of the platform's (owned by a reserved signing org, not
+// a tenant's registration and not one of the platform's own bearers), and may be asked
+// for tokens at the public endpoint. An application that is not is refused, whoever
+// asks.
 func runnerAllowed(app *schema.Application) bool {
 	return app != nil && app.ClientId != "" && policy.IsSigningOwner(app.Owner) && !app.Platform &&
-		!publicTokenEndpointForbidden(app) &&
-		slices.ContainsFunc(app.Scopes, func(s *schema.ScopeItem) bool {
-			return s != nil && strings.TrimSpace(s.Name) == runnerScope
-		})
+		!publicTokenEndpointForbidden(app) && appInList(envRunnerApps, app.ClientId)
+}
+
+// runnerIssuer reports whether the application's sign-in may ask for a runner
+// credential: on IAM_RUNNER_ISSUERS and one of the platform's.
+func runnerIssuer(app *schema.Application) bool {
+	return app != nil && policy.IsSigningOwner(app.Owner) && appInList(envRunnerIssuers, app.ClientId)
 }
 
 // runnerIdentity is the identity a runner credential acts as, narrowed to the one
@@ -93,13 +110,17 @@ func runnerAllowed(app *schema.Application) bool {
 // rule, asked when a credential is issued and again at every exchange, so a person
 // who stopped administering an org stops its credential at its next exchange.
 //
-//   - a person's own: the marker's `for` is the person's subject, whose home org is
-//     not a reserved one (no runner is a SuperAdmin's), and whose token carries the
-//     orgs they hold less any reserved one;
+// No runner is a SuperAdmin's, whatever it is for: a person whose home org is a
+// reserved one (owner "admin") holds no credential, for themselves or for any org,
+// because a SuperAdmin's reach into an org is not membership in it. Then:
+//
+//   - a person's own: the marker's `for` is the person's subject, and their token
+//     carries the orgs they hold less any reserved one;
 //   - an org's: the person owns or administers that org in IAM's own tenancy
 //     (policy Claims.OrgAdmin: a membership that opens the org, with a role that
-//     writes), and the org is not a reserved org or a brand's directory. The token
-//     names that org and no other, first and alone in `orgs`, which is what the
+//     writes), and the org is not one the platform runs (policy IsPlatformOrg: a
+//     reserved org, a brand, a brand's directory, the estate's own namespaces). The
+//     token names that org and no other, first and alone in `orgs`, which is what the
 //     relying party reads as home, and bills the org's pool.
 //
 // Whatever the identity was acting as is dropped: an impersonation, an actor, the org
@@ -108,18 +129,18 @@ func runnerIdentity(id Identity, m RunnerMarker) (Identity, error) {
 	if m.ID == "" || m.For == "" || id.Id == "" || id.Type != "" || len(id.Orgs) == 0 {
 		return Identity{}, fmt.Errorf("%w: a credential names its id, a person and who it is for", errRunnerOwner)
 	}
+	if policy.IsReservedOrg(id.Orgs[0].Org) {
+		return Identity{}, fmt.Errorf("%w: no runner is a reserved org's", errRunnerOwner)
+	}
 	id.Act, id.Imp, id.Assumed, id.Wallets = nil, false, "", nil
 	switch m.Kind {
 	case runnerOfPerson:
 		if m.For != id.Id {
 			return Identity{}, fmt.Errorf("%w: a person's credential is for that person", errRunnerOwner)
 		}
-		if policy.IsReservedOrg(id.Orgs[0].Org) {
-			return Identity{}, fmt.Errorf("%w: no runner is a reserved org's", errRunnerOwner)
-		}
 		id.Orgs = slices.DeleteFunc(slices.Clone(id.Orgs), func(o schema.OrgRef) bool { return policy.IsReservedOrg(o.Org) })
 	case runnerOfOrg:
-		if policy.IsReservedOrg(m.For) || policy.IsDirectory(m.For) {
+		if policy.IsPlatformOrg(m.For) {
 			return Identity{}, fmt.Errorf("%w: that org is nobody's runner", errRunnerOwner)
 		}
 		held := &policy.Claims{}
@@ -141,7 +162,9 @@ func runnerIdentity(id Identity, m RunnerMarker) (Identity, error) {
 // SignRunnerToken mints the access token of a runner credential: scope exactly
 // `runner`, audience and `azp` the Factory's own client, `owner` that client's org
 // (which is what the Factory pins in its CLIENTS), the person as the subject, no `act`
-// and no `type`, and the marker. runnerIdentity says what the person may have.
+// and no `type`, and the marker. runnerIdentity says what the person may have. The
+// Signer is the runner signer (runnerSigner): the runner key signs this token and
+// nothing else, and no other key signs it (signClaims).
 func (s *Signer) SignRunnerToken(id Identity, app *schema.Application, m RunnerMarker, ttl time.Duration, now time.Time) (string, error) {
 	if s == nil {
 		return "", errors.New("jwt: nil signer")

@@ -41,6 +41,11 @@ type Mint struct {
 	// Session reports that the person was proved by an existing session cookie
 	// rather than by a credential presented in this sign-in.
 	Session bool
+	// AuthTime is when the person proved who they are (unix seconds): the moment a
+	// credential was shown, or, for a session that answered, the sign-in the session
+	// records. The code carries it, and every token of its grant after it, so an act
+	// that asks for a recent sign-in can ask the grant. Zero is not recorded.
+	AuthTime int64
 }
 
 // errAttended refuses a session-answered grant through an application that
@@ -179,6 +184,7 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	code.RedirectUri = p.RedirectUri
 	code.Nonce = p.Nonce
 	code.Actor, code.Reason = p.Actor, p.Reason
+	code.AuthTime = p.AuthTime
 	if err := store.PersistToken(ctx, db, code); err != nil {
 		return "", err
 	}
