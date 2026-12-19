@@ -95,7 +95,7 @@ func within(held, asked []string, pass func(string) bool) []string {
 // forgeScoped is scope with every forge scope the application may not be granted
 // (grantable) taken out, in the order asked and without repeats, and the reserved
 // `runner` scope taken out whoever asks and whatever the application declares. A scope
-// outside the forge's vocabulary is not IAM's to trim here.
+// outside the Factory's vocabulary is not IAM's to trim here.
 func forgeScoped(app *schema.Application, scope string) string {
 	held, _ := grantable(app)
 	asked := slices.DeleteFunc(strings.Fields(scope), func(s string) bool { return s == runnerScope })

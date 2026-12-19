@@ -2242,7 +2242,7 @@ that changes the credential, the exchange writes its row before the token is rel
 (a failed write returns none), and a refused exchange of a known credential is recorded
 at most 3 an hour.
 
-Not built: credentials of forge scopes for an org's automation (`read:repository` and
+Not built: credentials of Factory scopes for an org's automation (`read:repository` and
 the like). Only `runner` is issued.
 
 ## Moving the platform issuer: IAM_ACCEPTED_ISSUERS
