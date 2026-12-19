@@ -635,11 +635,15 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
+	// The row is keyed by the application's owner, as a code's is (MintCode):
+	// (Owner, Application) is the application's natural key, which refresh and
+	// introspection resolve it back by, and Organization is the tenant the
+	// application serves. The person is User; their own org names no application.
 	row := &schema.Token{
-		Owner:        user.Owner,
+		Owner:        app.Owner,
 		Name:         "pwd-" + name[:32],
 		Application:  app.Name,
-		Organization: user.Owner,
+		Organization: app.Organization,
 		User:         user.Owner + "/" + user.Name,
 		Scope:        forgeScoped(app, param(c, "scope")),
 		AuthTime:     now.Unix(),
