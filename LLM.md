@@ -2220,13 +2220,18 @@ verifier in the estate checks a signature against the public JWKS, where the key
 not, so the token is nobody's bearer but the Factory's, which reads
 `GET /v1/iam/oauth/runner/keys` (`PathRunnerKeys`, `Cache-Control: no-store`) and demands
 the marker. Every mounted runner key is served at once; the one that signs is the newest
-declared at least `runnerKeyAge` (jwksTTL + 5 minutes = 20) ago, else the oldest mounted
-(`signingRunnerCert`), so a new key is read by every reader before a token under it exists,
-and a deployment with one key signs with it at once. Declare the new key, wait, and remove
-the old one once what it signed has expired (12 minutes). The key is RSA or EC: the edge
-verifier the Factory runs reads no other type, so `runnerCerts` ignores a runner cert of
-another type (ML-DSA) and `RunnerReady` names it in the loud report at boot (runner
-credentials are down, identity serves, as for a missing key). Provisioned like every signing key: the Cert row, and a PEM named
+declared at least `runnerKeyAge` (15 minutes) ago (`signingRunnerCert`), and a key not yet that
+old signs nothing, the first one a deployment declares included: with no key old enough the
+exchange answers 503 `temporarily_unavailable` "runner key not yet published long enough to
+sign" (`errRunnerKeyAging`) and signs under no other key. 15 minutes is longer than the
+Factory trusts a runner key set it has read (5) and one it cannot read again (5 more), with
+five of margin, so every reader has read a key before a token under it exists; the Factory
+states the same constant in `services/auth/runnerkeys.go`, and a change to one is a change
+to both. Declare the new key, wait, and remove the old one once what it signed has expired
+(12 minutes). The key is RSA or EC: the Factory reads the runner key set as those two
+types and no other, so `runnerCerts` ignores a runner cert of another type (ML-DSA) and
+`RunnerReady` names it in the loud report at boot (runner credentials are down, identity
+serves, as for a missing key). Provisioned like every signing key: the Cert row, and a PEM named
 `cert-runner` in the `$IAM_SIGNING_KEYS` mount, projected from Hanzo KMS by KMSSecret; the KMS
 path is the deployment's (`<org>/internal`), never a value here. None mounted takes down
 runners and never identity: the process boots and serves, `server.RequireSigning` prints
@@ -2262,7 +2267,10 @@ exchange, from the person's rows and never from claims in the bearer that asked:
   `hanzo`, `lux`, … with `isAdmin`) is a named person like any other;
 - for themselves (the token's `orgs` less any reserved org), or for an org they own or
   administer in IAM's tenancy (`policy.Claims.OrgAdmin`: a membership that opens the org
-  with a role that writes);
+  with a role that writes). A person who owns or administers an org the platform runs holds
+  no credential for themselves, only the org's: that authority is carried for that org alone
+  and never inside a person's own token, where a job would read it beside everything else
+  they hold. A plain member of such an org holds a person's credential as anyone does;
 - an org the platform runs (a brand, `platform`, the estate's own namespaces: `policy.IsPlatformOrg`)
   is held the same way by the named people who own or administer it there, because every
   runner bills and attributes to its own person or org and the platform's staff are no

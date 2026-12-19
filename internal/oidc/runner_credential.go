@@ -396,7 +396,7 @@ func revokeCredentialHandler(db orm.DB) zip.Handler {
 				return tokenError(c, 500, "server_error", "")
 			}
 			if !recent {
-				return signInAgain(c, "another person's runner credential is ended")
+				return demandSignIn(c, "another person's runner credential is ended")
 			}
 		}
 		entry := runnerTrail(c, row, schema.ActionRunnerRevoke, actor, http.StatusOK, "")
@@ -494,15 +494,15 @@ func credentialRequester(c *zip.Ctx, db orm.DB, issuing bool) (*schema.User, *Cl
 			return nil, nil, tokenError(c, 500, "server_error", "")
 		}
 		if !recent {
-			return nil, nil, signInAgain(c, "a runner credential is issued")
+			return nil, nil, demandSignIn(c, "a runner credential is issued")
 		}
 	}
 	return user, claims, nil
 }
 
-// signInAgain answers 401 insufficient_user_authentication with the max_age to sign in
+// demandSignIn answers 401 insufficient_user_authentication with the max_age to sign in
 // again within (RFC 9470): what an act that asks for a recent sign-in is refused with.
-func signInAgain(c *zip.Ctx, what string) error {
+func demandSignIn(c *zip.Ctx, what string) error {
 	c.SetHeader("WWW-Authenticate", `Bearer error="insufficient_user_authentication", error_description="sign in again", max_age="`+
 		strconv.Itoa(int(runnerRecent.Seconds()))+`"`)
 	return tokenError(c, 401, "insufficient_user_authentication", "sign in again: "+what+" within 10 minutes of a sign-in")
@@ -714,6 +714,9 @@ func runnerAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	signer, err := runnerSigner(ctx, db, iss)
 	if errors.Is(err, ErrNoSigningCert) {
 		return tokenError(c, 503, "temporarily_unavailable", runnerKeyNotMounted)
+	}
+	if errors.Is(err, errRunnerKeyAging) {
+		return tokenError(c, 503, "temporarily_unavailable", runnerKeyAging)
 	}
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")

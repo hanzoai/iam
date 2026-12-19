@@ -115,7 +115,10 @@ func runnerIssuer(app *schema.Application) bool {
 // because a SuperAdmin's reach into an org is not membership in it. Then:
 //
 //   - a person's own: the marker's `for` is the person's subject, and their token
-//     carries the orgs they hold less any reserved one;
+//     carries the orgs they hold less any reserved one. A person who owns or
+//     administers an org the platform runs holds none: that authority is held as the
+//     org's credential, for that org alone, and is never carried inside a person's
+//     own token, where a job would read it beside everything else they hold;
 //   - an org's: the person owns or administers that org in IAM's own tenancy
 //     (policy Claims.OrgAdmin: a membership that opens the org, with a role that
 //     writes). An org the platform runs (a brand, "platform", the estate's own
@@ -144,6 +147,11 @@ func runnerIdentity(id Identity, m RunnerMarker) (Identity, error) {
 			return Identity{}, fmt.Errorf("%w: a person's credential is for that person", errRunnerOwner)
 		}
 		id.Orgs = slices.DeleteFunc(slices.Clone(id.Orgs), func(o schema.OrgRef) bool { return policy.IsReservedOrg(o.Org) })
+		if slices.ContainsFunc(id.Orgs, func(o schema.OrgRef) bool {
+			return policy.IsPlatformOrg(o.Org) && policy.Role(o.Role).Admits(policy.Write)
+		}) {
+			return Identity{}, fmt.Errorf("%w: an administrator of an org the platform runs holds a runner for that org, not for themselves", errRunnerOwner)
+		}
 	case runnerOfOrg:
 		if policy.IsReservedOrg(m.For) || policy.IsDirectory(m.For) {
 			return Identity{}, fmt.Errorf("%w: that org is nobody's runner", errRunnerOwner)

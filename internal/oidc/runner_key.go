@@ -6,6 +6,7 @@ package oidc
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -33,11 +34,13 @@ import (
 // Factory, which asks for the marker and the audience of its own client.
 //
 // A key is declared before it is used. It is published the moment it is declared and
-// signs only once it has been published for runnerKeyAge, which is longer than any reader
-// holds the key set: the Factory reads it again when a token names a key it lacks and every
-// few minutes, and a generic cache holds it for jwksTTL. So a token under a new key never
-// arrives where the key is not yet read, and the key set is served uncached so that a
-// reader that asks gets the keys that exist now.
+// signs only once it has been published for runnerKeyAge, which is longer than the
+// Factory trusts the key set it holds (5 minutes) and the one it cannot read again (5
+// minutes more): the Factory reads the set every few minutes and when a token names a key
+// it lacks, so a token under a new key never arrives where the key is not yet read. The key
+// set is served uncached, so that a reader that asks gets the keys that exist now. The
+// first key a deployment declares waits the same time: a key that has not been published
+// long enough signs nothing.
 //
 // The key signs a runner's access token and nothing else; a token it signed that
 // carries no marker does not verify here, and a marker signed by another key does not
@@ -49,31 +52,39 @@ import (
 // is: declare cert-runner (owner admin, scope "runner") and mount its PEM named
 // cert-runner in the directory $IAM_SIGNING_KEYS names; docs/iam-only.md in the
 // Factory's repository names the KMS path it is drawn from. The key is RSA or EC, the
-// types the Factory's verifier (hanzoai/authz/edge) reads: a runner key of another type
-// (ML-DSA) is refused at boot (RunnerReady) rather than signed with and never verified.
+// types the Factory reads a runner key set as: a runner key of another type (ML-DSA) is
+// named at boot (RunnerReady) and never signs, rather than signed with and never verified.
 
-// runnerKeyAge is how long a runner key is published before it signs: jwksTTL, the longest
-// a reader that holds the key set without being asked again holds it, and five minutes more.
-const runnerKeyAge = jwksTTL + 5*time.Minute
+// runnerKeyAge is how long a runner key is published before it signs: the Factory's trust in a
+// set it has read (5 minutes) and in one it cannot read again (5 minutes more), and five minutes
+// of margin. The Factory states the same fifteen minutes in services/auth/runnerkeys.go, and a
+// change to either is a change to both.
+const runnerKeyAge = 15 * time.Minute
 
 // runnerKeyNotMounted is what the exchange and the key address answer while this
 // process holds no runner key: 503, because the fault is the deployment's and passes
 // when the key is mounted.
 const runnerKeyNotMounted = "runner key not mounted"
 
-// runnerCerts is every runner key this IAM holds the row for. The newest signs and all
-// of them verify, so a rotation adds a key before it signs and keeps the old one until
-// the tokens it signed have expired.
+// runnerKeyAging is what the exchange answers while a runner key is mounted and none has been
+// published for runnerKeyAge: 503, because it passes with the time.
+const runnerKeyAging = "runner key not yet published long enough to sign"
+
+// errRunnerKeyAging is runnerSigner's answer while every mounted runner key is too new to sign.
+var errRunnerKeyAging = errors.New("runner key: none published long enough to sign")
+
+// runnerCerts is every runner key this IAM holds the row for. The newest of those published
+// for runnerKeyAge signs and all of them verify, so a rotation adds a key before it signs and
+// keeps the old one until the tokens it signed have expired.
 func runnerCerts(ctx context.Context, db orm.DB) ([]*schema.Cert, error) {
 	certs, err := unpublishedCerts(ctx, db, (*schema.Cert).Runs)
 	return slices.DeleteFunc(certs, func(c *schema.Cert) bool { return !runnerKeyAlg(c.CryptoAlgorithm) }), err
 }
 
-// runnerSigner signs with the newest runner key that has been published for runnerKeyAge,
-// or, while none has (the first key a deployment declares, or a rotation under way), with
-// the oldest key mounted, so a deployment with one key signs with it at once and a second
-// key signs only after it has aged. None mounted is ErrNoSigningCert: a runner's token is
-// refused rather than signed under a key the public JWKS carries.
+// runnerSigner signs with the newest runner key that has been published for runnerKeyAge. None
+// mounted is ErrNoSigningCert, and none old enough is errRunnerKeyAging: a runner's token is
+// refused rather than signed under a key the public JWKS carries, or under one the Factory may
+// not have read yet.
 func runnerSigner(ctx context.Context, db orm.DB, issuer string) (*Signer, error) {
 	certs, err := runnerCerts(ctx, db)
 	if err != nil {
@@ -81,6 +92,9 @@ func runnerSigner(ctx context.Context, db orm.DB, issuer string) (*Signer, error
 	}
 	cert := signingRunnerCert(certs, nowFunc())
 	if cert == nil {
+		if slices.ContainsFunc(certs, func(c *schema.Cert) bool { return c.PrivateKey != "" }) {
+			return nil, errRunnerKeyAging
+		}
 		return nil, ErrNoSigningCert
 	}
 	s, err := NewSignerFromCert(cert, nil, issuer)
@@ -92,9 +106,9 @@ func runnerSigner(ctx context.Context, db orm.DB, issuer string) (*Signer, error
 }
 
 // signingRunnerCert is the key of certs that signs at now: the newest that holds a key and
-// was declared at least runnerKeyAge ago, else the oldest that holds one. A key whose
-// creation time is not a time is as new as now, so it is never preferred to a key that is
-// known to have aged. Nil when none holds a key.
+// was declared at least runnerKeyAge ago. A key too new to have been read everywhere signs
+// nothing, so nil when none is old enough; a key whose creation time is not a time is as new
+// as now, so it never signs.
 func signingRunnerCert(certs []*schema.Cert, now time.Time) *schema.Cert {
 	created := func(c *schema.Cert) time.Time {
 		at, err := time.Parse(time.RFC3339, c.CreatedTime)
@@ -105,7 +119,7 @@ func signingRunnerCert(certs []*schema.Cert, now time.Time) *schema.Cert {
 	}
 	var held []*schema.Cert
 	for _, c := range certs {
-		if c.PrivateKey != "" {
+		if c.PrivateKey != "" && !created(c).After(now.Add(-runnerKeyAge)) {
 			held = append(held, c)
 		}
 	}
@@ -113,15 +127,10 @@ func signingRunnerCert(certs []*schema.Cert, now time.Time) *schema.Cert {
 	slices.SortFunc(held, func(a, b *schema.Cert) int {
 		return cmp.Or(created(b).Compare(created(a)), strings.Compare(b.Name, a.Name))
 	})
-	for _, c := range held {
-		if !created(c).After(now.Add(-runnerKeyAge)) {
-			return c
-		}
-	}
 	if len(held) == 0 {
 		return nil
 	}
-	return held[len(held)-1]
+	return held[0]
 }
 
 // runnerKeyAlg reports whether a cert declared with algorithm alg may be a runner key: one of
