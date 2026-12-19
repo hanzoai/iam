@@ -7,6 +7,9 @@ import (
 )
 
 func init() {
+	zip.Describe("hanzo.ai/iam/internal/oidc DELETE /v1/iam/credentials/:id", zip.Doc{
+		Description: "Ends a runner credential: the person who issued it, an\nowner or administrator of the org it acts for, or a SuperAdmin may. It answers 204\nwhether the credential was live or already ended, and 404 for one that is unknown\nor not the caller's to end, so it names no credential to a stranger.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc DELETE /v1/iam/users/:owner/:name/keys", zip.Doc{
 		Description: "Clears the target user's key of the requested TYPE (immediate\nrevoke). Scoped by the same `?type` field mint takes, so revoking the browser key\nleaves the server key working. A secret key's stored value is the sk- in its\nschema.Key row.",
 	})
@@ -112,9 +115,6 @@ func init() {
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
-		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/auth/identifier", zip.Doc{
 		Description: "Answers whether an account holds an email address at an\napplication, and whether that account signs in with a password. Only an\napplication that registers strangers answers, since its signup says as much\nalready. The address is resolved exactly as sign-in resolves it, so the screen\nand the sign-in cannot disagree. A client asking faster than a person types is\nrefused with 429.",
 		Fields: map[string]string{
@@ -122,6 +122,12 @@ func init() {
 			"identifierBody.clientId":   "ClientId is the application's OAuth client id.",
 			"identifierBody.identifier": "Identifier is the email address the person typed.",
 		},
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
+		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/credentials", zip.Doc{
+		Description: "Issues a runner credential to the person whose own access\ntoken it is sent, for themselves or for an organization they own or administer.\n\nThe credential acts as that person for exactly one owner and carries exactly the\n`runner` scope, for the application named as the resource. It is an assertion to be\nexchanged at the token endpoint, never a bearer for anything of IAM's. Every\nissue is audited under the org it acts for, and a person is held to so many an\nhour and so many at once.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/impersonate", zip.Doc{
 		Description: "Lets a SuperAdmin open an application signed in as somebody\nelse, to see what they see.\n\nIt returns a one-time login_hint for that application, good for a few minutes\nand only in a browser where the operator is signed in here. The token the\napplication finally receives belongs to the person, names the operator in `act`,\ncarries `imp`, lasts at most fifteen minutes and cannot be refreshed. A reason\nis required and every attempt is recorded, refused or not.",
@@ -147,6 +153,9 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/login/factors", zip.Doc{
 		Description: "Sends a one-time code over the factor the person picked.\nThe request names a factor and never a destination: the address is the account's\nown, and only a factor this sign-in was held offering is served. A code asked for\nagain too soon answers with the one already out.",
 	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
+		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/agent/identity", zip.Doc{
 		Description: "Registers an agent that acts for the person whose email it\nnames. Nothing is granted here: the answer is a code for that person to approve,\nand a claim token the agent polls with until they do.\n\nIt asks for no credential, so it is bounded: per address and per person named,\nan hour at a time, and what is refused is never written.",
 	})
@@ -155,9 +164,6 @@ func init() {
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/callback", zip.Doc{
 		Description: "Completes the round-trip: it resolves and burns the\nsingle-use transaction (checking expiry + browser binding), exchanges and\nverifies the IdP response, links or provisions the local user, and mints the\niam authorization code the relying party expects — then redirects to the\noriginal redirect_uri with code + state. A redirect provider's reply is read\nfrom the query of its GET. A form_post provider's POST is answered with a 303\nto a GET of this address naming a single-use handoff that holds the reply, and\nthat GET finishes the sign-in.",
-	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
-		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/device", zip.Doc{
 		Description: "Starts a sign-in on a device with no browser and no keyboard —\na TV, a CLI, a headless box. It returns a short code to show the person and\nthe address to send them to on a phone or laptop.\n\nNothing is granted until a human approves it there; until then the code is\njust a pending request.",
