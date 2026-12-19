@@ -140,6 +140,15 @@ const (
 	// Object the registration, the account and the client it came through. It is the
 	// record of who let a program act and spend in the org.
 	ActionAgentClaim = "agent-claim"
+	// A runner credential (internal/oidc runner_credential.go): issued to a person
+	// for themselves or for an organization they administer, revoked, and exchanged
+	// for an access token of its owner. Each is filed under the org the credential
+	// acts for, User the person, Object the credential's id, kind, owner and client
+	// and never the credential. A refused exchange of a known credential is
+	// recorded as well.
+	ActionRunnerIssue    = "runner-credential-issue"
+	ActionRunnerRevoke   = "runner-credential-revoke"
+	ActionRunnerExchange = "runner-credential-exchange"
 	// Admin lifecycle audit records are owned by the platform.
 	ActionOrgAdmin   = "org-admin"
 	ActionInviteRole = "invitation-role"
@@ -160,7 +169,8 @@ func PlatformWritten(action string) bool {
 		ActionInviteSend, ActionInviteAccept, ActionInviteRefused, ActionInviteSignupRefused,
 		ActionInviteCodeSent, ActionMembershipGrant, ActionMembershipRevoke, ActionImpersonate,
 		ActionDelegate, ActionAddress, ActionWalletSignup, ActionFederationLink, ActionRegisterClient,
-		ActionAgentClaim, ActionOrgAdmin, ActionInviteRole, ActionUserRemove, ActionVoid,
+		ActionAgentClaim, ActionRunnerIssue, ActionRunnerRevoke, ActionRunnerExchange,
+		ActionOrgAdmin, ActionInviteRole, ActionUserRemove, ActionVoid,
 		ActionKeyCreate, ActionKeyDelete, ActionKeyRevoke, ActionKeyRotate,
 		ActionServiceAccountCreate, ActionServiceAccountUpdate, ActionServiceAccountDelete,
 		ActionApplicationCreate, ActionApplicationSecretRotate, ActionApplicationDelete:
