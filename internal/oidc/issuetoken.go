@@ -103,59 +103,17 @@ func issueUserTokenHandler(db orm.DB) zip.Handler {
 	}
 }
 
-// MintUserToken signs a user-bound access token, records it, and audits it.
-//
-// It is THE mint. The shim above is one caller and pkg/mint is the other, so a
-// token issued over HTTP and a token issued in-process are the same token — same
-// claims, same two tables. A second implementation would be a second answer to
-// "what is this user's token", which is what this exists to prevent.
+// MintUserToken is the token an embedding host mints for a person in process
+// (pkg/mint): the acted mint, as tokens/issue's. The host proved itself to its
+// own satisfaction and not the person to IAM, so the application is named in
+// `act` and the token lives at most an hour.
 //
 // AUTHORIZATION IS THE CALLER'S. This proves nothing about who asked; it signs
-// for the user it is handed. Over HTTP that proof is authorizeMinter's. In
-// process it is the embedding host's, which has already validated a principal
-// before it gets here. The signing key never leaves this package either way.
-//
-// aud empty takes the application's default for this user (RFC 8707). host is
-// the host the caller was asked on, and the ISSUER is resolved from it here —
-// never taken from a caller, because `iss` is pinned config and a token
-// claiming the wrong one is a token some other party is trusted to sign. path
-// is the audit row's RequestUri, so a mint traces back to the surface that asked.
+// for the user it is handed. aud empty takes the application's default for this
+// user (RFC 8707). host is the host the caller was asked on, and the ISSUER is
+// resolved from it here. path is the audit row's RequestUri.
 func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, aud, host, path string) (string, time.Duration, error) {
-	now := nowFunc()
-	if aud == "" {
-		aud = defaultUserAudience(ctx, db, user, clientApp)
-	}
-	iss, err := resolveIssuer(host)
-	if err != nil {
-		return "", 0, err
-	}
-	signer, err := signerFor(ctx, db, clientApp, iss, origin{path: path})
-	if err != nil {
-		return "", 0, err
-	}
-	ttl := appTTL(clientApp)
-	natural := user.Owner + "/" + user.Name
-	id := identityOf(ctx, db, user) // the ONE user→claims resolution
-	access, err := signer.SignUserToken(id, user.Owner, aud, clientApp.ClientId, "", ttl, now)
-	if err != nil {
-		return "", 0, err
-	}
-
-	row := &schema.Token{
-		Owner:           user.Owner,
-		Application:     clientApp.Name,
-		Organization:    user.Owner,
-		User:            natural, // the row's User stays the (owner/name) key
-		TokenType:       "Bearer",
-		ExpiresIn:       int(ttl.Seconds()),
-		AccessTokenHash: hashToken(access),
-	}
-	row.Name = "iut-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
-		return "", 0, err
-	}
-	recordMint(ctx, db, schema.ActionIssueUserToken, clientApp.ClientId, natural, path)
-	return access, ttl, nil
+	return mintActedToken(ctx, db, clientApp, user, aud, host, origin{path: path})
 }
 
 // ownUser reports whether user is one the client's org signs in: an account
@@ -173,6 +131,11 @@ func ownUser(ctx context.Context, db orm.DB, app *schema.Application, user *sche
 		return true, nil
 	}
 	return store.RegisteredIn(ctx, db, org, user)
+}
+
+// clientActor is app as the `act` of a token it obtained for a person.
+func clientActor(app *schema.Application) *Actor {
+	return &Actor{Sub: app.GetId(), Owner: app.Owner, Name: app.Name}
 }
 
 // mintActedToken is the token a client mints for a person over tokens/issue:
@@ -197,8 +160,7 @@ func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Applicatio
 		ttl = asMaxTTL
 	}
 	natural := user.Owner + "/" + user.Name
-	actor := Actor{Sub: clientApp.GetId(), Owner: clientApp.Owner, Name: clientApp.Name}
-	access, err := signer.SignAct(identityOf(ctx, db, user), user.Owner, aud, clientApp.ClientId, actor, ttl, now)
+	access, err := signer.SignAct(identityOf(ctx, db, user), user.Owner, aud, clientApp.ClientId, *clientActor(clientApp), ttl, now)
 	if err != nil {
 		return "", 0, err
 	}

@@ -120,6 +120,12 @@ func TestTokenExchange_mintsForSubject(t *testing.T) {
 	if claims.Azp != "hanzo-console" {
 		t.Errorf("azp = %q, want hanzo-console (the acting client)", claims.Azp)
 	}
+	// The exchanging client acts for the subject, and the token says so (RFC 8693
+	// §4.1): a reader keying on a person holding their own token never takes it
+	// for one.
+	if claims.Act == nil || claims.Act.Sub != "admin/hanzo-console" || claims.Act.Owner != "admin" || claims.Act.Name != "hanzo-console" || claims.Imp {
+		t.Errorf("act/imp = %+v/%v, want the exchanging client admin/hanzo-console, not an impersonation", claims.Act, claims.Imp)
+	}
 	// The RFC 8707 resource became the aud.
 	audOK := false
 	for _, a := range claims.Audience {
@@ -129,6 +135,62 @@ func TestTokenExchange_mintsForSubject(t *testing.T) {
 	}
 	if !audOK {
 		t.Errorf("aud = %v, want it to contain the requested resource hanzo-cloud", claims.Audience)
+	}
+}
+
+// An exchange never sheds who acted or restarts the clock: a subject_token
+// minted for the person by somebody else (an org key's as()) is exchanged into a
+// token naming that same actor, not the exchanging client and not nobody, that
+// expires no later than the subject_token, and exchanging that again renews
+// nothing.
+func TestTokenExchange_keepsTheSubjectTokensActor(t *testing.T) {
+	t.Setenv("IAM_TOKEN_EXCHANGE_APPS", "hanzo-console")
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "correct horse")
+	ctx := context.Background()
+	cert, err := store.GetSigningCert(ctx, db, "cert-hanzo-console")
+	if err != nil || cert == nil {
+		t.Fatalf("signing cert: %v", err)
+	}
+	signer, err := NewSignerFromCert(cert, nil, "https://hanzo.id")
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	u, err := store.GetUserByName(ctx, db, "hanzo", "alice")
+	if err != nil || u == nil {
+		t.Fatalf("alice: %v", err)
+	}
+	key := Actor{Sub: "hanzo/deploy-key", Owner: "hanzo", Name: "deploy-key"}
+	subject, err := signer.SignAct(Identity{Id: subjectOf(u), Email: u.Email, Name: u.Name}, "hanzo", "hanzo-console", "hanzo-console", key, 10*time.Minute, nowFunc())
+	if err != nil {
+		t.Fatalf("sign as() token: %v", err)
+	}
+	held, err := verifyToken(ctx, db, subject)
+	if err != nil || held.ExpiresAt == nil {
+		t.Fatalf("as() token: %v", err)
+	}
+
+	for range 2 {
+		status, tok := exchange(t, app, "hanzo-console", "top-secret", url.Values{
+			"subject_token": {subject},
+			"resource":      {"hanzo-cloud"},
+		})
+		if status != 200 {
+			t.Fatalf("status = %d; body=%v", status, tok)
+		}
+		access, _ := tok["access_token"].(string)
+		claims, err := verifyToken(ctx, db, access)
+		if err != nil {
+			t.Fatalf("exchanged token does not verify: %v", err)
+		}
+		if claims.Act == nil || *claims.Act != key || claims.Imp {
+			t.Fatalf("act/imp = %+v/%v, want the org key %+v carried forward", claims.Act, claims.Imp, key)
+		}
+		if claims.ExpiresAt == nil || claims.ExpiresAt.After(held.ExpiresAt.Time) {
+			t.Fatalf("exp = %v, want no later than the subject_token's %v", claims.ExpiresAt, held.ExpiresAt)
+		}
+		subject = access
 	}
 }
 
