@@ -77,7 +77,8 @@ a shared binary.
 `/v1/iam/oauth/device` + `/v1/iam/oauth/device/info` (RFC 8628; `info` names the
 client a pending `user_code` belongs to, session-gated, code in the BODY because
 a request line reaches access logs) · `/v1/iam/oauth/agent/identity` (WorkOS auth.md
-`service_auth`, "Agent registration" below) · `/v1/iam/scim/v2/Users`. PKCE `S256` always; `client_id` = `<org>-<app>`.
+`service_auth`, "Agent registration" below) · `/v1/iam/credentials` (runner credentials,
+"Runner credentials" below) · `/v1/iam/scim/v2/Users`. PKCE `S256` always; `client_id` = `<org>-<app>`.
 Authorize bounds every parameter it reads (`paramLimits`: state 1 KiB, nonce 512 B,
 scope, resource and redirect_uri 2 KiB) and refuses one past its bound in place.
 Brands set `serverUrl`: hanzo→iam.hanzo.ai, lux→lux.id, zoo→zoo.id,
@@ -2174,6 +2175,75 @@ deletion's first write, one transaction, ahead of the tombstone). One seed write
 fails open: `markPlatform` cannot unmark such a row the file stopped declaring, so it
 stays `platform: true` (named in `Summary.Refused`) until the row is corrected or
 a SuperAdmin clears the flag.
+
+## Runner credentials — a person holds standing for one owner's runners, and nothing else
+
+What a runner of the Factory (git.hanzo.ai) holds in place of a shared account
+(`internal/oidc/runner.go`, `runner_credential.go`, `schema.RunnerCredential`).
+
+    POST   /v1/iam/credentials   Authorization: Bearer <the person's own access token>
+           {"for":"acme","scope":"runner","resource":"hanzo-git","ttl":"720h","name":"label"}
+           → {"id":"rcr_…","credential":"<assertion>","expires":"<RFC 3339>"}   (shown once)
+    DELETE /v1/iam/credentials/<id>   → 204 (also when already ended), 404 when unknown or not yours
+    POST   /v1/iam/oauth/token  grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
+           assertion=<credential>  resource=hanzo-git  scope=runner  [lifetime=<seconds>]
+           → access_token, token_type Bearer, expires_in, scope runner      (no client authentication)
+
+**The `runner` scope is reserved, three times.** No grant yields it: `grantable` skips
+the name whoever declares it and `forgeScoped` drops it from every request, so a client
+asking for it gets the rest of its scopes (`machineScope` therefore never carries it).
+No mint signs it: `signClaims` refuses a claim set that names `runner` without the
+`hanzo_runner` marker, or the marker with any scope but exactly `runner`
+(`errReservedRunner` → 400 `invalid_scope`; a refresh row that stored it renews
+nothing). One path writes both: `SignRunnerToken`. A scope alone proves nothing, so the
+Factory reads the marker.
+
+**The token** is a person's access token for the Factory's own client: `sub` the
+person's subject, `aud` [client id] and `azp` the client id, `owner` that client's org
+(`hanzo`), `tokenType` access-token, scope exactly `runner`, no `act`, no `type`, no
+wallets, and `hanzo_runner` `{for, kind, id}`. For an org's credential `orgs` is that
+org alone (`for` is its first entry, which the Factory reads as home) with the person's
+role in it, and `billing_account` is the org pool; for a person's own, `for` is their
+subject and `orgs` is theirs, home first, less any reserved org. `exp` is at most 12
+minutes ahead and never past the credential's own, and `lifetime` only shortens it.
+
+**Who may hold one** is `runnerIdentity`, one rule asked at issue and again at every
+exchange, from the person's rows and never from claims in the bearer that asked: for
+themselves (home org not reserved, so no runner is a SuperAdmin's), or for an org they
+own or administer in IAM's tenancy (`policy.Claims.OrgAdmin`: a membership that opens the
+org with a role that writes), never a reserved org, never a brand's directory, never
+another tenant's. The bearer must be the person's own sign-in through a platform
+application (owner `admin`/`built-in`, never a tenant's registration or dynamic client),
+not a program's, not an actor's, not an impersonation, and never a runner's own token.
+`runnerAllowed` names the applications credentials are for: owned by a signing org, not
+`Platform`, not `<org>-iam`, and declaring `runner` in `scopes:`.
+
+**The credential** is an assertion IAM signs (`typ runner-credential+jwt`, `iss`/`aud`
+the issuer, `sub` the id, `client_id`, `exp` = ttl, 1 minute to 720 hours, default 24h)
+whose meaning is the row: IAM re-reads the row, the application and the person at every
+exchange, so it never rotates and never widens. A revocation, a deleted, banned or
+machine account, a void (`User.Epoch`) after it was issued, a person who stopped
+owning the org, or an application that stopped declaring `runner` ends it at its next
+exchange; tokens already minted live out their 12 minutes. Deleting an account removes
+the credentials it issued (`store.ForgetCredentials`), deleting an org the ones acting
+for it (`orgRows`). A person holds 30 issues an hour and 50 live; a credential
+exchanges 30 times a minute.
+
+**It is the Factory's and nobody else's.** `verifyBearer` refuses a token that carries
+the marker or the scope (`errRunnerBearer`), so no IAM route, Guard, userinfo or
+registry takes it as the person, and the RFC 8693 exchange refuses it as a subject_token.
+The credential assertion carries no tokenType, so no verifier takes it as a bearer
+either.
+
+**Audited**, `PlatformWritten`: `runner-credential-issue`, `-revoke` and `-exchange`,
+filed under the org it acts for, User the person, Object `{id, kind, for, client, note}`
+and never the credential. The issue and the revoke write their row in the transaction
+that changes the credential, the exchange writes its row before the token is released
+(a failed write returns none), and a refused exchange of a known credential is recorded
+at most 3 an hour.
+
+Not built: credentials of forge scopes for an org's automation (`read:repository` and
+the like). Only `runner` is issued.
 
 ## Moving the platform issuer: IAM_ACCEPTED_ISSUERS
 `IAM_ACCEPTED_ISSUERS` is a comma list of https origins (`https://hanzo.id,https://hanzo.ai`):
