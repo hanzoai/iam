@@ -31,9 +31,9 @@ type runnerRig struct {
 	cli     *schema.Application
 }
 
-// pinSecond pins the clock on a whole second: claims are stated in whole seconds, and
+// runnerPinSecond pins the clock on a whole second: claims are stated in whole seconds, and
 // a test that compares them must not meet the fraction.
-func pinSecond(t *testing.T) *time.Time {
+func runnerPinSecond(t *testing.T) *time.Time {
 	t.Helper()
 	clock := pinClock(t)
 	*clock = clock.Truncate(time.Second)
@@ -141,15 +141,15 @@ func (r *runnerRig) audit(t *testing.T, action string) []*schema.AuditLog {
 	return rows
 }
 
-func orgBody(org string) map[string]any {
+func runnerOrgBody(org string) map[string]any {
 	return map[string]any{"for": org, "scope": "runner", "resource": "hanzo-git", "ttl": "720h", "name": "ci"}
 }
 
-func ownBody() map[string]any {
+func runnerOwnBody() map[string]any {
 	return map[string]any{"scope": "runner", "resource": "hanzo-git", "ttl": "720h", "name": "laptop"}
 }
 
-func with(body map[string]any, k string, v any) map[string]any {
+func runnerWith(body map[string]any, k string, v any) map[string]any {
 	out := map[string]any{}
 	for key, val := range body {
 		out[key] = val
@@ -162,7 +162,7 @@ func with(body map[string]any, k string, v any) map[string]any {
 	return out
 }
 
-func errorOf(m map[string]any) string {
+func runnerErrorOf(m map[string]any) string {
 	s, _ := m["error"].(string)
 	return s
 }
@@ -172,10 +172,10 @@ func errorOf(m map[string]any) string {
 // Factory's own client, the marker and a short life.
 func TestRunnerCredentialOfAnOrg(t *testing.T) {
 	r := newRunnerRig(t)
-	clock := pinSecond(t)
+	clock := runnerPinSecond(t)
 	alice := r.person(t, "acme", "alice", true, nil)
 
-	status, got := r.issue(t, r.bearer(t, alice), orgBody("acme"))
+	status, got := r.issue(t, r.bearer(t, alice), runnerOrgBody("acme"))
 	if status != 200 {
 		t.Fatalf("issue: %d %v", status, got)
 	}
@@ -245,7 +245,7 @@ func TestRunnerCredentialOfAPerson(t *testing.T) {
 	r := newRunnerRig(t)
 	bob := r.person(t, "hanzo", "bob", false, map[string]string{"acme": store.RoleOwner})
 
-	id, credential := r.held(t, bob, ownBody())
+	id, credential := r.held(t, bob, runnerOwnBody())
 	status, tok := r.exchange(t, credential, nil)
 	if status != 200 {
 		t.Fatalf("exchange: %d %v", status, tok)
@@ -258,7 +258,7 @@ func TestRunnerCredentialOfAPerson(t *testing.T) {
 		t.Fatalf("orgs %+v, billing %q", c.Orgs, c.BillingAccount)
 	}
 	// bob also owns acme, and holds its credential beside his own
-	r.held(t, bob, orgBody("acme"))
+	r.held(t, bob, runnerOrgBody("acme"))
 	if row, _ := store.GetRunnerCredential(tctx(), r.db, id); row == nil || row.Kind != "person" || row.Org != "hanzo" || row.For != "hanzo/bob" {
 		t.Fatalf("row %+v", row)
 	}
@@ -284,38 +284,38 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		status int
 		code   string
 	}{
-		"no bearer":                     {"", orgBody("acme"), 401, "invalid_token"},
-		"a garbage bearer":              {"x.y.z", orgBody("acme"), 401, "invalid_token"},
-		"another scope":                 {r.bearer(t, alice), with(orgBody("acme"), "scope", "read:repository"), 400, "invalid_scope"},
-		"runner beside another":         {r.bearer(t, alice), with(orgBody("acme"), "scope", "openid runner"), 400, "invalid_scope"},
-		"no scope":                      {r.bearer(t, alice), with(orgBody("acme"), "scope", nil), 400, "invalid_scope"},
-		"no resource":                   {r.bearer(t, alice), with(orgBody("acme"), "resource", nil), 400, "invalid_request"},
-		"an unknown application":        {r.bearer(t, alice), with(orgBody("acme"), "resource", "nope"), 400, "invalid_target"},
-		"an application with no runner": {r.bearer(t, alice), with(orgBody("acme"), "resource", "hanzo-cli"), 400, "invalid_target"},
-		"an org that is no name":        {r.bearer(t, alice), with(orgBody("acme"), "for", "Acme"), 400, "invalid_request"},
-		"an org the person only is in":  {r.bearer(t, carol), orgBody("acme"), 403, "access_denied"},
-		"an org the person is not in":   {r.bearer(t, dave), orgBody("acme"), 403, "access_denied"},
-		"the reserved org":              {r.bearer(t, z), orgBody("admin"), 403, "access_denied"},
-		"a SuperAdmin's own":            {r.bearer(t, z), ownBody(), 403, "access_denied"},
-		"a brand's directory":           {r.bearer(t, alice), orgBody("hanzo-id"), 403, "access_denied"},
-		"a ttl past 720h":               {r.bearer(t, alice), with(orgBody("acme"), "ttl", "721h"), 400, "invalid_request"},
-		"a ttl under a minute":          {r.bearer(t, alice), with(orgBody("acme"), "ttl", "59s"), 400, "invalid_request"},
-		"a ttl that is no duration":     {r.bearer(t, alice), with(orgBody("acme"), "ttl", "banana"), 400, "invalid_request"},
-		"a negative ttl":                {r.bearer(t, alice), with(orgBody("acme"), "ttl", "-5h"), 400, "invalid_request"},
-		"a name that is too long":       {r.bearer(t, alice), with(orgBody("acme"), "name", longName), 400, "invalid_request"},
-		"a name with a control":         {r.bearer(t, alice), with(orgBody("acme"), "name", "a\nb"), 400, "invalid_request"},
-		"a field nobody reads":          {r.bearer(t, alice), with(orgBody("acme"), "audience", "hanzo-cloud"), 400, "invalid_request"},
+		"no bearer":                     {"", runnerOrgBody("acme"), 401, "invalid_token"},
+		"a garbage bearer":              {"x.y.z", runnerOrgBody("acme"), 401, "invalid_token"},
+		"another scope":                 {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "scope", "read:repository"), 400, "invalid_scope"},
+		"runner beside another":         {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "scope", "openid runner"), 400, "invalid_scope"},
+		"no scope":                      {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "scope", nil), 400, "invalid_scope"},
+		"no resource":                   {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "resource", nil), 400, "invalid_request"},
+		"an unknown application":        {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "resource", "nope"), 400, "invalid_target"},
+		"an application with no runner": {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "resource", "hanzo-cli"), 400, "invalid_target"},
+		"an org that is no name":        {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "for", "Acme"), 400, "invalid_request"},
+		"an org the person only is in":  {r.bearer(t, carol), runnerOrgBody("acme"), 403, "access_denied"},
+		"an org the person is not in":   {r.bearer(t, dave), runnerOrgBody("acme"), 403, "access_denied"},
+		"the reserved org":              {r.bearer(t, z), runnerOrgBody("admin"), 403, "access_denied"},
+		"a SuperAdmin's own":            {r.bearer(t, z), runnerOwnBody(), 403, "access_denied"},
+		"a brand's directory":           {r.bearer(t, alice), runnerOrgBody("hanzo-id"), 403, "access_denied"},
+		"a ttl past 720h":               {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "721h"), 400, "invalid_request"},
+		"a ttl under a minute":          {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "59s"), 400, "invalid_request"},
+		"a ttl that is no duration":     {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "banana"), 400, "invalid_request"},
+		"a negative ttl":                {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "-5h"), 400, "invalid_request"},
+		"a name that is too long":       {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "name", longName), 400, "invalid_request"},
+		"a name with a control":         {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "name", "a\nb"), 400, "invalid_request"},
+		"a field nobody reads":          {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "audience", "hanzo-cloud"), 400, "invalid_request"},
 		"a body that is no object":      {r.bearer(t, alice), []string{"runner"}, 400, "invalid_request"},
-		"a body past its bound":         {r.bearer(t, alice), with(orgBody("acme"), "name", strings.Repeat("n", 2*runnerBodyLimit)), 400, "invalid_request"},
-		"an application's own token":    {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Type = schema.Program }), orgBody("acme"), 403, "access_denied"},
-		"an impersonation":              {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Act, id.Imp = &Actor{Sub: "admin/z"}, true }), orgBody("acme"), 403, "access_denied"},
-		"an actor's token":              {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Act = &Actor{Sub: "admin/z"} }), orgBody("acme"), 403, "access_denied"},
-		"a token of a tenant's own app": {bearerOf(t, r.db, r.tenantApp(t), alice, nil), orgBody("acme"), 403, "access_denied"},
-		"a token of an unknown app":     {bearerOf(t, r.db, &schema.Application{ClientId: "ghost", Organization: "hanzo", Cert: "cert-hanzo-cli", Owner: "admin"}, alice, nil), orgBody("acme"), 403, "access_denied"},
-		"the same person, served":       {bearerOf(t, r.db, r.cli, alice, nil), orgBody("acme"), 200, ""}, // the control
+		"a body past its bound":         {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "name", strings.Repeat("n", 2*runnerBodyLimit)), 400, "invalid_request"},
+		"an application's own token":    {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Type = schema.Program }), runnerOrgBody("acme"), 403, "access_denied"},
+		"an impersonation":              {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Act, id.Imp = &Actor{Sub: "admin/z"}, true }), runnerOrgBody("acme"), 403, "access_denied"},
+		"an actor's token":              {bearerOf(t, r.db, r.cli, alice, func(id *Identity) { id.Act = &Actor{Sub: "admin/z"} }), runnerOrgBody("acme"), 403, "access_denied"},
+		"a token of a tenant's own app": {bearerOf(t, r.db, r.tenantClient(t), alice, nil), runnerOrgBody("acme"), 403, "access_denied"},
+		"a token of an unknown app":     {bearerOf(t, r.db, &schema.Application{ClientId: "ghost", Organization: "hanzo", Cert: "cert-hanzo-cli", Owner: "admin"}, alice, nil), runnerOrgBody("acme"), 403, "access_denied"},
+		"the same person, served":       {bearerOf(t, r.db, r.cli, alice, nil), runnerOrgBody("acme"), 200, ""}, // the control
 	} {
 		status, got := r.issue(t, tc.bearer, tc.body)
-		if status != tc.status || errorOf(got) != tc.code {
+		if status != tc.status || runnerErrorOf(got) != tc.code {
 			t.Errorf("%s: %d %v, want %d %q", name, status, got, tc.status, tc.code)
 		}
 	}
@@ -334,15 +334,15 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		u := r.person(t, "acme", strings.ReplaceAll(strings.ToLower(name), " ", "-"), true, nil)
 		bearer := r.bearer(t, u)
 		keep(t, r.db, u, edit)
-		if status, got := r.issue(t, bearer, orgBody("acme")); status < 400 {
+		if status, got := r.issue(t, bearer, runnerOrgBody("acme")); status < 400 {
 			t.Errorf("%s: %d %v", name, status, got)
 		}
 	}
 }
 
-// tenantApp is an application a tenant registered: owned by the tenant, never by the
+// tenantClient is an application a tenant registered: owned by the tenant, never by the
 // platform, and signing with a cert of the platform's so that its tokens verify.
-func (r *runnerRig) tenantApp(t *testing.T) *schema.Application {
+func (r *runnerRig) tenantClient(t *testing.T) *schema.Application {
 	t.Helper()
 	a := orm.New[schema.Application](r.db)
 	a.Owner, a.Name, a.ClientId, a.Organization, a.Cert = "acme", "acme-app", "acme-app", "acme", "cert-hanzo-cli"
@@ -361,7 +361,7 @@ func TestARunnerTokenIsNoBearer(t *testing.T) {
 	r := newRunnerRig(t)
 	seedApp(t, r.db, appOpts{clientID: "exchanger", secret: "s3cret"})
 	alice := r.person(t, "acme", "alice", true, nil)
-	_, credential := r.held(t, alice, orgBody("acme"))
+	_, credential := r.held(t, alice, runnerOrgBody("acme"))
 	status, tok := r.exchange(t, credential, nil)
 	if status != 200 {
 		t.Fatalf("exchange: %d %v", status, tok)
@@ -375,10 +375,10 @@ func TestARunnerTokenIsNoBearer(t *testing.T) {
 		t.Error("the credential was read as a bearer")
 	}
 	// not to ask for a credential, nor to end one
-	if status, got := r.issue(t, access, orgBody("acme")); status != 401 {
+	if status, got := r.issue(t, access, runnerOrgBody("acme")); status != 401 {
 		t.Errorf("a runner token asked for a credential: %d %v", status, got)
 	}
-	if status, got := r.issue(t, credential, orgBody("acme")); status != 401 {
+	if status, got := r.issue(t, credential, runnerOrgBody("acme")); status != 401 {
 		t.Errorf("a credential asked for a credential: %d %v", status, got)
 	}
 	// nor does a token that has only the scope, without the marker, get through
@@ -404,7 +404,7 @@ func TestARunnerTokenIsNoBearer(t *testing.T) {
 		"subject_token": {access}, "subject_token_type": {subjectTokenTypeAccess},
 	}
 	resp, got := postToken(t, r.app, form)
-	if resp.StatusCode != 400 || errorOf(got) != "invalid_grant" {
+	if resp.StatusCode != 400 || runnerErrorOf(got) != "invalid_grant" {
 		t.Errorf("a runner token was exchanged: %d %v", resp.StatusCode, got)
 	}
 }
@@ -413,20 +413,20 @@ func TestARunnerTokenIsNoBearer(t *testing.T) {
 // and a life that only shortens.
 func TestRunnerCredentialYieldsWhatItIs(t *testing.T) {
 	r := newRunnerRig(t)
-	clock := pinSecond(t)
+	clock := runnerPinSecond(t)
 	alice := r.person(t, "acme", "alice", true, nil)
-	_, credential := r.held(t, alice, with(orgBody("acme"), "ttl", "30m"))
+	_, credential := r.held(t, alice, runnerWith(runnerOrgBody("acme"), "ttl", "30m"))
 
 	for name, extra := range map[string]url.Values{
 		"another resource": {"resource": {"hanzo-cloud"}},
 		"another audience": {"audience": {"hanzo-cloud"}},
 	} {
-		if status, got := r.exchange(t, credential, extra); status != 400 || errorOf(got) != "invalid_target" {
+		if status, got := r.exchange(t, credential, extra); status != 400 || runnerErrorOf(got) != "invalid_target" {
 			t.Errorf("%s: %d %v", name, status, got)
 		}
 	}
 	for name, scope := range map[string]string{"openid": "openid", "runner beside openid": "runner openid", "write:repository": "write:repository"} {
-		if status, got := r.exchange(t, credential, url.Values{"scope": {scope}}); status != 400 || errorOf(got) != "invalid_scope" {
+		if status, got := r.exchange(t, credential, url.Values{"scope": {scope}}); status != 400 || runnerErrorOf(got) != "invalid_scope" {
 			t.Errorf("%s: %d %v", name, status, got)
 		}
 	}
@@ -448,7 +448,7 @@ func TestRunnerCredentialYieldsWhatItIs(t *testing.T) {
 		t.Errorf("the token ends at %v, past the credential's", c.ExpiresAt.Time)
 	}
 	*clock = clock.Add(6 * time.Minute)
-	if status, got := r.exchange(t, credential, nil); status != 400 || errorOf(got) != "invalid_grant" {
+	if status, got := r.exchange(t, credential, nil); status != 400 || runnerErrorOf(got) != "invalid_grant" {
 		t.Errorf("an expired credential: %d %v", status, got)
 	}
 }
@@ -457,11 +457,11 @@ func TestRunnerCredentialYieldsWhatItIs(t *testing.T) {
 func TestRunnerCredentialIsReadFromTheBodyOnly(t *testing.T) {
 	r := newRunnerRig(t)
 	alice := r.person(t, "acme", "alice", true, nil)
-	_, credential := r.held(t, alice, orgBody("acme"))
+	_, credential := r.held(t, alice, runnerOrgBody("acme"))
 	req := formReq("POST", PathToken+"?assertion="+url.QueryEscape(credential), url.Values{"grant_type": {grantTypeAssertion}})
 	resp, raw := do(t, r.app, req)
 	got := decode(t, raw)
-	if resp.StatusCode != 400 || errorOf(got) != "invalid_request" {
+	if resp.StatusCode != 400 || runnerErrorOf(got) != "invalid_request" {
 		t.Errorf("a credential in the query string: %d %v", resp.StatusCode, got)
 	}
 }
@@ -476,7 +476,7 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 	dave := r.person(t, "lux", "dave", false, nil)
 	z := r.person(t, "admin", "z", true, nil)
 
-	id, credential := r.held(t, alice, orgBody("acme"))
+	id, credential := r.held(t, alice, runnerOrgBody("acme"))
 	for name, u := range map[string]*schema.User{"a member": carol, "a stranger": dave} {
 		if status := r.revoke(t, r.bearer(t, u), id); status != 404 {
 			t.Errorf("%s revoking: %d, want 404", name, status)
@@ -500,7 +500,7 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 		t.Errorf("revoking twice: %d, want 204", status)
 	}
 	status, got := r.exchange(t, credential, nil)
-	if status != 400 || errorOf(got) != "invalid_grant" {
+	if status != 400 || runnerErrorOf(got) != "invalid_grant" {
 		t.Errorf("a revoked credential: %d %v", status, got)
 	}
 	row, _ := store.GetRunnerCredential(tctx(), r.db, id)
@@ -524,14 +524,14 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 
 	// a person's own credential is ended by that person, or by a SuperAdmin, and by no
 	// administrator of their home org
-	own, _ := r.held(t, carol, ownBody())
+	own, _ := r.held(t, carol, runnerOwnBody())
 	if status := r.revoke(t, r.bearer(t, alice), own); status != 404 {
 		t.Errorf("another administrator revoking a person's own: %d, want 404", status)
 	}
 	if status := r.revoke(t, r.bearer(t, z), own); status != 204 {
 		t.Errorf("a SuperAdmin revoking: %d, want 204", status)
 	}
-	other, _ := r.held(t, carol, ownBody())
+	other, _ := r.held(t, carol, runnerOwnBody())
 	if status := r.revoke(t, r.bearer(t, carol), other); status != 204 {
 		t.Errorf("the person revoking their own: %d, want 204", status)
 	}
@@ -573,12 +573,12 @@ func TestRunnerCredentialEndsWithItsPerson(t *testing.T) {
 			r := newRunnerRig(t)
 			pinClock(t)
 			bob := r.person(t, "hanzo", "bob", false, map[string]string{"acme": store.RoleOwner})
-			_, credential := r.held(t, bob, orgBody("acme"))
+			_, credential := r.held(t, bob, runnerOrgBody("acme"))
 			if status, tok := r.exchange(t, credential, nil); status != 200 {
 				t.Fatalf("before: %d %v", status, tok)
 			}
 			undo(t, r, bob)
-			if status, got := r.exchange(t, credential, nil); status != 400 || errorOf(got) != "invalid_grant" {
+			if status, got := r.exchange(t, credential, nil); status != 400 || runnerErrorOf(got) != "invalid_grant" {
 				t.Errorf("after: %d %v", status, got)
 			}
 		})
@@ -591,9 +591,9 @@ func TestRunnerCredentialIsRemovedWithItsOwner(t *testing.T) {
 	r := newRunnerRig(t)
 	alice := r.person(t, "acme", "alice", true, nil)
 	bob := r.person(t, "hanzo", "bob", false, map[string]string{"acme": store.RoleOwner})
-	viaAlice, credential := r.held(t, alice, orgBody("acme"))
-	viaBob, _ := r.held(t, bob, orgBody("acme"))
-	own, _ := r.held(t, bob, ownBody())
+	viaAlice, credential := r.held(t, alice, runnerOrgBody("acme"))
+	viaBob, _ := r.held(t, bob, runnerOrgBody("acme"))
+	own, _ := r.held(t, bob, runnerOwnBody())
 
 	if err := store.DeleteUser(tctx(), r.db, alice); err != nil {
 		t.Fatal(err)
@@ -601,7 +601,7 @@ func TestRunnerCredentialIsRemovedWithItsOwner(t *testing.T) {
 	if row, _ := store.GetRunnerCredential(tctx(), r.db, viaAlice); row != nil {
 		t.Error("a deleted account's credential is still stored")
 	}
-	if status, got := r.exchange(t, credential, nil); status != 400 || errorOf(got) != "invalid_grant" {
+	if status, got := r.exchange(t, credential, nil); status != 400 || runnerErrorOf(got) != "invalid_grant" {
 		t.Errorf("a deleted account's credential: %d %v", status, got)
 	}
 	for _, id := range []string{viaBob, own} {
@@ -625,7 +625,7 @@ func TestRunnerCredentialIsRemovedWithItsOwner(t *testing.T) {
 func TestRunnerCredentialIsNotForged(t *testing.T) {
 	r := newRunnerRig(t)
 	alice := r.person(t, "acme", "alice", true, nil)
-	id, credential := r.held(t, alice, orgBody("acme"))
+	id, credential := r.held(t, alice, runnerOrgBody("acme"))
 	now := nowFunc()
 	signer, err := signerFor(tctx(), r.db, r.factory, "https://hanzo.id", origin{})
 	if err != nil {
@@ -681,9 +681,9 @@ func TestRunnerCredentialIsNotForged(t *testing.T) {
 // says when to ask again.
 func TestRunnerCredentialsAreLimited(t *testing.T) {
 	r := newRunnerRig(t)
-	clock := pinSecond(t)
+	clock := runnerPinSecond(t)
 	alice := r.person(t, "acme", "alice", true, nil)
-	body := with(orgBody("acme"), "ttl", "720h")
+	body := runnerWith(runnerOrgBody("acme"), "ttl", "720h")
 	for i := 0; i < runnerIssuesPerPerson; i++ {
 		if status, got := r.issue(t, r.bearer(t, alice), body); status != 200 {
 			t.Fatalf("issue %d: %d %v", i, status, got)
@@ -692,7 +692,7 @@ func TestRunnerCredentialsAreLimited(t *testing.T) {
 	req := jsonReq("POST", PathCredentials, body)
 	req.Header.Set("Authorization", "Bearer "+r.bearer(t, alice))
 	resp, raw := do(t, r.app, req)
-	if got := decode(t, raw); resp.StatusCode != 429 || errorOf(got) != "rate_limited" || resp.Header.Get("Retry-After") == "" {
+	if got := decode(t, raw); resp.StatusCode != 429 || runnerErrorOf(got) != "rate_limited" || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("past the hour's limit: %d %v", resp.StatusCode, got)
 	}
 
@@ -703,7 +703,7 @@ func TestRunnerCredentialsAreLimited(t *testing.T) {
 			t.Fatalf("issue %d: %d %v", i, status, got)
 		}
 	}
-	if status, got := r.issue(t, r.bearer(t, alice), body); status != 403 || errorOf(got) != "access_denied" {
+	if status, got := r.issue(t, r.bearer(t, alice), body); status != 403 || runnerErrorOf(got) != "access_denied" {
 		t.Fatalf("past the live ceiling: %d %v", status, got)
 	}
 }
