@@ -47,8 +47,9 @@ import (
 //
 // Who may hold one is decided in one place, runnerIdentity, from the person's rows
 // and never from claims in the token that asked: for themselves, or for an org they
-// own or administer, never a SuperAdmin's, never an org the platform runs, never above
-// `runner`. Issuing is the most deliberate act of a sign-in, so its request is held to
+// own or administer (the platform's own brands and namespaces included, by their named
+// owners and administrators), never a SuperAdmin's, never a reserved org or a brand's
+// directory, never above `runner`. Issuing is the most deliberate act of a sign-in, so its request is held to
 // more than the others: the access token must be the person's own, issued to an
 // application on IAM_RUNNER_ISSUERS, and of a grant whose sign-in is no older than
 // runnerRecent (Token.AuthTime; a refresh does not renew it). It is not a program's, not
@@ -75,7 +76,9 @@ const (
 
 	runnerBodyLimit = 4096
 	runnerLabelMax  = 64
-	// runnerListMax is the most credentials one listing returns, newest first.
+	// runnerListMax is the most ended credentials one page of a listing returns, newest
+	// first. Live ones are never cut off: the most a person holds is bounded by what one
+	// person may issue (runnerLivePerPerson), and an org's by those who administer it.
 	runnerListMax = 200
 
 	// What one person may issue: so many an hour, and so many live at once. What one
@@ -276,9 +279,11 @@ type credentialItem struct {
 
 // listCredentialsHandler lists the runner credentials the person whose own access token
 // it is sent holds, and those of the orgs they own or administer (the rule that lets
-// them issue one for the org), newest first and at most runnerListMax. It shows each
-// credential's id, owner, label, application, issuer, creation, expiry, last use and
-// status, and never the credential.
+// them issue one for the org). Every live credential comes first, newest first, and none
+// is ever left out; the ended ones (revoked or expired) follow, newest first and at most
+// runnerListMax, and `next` names the last of them when more remain, which `after` takes
+// to read on (the ended ones only). It shows each credential's id, owner, label,
+// application, issuer, creation, expiry, last use and status, and never the credential.
 func listCredentialsHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		setTokenCacheHeaders(c)
@@ -289,31 +294,60 @@ func listCredentialsHandler(db orm.DB) zip.Handler {
 		if user == nil {
 			return refused
 		}
-		rows, err := store.ListRunnerCredentials(ctx, db, user.Owner+"/"+user.Name, administered(identityOf(ctx, db, user)), runnerListMax)
+		rows, err := store.ListRunnerCredentials(ctx, db, user.Owner+"/"+user.Name, administered(identityOf(ctx, db, user)))
 		if err != nil {
 			return tokenError(c, 500, "server_error", "")
 		}
-		out := make([]credentialItem, 0, len(rows))
+		var live, ended []*schema.RunnerCredential
 		for _, r := range rows {
-			status := "live"
-			until, perr := time.Parse(time.RFC3339, r.Expires)
-			switch {
-			case r.Revoked:
-				status = "revoked"
-			case perr != nil || !now.Before(until):
-				status = "expired"
+			if credentialStatus(r, now) == "live" {
+				live = append(live, r)
+			} else {
+				ended = append(ended, r)
 			}
+		}
+		if after := c.Query("after"); after != "" {
+			i := slices.IndexFunc(ended, func(r *schema.RunnerCredential) bool { return r.Name == after })
+			if i < 0 {
+				return tokenError(c, 400, "invalid_request", "after names no ended credential of yours")
+			}
+			live, ended = nil, ended[i+1:]
+		}
+		next := ""
+		if len(ended) > runnerListMax {
+			ended = ended[:runnerListMax]
+			next = ended[len(ended)-1].Name
+		}
+		out := make([]credentialItem, 0, len(live)+len(ended))
+		for _, r := range slices.Concat(live, ended) {
 			out = append(out, credentialItem{
 				ID: r.Name, Kind: r.Kind, For: r.For, Name: r.Label, Client: r.Client, By: r.User,
-				Created: r.CreatedTime, Expires: r.Expires, Used: r.Used, Status: status,
+				Created: r.CreatedTime, Expires: r.Expires, Used: r.Used, Status: credentialStatus(r, now),
 			})
 		}
-		return c.JSON(200, map[string]any{"credentials": out})
+		answer := map[string]any{"credentials": out}
+		if next != "" {
+			answer["next"] = next
+		}
+		return c.JSON(200, answer)
 	}
 }
 
+// credentialStatus is "revoked", "expired" or "live" at now. A row whose expiry is not a
+// time is expired: nothing exchanges it.
+func credentialStatus(r *schema.RunnerCredential, now time.Time) string {
+	until, err := time.Parse(time.RFC3339, r.Expires)
+	switch {
+	case r.Revoked:
+		return "revoked"
+	case err != nil || !now.Before(until):
+		return "expired"
+	}
+	return "live"
+}
+
 // administered is the orgs the identity may hold a runner credential for (runnerIdentity):
-// the ones they own or administer that the platform does not run.
+// the ones they own or administer, less a reserved org and a brand's directory.
 func administered(id Identity) []string {
 	var out []string
 	for _, o := range id.Orgs {
@@ -325,9 +359,11 @@ func administered(id Identity) []string {
 }
 
 // revokeCredentialHandler ends a runner credential: the person who issued it, an
-// owner or administrator of the org it acts for, or a SuperAdmin may. It answers 204
-// whether the credential was live or already ended, and 404 for one that is unknown
-// or not the caller's to end, so it names no credential to a stranger.
+// owner or administrator of the org it acts for, or a SuperAdmin may. The person who
+// issued it ends it at any age of their sign-in; anyone else, on a sign-in of their own
+// within ten minutes. It answers 204 whether the credential was live or already ended,
+// and 404 for one that is unknown or not the caller's to end, so it names no credential
+// to a stranger.
 func revokeCredentialHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		setTokenCacheHeaders(c)
@@ -349,6 +385,19 @@ func revokeCredentialHandler(db orm.DB) zip.Handler {
 		actor := user.Owner + "/" + user.Name
 		if row == nil || !mayRevoke(ctx, db, user, row) {
 			return tokenError(c, 404, "not_found", "no such credential")
+		}
+		// A person ends their own credential at any age of their sign-in: it only narrows
+		// what a stolen token can do. Ending another person's, as an administrator of the
+		// org or a SuperAdmin, takes the recent sign-in an issue does, so a stolen
+		// administrator's token cannot stop an org's runners.
+		if row.User != actor {
+			recent, err := signedInRecently(ctx, db, bearerToken(c), user, now)
+			if err != nil {
+				return tokenError(c, 500, "server_error", "")
+			}
+			if !recent {
+				return signInAgain(c, "another person's runner credential is ended")
+			}
 		}
 		entry := runnerTrail(c, row, schema.ActionRunnerRevoke, actor, http.StatusOK, "")
 		err = db.RunInTransaction(ctx, func(tx orm.DB) error {
@@ -445,12 +494,18 @@ func credentialRequester(c *zip.Ctx, db orm.DB, issuing bool) (*schema.User, *Cl
 			return nil, nil, tokenError(c, 500, "server_error", "")
 		}
 		if !recent {
-			c.SetHeader("WWW-Authenticate", `Bearer error="insufficient_user_authentication", error_description="sign in again", max_age="`+
-				strconv.Itoa(int(runnerRecent.Seconds()))+`"`)
-			return nil, nil, tokenError(c, 401, "insufficient_user_authentication", "sign in again: a runner credential is issued within 10 minutes of a sign-in")
+			return nil, nil, signInAgain(c, "a runner credential is issued")
 		}
 	}
 	return user, claims, nil
+}
+
+// signInAgain answers 401 insufficient_user_authentication with the max_age to sign in
+// again within (RFC 9470): what an act that asks for a recent sign-in is refused with.
+func signInAgain(c *zip.Ctx, what string) error {
+	c.SetHeader("WWW-Authenticate", `Bearer error="insufficient_user_authentication", error_description="sign in again", max_age="`+
+		strconv.Itoa(int(runnerRecent.Seconds()))+`"`)
+	return tokenError(c, 401, "insufficient_user_authentication", "sign in again: "+what+" within 10 minutes of a sign-in")
 }
 
 // signedInRecently reports whether the grant the access token bearer belongs to records

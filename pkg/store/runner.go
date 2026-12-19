@@ -42,8 +42,9 @@ func LiveRunnerCredentials(ctx context.Context, db orm.DB, user string, now time
 }
 
 // ListRunnerCredentials lists the credentials the person named by the "<owner>/<name>"
-// key issued, and those acting for each org in orgs, newest first and at most limit.
-func ListRunnerCredentials(ctx context.Context, db orm.DB, user string, orgs []string, limit int) ([]*schema.RunnerCredential, error) {
+// key issued, and those acting for each org in orgs, newest first. Every one is
+// returned: what is shown first, and what is paged, is the caller's to say.
+func ListRunnerCredentials(ctx context.Context, db orm.DB, user string, orgs []string) ([]*schema.RunnerCredential, error) {
 	seen := map[string]bool{}
 	var out []*schema.RunnerCredential
 	add := func(rows []*schema.RunnerCredential, err error) error {
@@ -72,8 +73,5 @@ func ListRunnerCredentials(ctx context.Context, db orm.DB, user string, orgs []s
 		}
 		return out[i].Name > out[j].Name
 	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
 	return out, nil
 }

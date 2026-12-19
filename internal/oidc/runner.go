@@ -118,10 +118,15 @@ func runnerIssuer(app *schema.Application) bool {
 //     carries the orgs they hold less any reserved one;
 //   - an org's: the person owns or administers that org in IAM's own tenancy
 //     (policy Claims.OrgAdmin: a membership that opens the org, with a role that
-//     writes), and the org is not one the platform runs (policy IsPlatformOrg: a
-//     reserved org, a brand, a brand's directory, the estate's own namespaces). The
-//     token names that org and no other, first and alone in `orgs`, which is what the
-//     relying party reads as home, and bills the org's pool.
+//     writes). An org the platform runs (a brand, "platform", the estate's own
+//     namespaces) is held the same way by the named people who own or administer it
+//     there: every runner bills and acts as its own person or org, never as a shared
+//     identity, and the platform's own staff are not an exception to it. Only a
+//     reserved org and a brand's directory have no runner: the first is a
+//     SuperAdmin's reach, which is not membership, and the second holds customers'
+//     accounts and is no one's tenant. The token names that org and no other, first
+//     and alone in `orgs`, which is what the relying party reads as home, and bills
+//     the org's pool.
 //
 // Whatever the identity was acting as is dropped: an impersonation, an actor, the org
 // an operator stepped into, the wallets the person proved.
@@ -140,7 +145,7 @@ func runnerIdentity(id Identity, m RunnerMarker) (Identity, error) {
 		}
 		id.Orgs = slices.DeleteFunc(slices.Clone(id.Orgs), func(o schema.OrgRef) bool { return policy.IsReservedOrg(o.Org) })
 	case runnerOfOrg:
-		if policy.IsPlatformOrg(m.For) {
+		if policy.IsReservedOrg(m.For) || policy.IsDirectory(m.For) {
 			return Identity{}, fmt.Errorf("%w: that org is nobody's runner", errRunnerOwner)
 		}
 		held := &policy.Claims{}
