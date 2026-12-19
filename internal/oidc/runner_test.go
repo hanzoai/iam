@@ -230,10 +230,8 @@ func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
 		"a SuperAdmin's org they own":   {super, runnerFactoryApp(), RunnerMarker{For: "acme", Kind: runnerOfOrg, ID: "c"}},
 		"a SuperAdmin's brand org":      {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}, {Org: "hanzo", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
 		"a brand's directory":           {Identity{Id: "hanzo-id/ada", Orgs: []schema.OrgRef{{Org: "hanzo-id", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo-id", Kind: runnerOfOrg, ID: "c"}},
-		"a brand they own":              {Identity{Id: "lux/lena", Orgs: []schema.OrgRef{{Org: "lux", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "lux", Kind: runnerOfOrg, ID: "c"}},
-		"the hanzo brand they own":      {Identity{Id: "hanzo/ada", Orgs: []schema.OrgRef{{Org: "hanzo", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
-		"the platform org they own":     {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "platform", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "platform", Kind: runnerOfOrg, ID: "c"}},
-		"the estate's namespace":        {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "hanzoai", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzoai", Kind: runnerOfOrg, ID: "c"}},
+		"a brand's plain member":        {Identity{Id: "lux/lou", Orgs: []schema.OrgRef{{Org: "lux", Role: "member"}}}, runnerFactoryApp(), RunnerMarker{For: "lux", Kind: runnerOfOrg, ID: "c"}},
+		"the service org":               {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "app", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "app", Kind: runnerOfOrg, ID: "c"}},
 		"no id":                         {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson}},
 		"no owner":                      {person, runnerFactoryApp(), RunnerMarker{Kind: runnerOfPerson, ID: "c"}},
 		"a kind there is not":           {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: "all", ID: "c"}},
@@ -245,6 +243,28 @@ func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
 	} {
 		if _, err := s.SignRunnerToken(tc.id, tc.app, tc.m, time.Minute, now); err == nil {
 			t.Errorf("%s was signed", name)
+		}
+	}
+
+	// a named owner or administrator of an org the platform runs holds a credential for it,
+	// as the owner of any org does, and it acts and bills as that org alone
+	for name, tc := range map[string]struct {
+		id  Identity
+		org string
+	}{
+		"a brand's owner":         {Identity{Id: "lux/lena", Orgs: []schema.OrgRef{{Org: "lux", Role: "owner"}}}, "lux"},
+		"a brand's administrator": {Identity{Id: "hanzo/ada", Orgs: []schema.OrgRef{{Org: "hanzo", Role: "admin"}}}, "hanzo"},
+		"the platform org":        {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "platform", Role: "owner"}}}, "platform"},
+		"the estate's namespace":  {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "hanzoai", Role: "admin"}}}, "hanzoai"},
+	} {
+		tok, err := s.SignRunnerToken(tc.id, runnerFactoryApp(), RunnerMarker{For: tc.org, Kind: runnerOfOrg, ID: "c"}, 10*time.Minute, now)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		c := read(tok)
+		if c.Subject != tc.id.Id || len(c.Orgs) != 1 || c.Orgs[0].Org != tc.org || c.BillingAccount != "org:"+tc.org {
+			t.Errorf("%s: subject %q, orgs %+v, billing %q", name, c.Subject, c.Orgs, c.BillingAccount)
 		}
 	}
 

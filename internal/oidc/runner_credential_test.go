@@ -71,11 +71,11 @@ func newRunnerRig(t *testing.T) *runnerRig {
 // never the one the published certs share.
 func seedRunnerCert(t *testing.T, db orm.DB) {
 	t.Helper()
-	seedRunnerCertNamed(t, db, runnerKid, "2026-01-01T00:00:00Z")
+	seedRunnerCertNamed(t, db, runnerKid, "2020-01-01T00:00:00Z")
 }
 
 // seedRunnerCertNamed declares a runner key named name, created at created (RFC 3339: the
-// newest key signs), with a key of its own mounted.
+// newest key declared for runnerKeyAge signs), with a key of its own mounted.
 func seedRunnerCertNamed(t *testing.T, db orm.DB, name, created string) {
 	t.Helper()
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -169,7 +169,19 @@ func (r *runnerRig) revoke(t *testing.T, bearer, id string) int {
 // list is what GET /v1/iam/credentials answers a bearer: the status, and the credentials.
 func (r *runnerRig) list(t *testing.T, bearer string) (int, []map[string]any) {
 	t.Helper()
-	req := formReqNoBody("GET", PathCredentials)
+	status, items, _ := r.page(t, bearer, "")
+	return status, items
+}
+
+// page is one page of the listing, from the credential after names (the ended ones only)
+// when it names one: the status, the credentials, and where to read on from ("" at the end).
+func (r *runnerRig) page(t *testing.T, bearer, after string) (int, []map[string]any, string) {
+	t.Helper()
+	path := PathCredentials
+	if after != "" {
+		path += "?after=" + url.QueryEscape(after)
+	}
+	req := formReqNoBody("GET", path)
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -182,7 +194,8 @@ func (r *runnerRig) list(t *testing.T, bearer string) (int, []map[string]any) {
 			out = append(out, m)
 		}
 	}
-	return resp.StatusCode, out
+	next, _ := got["next"].(string)
+	return resp.StatusCode, out, next
 }
 
 // listed is the ids a person's listing names.
@@ -229,31 +242,39 @@ func (r *runnerRig) held(t *testing.T, u *schema.User, body map[string]any) (id,
 // the endpoint refuses today and an exchange must refuse all the same.
 func (r *runnerRig) plant(t *testing.T, u *schema.User, kind, forOwner string) (id, credential string) {
 	t.Helper()
+	now := nowFunc()
+	until := now.Add(time.Hour)
+	id = r.stored(t, u, kind, forOwner, now, until, false)
+	credential, err := runnerAssertionFor(tctx(), r.db, r.factory, id, "https://hanzo.id", now, until, origin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, credential
+}
+
+// stored writes a credential row of u's, made at created and good until until, revoked or
+// not, and returns its id.
+func (r *runnerRig) stored(t *testing.T, u *schema.User, kind, forOwner string, created, until time.Time, revoked bool) string {
+	t.Helper()
 	id, err := newPrefixedID(runnerIDPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := nowFunc()
-	until := now.Add(time.Hour)
 	row := &schema.RunnerCredential{
 		Org: forOwner, Kind: kind, For: forOwner, Subject: subjectOf(u), User: u.Owner + "/" + u.Name,
-		Client: r.factory.ClientId, Expires: until.UTC().Format(time.RFC3339),
+		Client: r.factory.ClientId, Expires: until.UTC().Format(time.RFC3339), Revoked: revoked,
 	}
 	row.Owner, row.Name = r.factory.Owner, id
-	row.CreatedTime = now.UTC().Format(time.RFC3339)
+	row.CreatedTime = created.UTC().Format(time.RFC3339)
 	stored := orm.New[schema.RunnerCredential](r.db)
 	model := stored.Model
 	*stored = *row
 	stored.Model = model
 	stored.SetId(row.Owner + "/" + row.Name)
 	if err := stored.CreateCtx(tctx()); err != nil {
-		t.Fatalf("plant a credential: %v", err)
+		t.Fatalf("store a credential: %v", err)
 	}
-	credential, err = runnerAssertionFor(tctx(), r.db, r.factory, id, "https://hanzo.id", now, until, origin{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id, credential
+	return id
 }
 
 func (r *runnerRig) claims(t *testing.T, access any) *Claims {
@@ -462,9 +483,7 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		"a SuperAdmin's own":              {r.bearer(t, z), runnerOwnBody(), 403, "access_denied", denied},
 		"a SuperAdmin's org they own":     {r.bearer(t, z), runnerOrgBody("acme"), 403, "access_denied", denied},
 		"a SuperAdmin's brand org":        {r.bearer(t, z), runnerOrgBody("hanzo"), 403, "access_denied", denied},
-		"a brand the person administers":  {r.bearer(t, lena), runnerOrgBody("lux"), 403, "access_denied", denied},
 		"a directory the person owns":     {r.bearer(t, dir), runnerOrgBody("hanzo-id"), 403, "access_denied", denied},
-		"the estate's namespace":          {r.bearer(t, estate), runnerOrgBody("hanzoai"), 403, "access_denied", denied},
 		"a ttl past 168h":                 {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "169h"), 400, "invalid_request", "ttl is a duration from 1m to 168h"},
 		"a ttl of the old ceiling":        {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "720h"), 400, "invalid_request", "ttl is a duration from 1m to 168h"},
 		"a ttl under a minute":            {r.bearer(t, alice), runnerWith(runnerOrgBody("acme"), "ttl", "59s"), 400, "invalid_request", "ttl is a duration from 1m to 168h"},
@@ -491,6 +510,10 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		}(), runnerOrgBody("acme"), 401, "insufficient_user_authentication", signIn},
 		"a sign-in at the ten minutes": {r.tokenFor(t, r.cli, alice, nil, now-int64(runnerRecent/time.Second)), runnerOrgBody("acme"), 200, "", ""}, // the boundary
 		"the same person, served":      {r.bearer(t, alice), runnerOrgBody("acme"), 200, "", ""},                                                    // the control
+		// a named administrator of an org the platform runs holds a credential for it: a
+		// runner is its own person's or org's, and the platform's staff share no identity
+		"a brand the person administers":         {r.bearer(t, lena), runnerOrgBody("lux"), 200, "", ""},
+		"the estate's namespace the person owns": {r.bearer(t, estate), runnerOrgBody("hanzoai"), 200, "", ""},
 	} {
 		status, got := r.issue(t, tc.bearer, tc.body)
 		if status != tc.status || runnerErrorOf(got) != tc.code || (tc.why != "" && runnerWhyOf(got) != tc.why) {
@@ -498,9 +521,9 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		}
 	}
 
-	// the two controls above wrote the only rows; nothing refused wrote one
-	if rows := r.audit(t, schema.ActionRunnerIssue); len(rows) != 2 {
-		t.Errorf("%d issues on the trail, want the two that were served", len(rows))
+	// the four above that were served wrote the only rows; nothing refused wrote one
+	if rows := r.audit(t, schema.ActionRunnerIssue); len(rows) != 4 {
+		t.Errorf("%d issues on the trail, want the four that were served", len(rows))
 	}
 
 	// a person who is gone, banned or a machine holds nothing
@@ -516,8 +539,8 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 			t.Errorf("%s: %d %v", name, status, got)
 		}
 	}
-	if rows := r.audit(t, schema.ActionRunnerIssue); len(rows) != 2 {
-		t.Errorf("%d issues on the trail after the refused persons, want 2", len(rows))
+	if rows := r.audit(t, schema.ActionRunnerIssue); len(rows) != 4 {
+		t.Errorf("%d issues on the trail after the refused persons, want 4", len(rows))
 	}
 }
 
@@ -722,9 +745,23 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 		t.Fatalf("nothing was revoked yet: %d %v", status, tok)
 	}
 
-	// another owner of the org ends it, through any application of the platform's own and
-	// at any age of their sign-in: ending a credential only narrows
-	if status := r.revoke(t, r.tokenFor(t, r.console, bob, nil, 0), id); status != 204 {
+	// another owner of the org ends it, through any application of the platform's own, but
+	// on a recent sign-in of their own: a stolen administrator's token stops nobody's runners
+	if status := r.revoke(t, r.tokenFor(t, r.console, bob, nil, 0), id); status != 401 {
+		t.Fatalf("an owner of the org revoking on no recent sign-in: %d, want 401", status)
+	}
+	if status := r.revoke(t, r.tokenFor(t, r.console, bob, nil, nowFunc().Unix()-int64(runnerRecent/time.Second)-1), id); status != 401 {
+		t.Fatalf("an owner of the org revoking on a sign-in past ten minutes: %d, want 401", status)
+	}
+	if status, _ := r.exchange(t, credential, nil); status != 200 {
+		t.Fatalf("a refused revocation ended the credential: %d", status)
+	}
+	// the person who issued it ends it at any age of their sign-in: ending one's own only narrows
+	mine, _ := r.held(t, alice, runnerOwnBody())
+	if status := r.revoke(t, r.tokenFor(t, r.console, alice, nil, 0), mine); status != 204 {
+		t.Fatalf("the issuer revoking their own on no recent sign-in: %d, want 204", status)
+	}
+	if status := r.revoke(t, r.bearer(t, bob), id); status != 204 {
 		t.Fatalf("an owner of the org revoking: %d", status)
 	}
 	if status := r.revoke(t, r.bearer(t, alice), id); status != 204 {
@@ -758,6 +795,9 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 	own, _ := r.held(t, carol, runnerOwnBody())
 	if status := r.revoke(t, r.bearer(t, alice), own); status != 404 {
 		t.Errorf("another administrator revoking a person's own: %d, want 404", status)
+	}
+	if status := r.revoke(t, r.tokenFor(t, r.console, z, nil, 0), own); status != 401 {
+		t.Errorf("a SuperAdmin revoking on no recent sign-in: %d, want 401", status)
 	}
 	if status := r.revoke(t, r.bearer(t, z), own); status != 204 {
 		t.Errorf("a SuperAdmin revoking: %d, want 204", status)
@@ -862,11 +902,17 @@ func TestRunnerCredentialIsNeverASuperAdmins(t *testing.T) {
 			t.Errorf("%s: %d %v", name, status, got)
 		}
 	}
-	// and a person who is no SuperAdmin, for a brand they own: the platform runs it
-	bob := r.person(t, "hanzo", "bob", false, map[string]string{"lux": store.RoleOwner})
-	_, credential := r.plant(t, bob, runnerOfOrg, "lux")
+	// and a person who is no SuperAdmin holds no credential for a directory, which is
+	// no one's tenant, though they own it
+	bob := r.person(t, "hanzo", "bob", false, map[string]string{"hanzo-id": store.RoleOwner, "lux": store.RoleOwner})
+	_, credential := r.plant(t, bob, runnerOfOrg, "hanzo-id")
 	if status, got := r.exchange(t, credential, nil); status != 400 || runnerWhyOf(got) != "the person may no longer hold the credential for its owner" {
-		t.Errorf("a brand org: %d %v", status, got)
+		t.Errorf("a directory: %d %v", status, got)
+	}
+	// but one for a brand they own is exchanged: a runner is its owner's, the platform's own staff included
+	_, credential = r.plant(t, bob, runnerOfOrg, "lux")
+	if status, got := r.exchange(t, credential, nil); status != 200 {
+		t.Errorf("a brand org the person owns: %d %v", status, got)
 	}
 	// the control: the same planting for an org they own is exchanged
 	acme := r.person(t, "hanzo", "ann", false, map[string]string{"acme": store.RoleOwner})

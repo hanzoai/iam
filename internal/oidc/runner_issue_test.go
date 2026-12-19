@@ -4,11 +4,15 @@
 package oidc
 
 import (
+	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -75,15 +79,16 @@ func TestRunnerCredentialsAreListed(t *testing.T) {
 		t.Fatalf("revoke: %d", got)
 	}
 
-	// the issuer's own, and those of the org they administer, newest first
+	// the issuer's own, and those of the org they administer: the live first, then the
+	// ended, each newest first
 	status, items := r.list(t, r.bearer(t, alice))
 	if status != 200 || len(items) != 3 {
 		t.Fatalf("alice's list: %d %v", status, items)
 	}
 	for i, want := range []struct{ id, status, name, kind, owner string }{
+		{ci, "live", "ci", "org", "acme"},
 		{laptop, "revoked", "laptop", "person", "acme/alice"},
 		{short, "expired", "short", "org", "acme"},
-		{ci, "live", "ci", "org", "acme"},
 	} {
 		got := items[i]
 		if got["id"] != want.id || got["status"] != want.status || got["name"] != want.name || got["kind"] != want.kind ||
@@ -96,17 +101,17 @@ func TestRunnerCredentialsAreListed(t *testing.T) {
 			}
 		}
 	}
-	live := items[2]
+	live := items[0]
 	if live["created"] != start.UTC().Format(time.RFC3339) || live["expires"] != start.Add(168*time.Hour).UTC().Format(time.RFC3339) ||
 		live["used"] != start.Add(2*time.Minute).UTC().Format(time.RFC3339) {
 		t.Errorf("the live credential's dates are %v", live)
 	}
-	if _, ok := items[0]["used"]; ok {
-		t.Errorf("a credential never exchanged names a last use: %v", items[0])
+	if _, ok := items[1]["used"]; ok {
+		t.Errorf("a credential never exchanged names a last use: %v", items[1])
 	}
 
 	// an administrator of the org sees the org's, issued by another, and not that person's own
-	if got := r.listed(t, erin); !slices.Equal(got, []string{short, ci}) {
+	if got := r.listed(t, erin); !slices.Equal(got, []string{ci, short}) {
 		t.Errorf("erin lists %v, want the org's two", got)
 	}
 	// a member sees their own and none of the org's
@@ -298,6 +303,214 @@ func TestRunnerCredentialLivesADayOrAsAskedUpToAWeek(t *testing.T) {
 		}
 		if expires, err := time.Parse(time.RFC3339, got["expires"].(string)); err != nil || !expires.Equal(clock.Add(tc.life)) {
 			t.Errorf("%s: expires %v (%v), want %v on", name, got["expires"], err, tc.life)
+		}
+	}
+}
+
+// browserIn signs username in at the web application, in a browser, and returns the
+// session cookie the browser then holds.
+func (r *runnerRig) browserIn(t *testing.T, username string) string {
+	t.Helper()
+	resp, body := do(t, r.app, formReq("POST", PathLogin, url.Values{
+		"organization": {"hanzo"}, "application": {"hanzo-web"},
+		"username": {username}, "password": {"pw"}, "type": {"login"},
+	}))
+	cookie := cookieKV(resp.Header.Get("Set-Cookie"))
+	if resp.StatusCode != 200 || !strings.HasPrefix(cookie, sessions.CookieName+"=") {
+		t.Fatalf("sign in %s in a browser: %d %s", username, resp.StatusCode, body)
+	}
+	return cookie
+}
+
+// heldBy reads the session a browser's cookie carries.
+func (r *runnerRig) heldBy(t *testing.T, cookie string) *sessions.Cookie {
+	t.Helper()
+	key, err := chainKey(tctx(), r.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := sessions.Verify(strings.TrimPrefix(cookie, sessions.CookieName+"="), key)
+	if err != nil {
+		t.Fatalf("the cookie does not verify: %v", err)
+	}
+	return held
+}
+
+// aged is the same session, as if its person had last proved who they are by before now:
+// the same sid, so the session is still the one the server holds. Sessions read the
+// real clock, so it is the real clock this ages by.
+func (r *runnerRig) aged(t *testing.T, cookie string, by time.Duration) string {
+	t.Helper()
+	key, err := chainKey(tctx(), r.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := r.heldBy(t, cookie)
+	held.AuthTime = time.Now().Add(-by).Unix()
+	return sessions.CookieName + "=" + sessions.Issue(*held, key, 24*time.Hour)
+}
+
+// silently is what the web application asks of the authorize endpoint on a browser that
+// holds cookie: a code, by PKCE, for whatever the browser's session may answer. It returns
+// the response and the verifier that redeems the code.
+func (r *runnerRig) silently(t *testing.T, cookie string, extra url.Values) (*http.Response, string) {
+	t.Helper()
+	verifier := "verifier-" + strings.Repeat("laundering", 6)
+	q := url.Values{
+		"response_type": {"code"}, "client_id": {"hanzo-web"}, "redirect_uri": {testRedirect},
+		"scope": {"openid"}, "state": {"st"}, "nonce": {"n"},
+		"code_challenge": {pkce.Challenge(verifier)}, "code_challenge_method": {"S256"},
+	}
+	for k, v := range extra {
+		q[k] = v
+	}
+	return authorizeWith(t, r.app, q, cookie, nil), verifier
+}
+
+// A runner credential is a recent sign-in's, and a session a code opens is no more recent
+// than the code. The code a stale session answers carries the stale sign-in; /signin turns
+// it into a session of the same age, whose next code is as old, so no round of silent
+// codes and sessions makes a sign-in newer. Only the password does.
+func TestASessionOpenedFromACodeIsNoFresherThanTheCode(t *testing.T) {
+	r := newRunnerRig(t)
+	r.person(t, "hanzo", "alice", false, nil)
+
+	redeem := func(code, verifier string) string {
+		t.Helper()
+		resp, tok := exchangeCode(t, r.app, url.Values{
+			"code": {code}, "client_id": {"hanzo-web"}, "client_secret": {"s3cret"},
+			"redirect_uri": {testRedirect}, "code_verifier": {verifier},
+		})
+		access, _ := tok["access_token"].(string)
+		if resp.StatusCode != 200 || access == "" {
+			t.Fatalf("redeem: %d %v", resp.StatusCode, tok)
+		}
+		return access
+	}
+	silentCode := func(cookie string) string {
+		t.Helper()
+		resp, verifier := r.silently(t, cookie, nil)
+		return redeem(codeFromLocation(t, requireRedirect(t, resp, testRedirect)), verifier)
+	}
+
+	// a session that just proved the password is a sign-in a runner credential may follow
+	fresh := r.browserIn(t, "alice")
+	if status, got := r.issue(t, silentCode(fresh), runnerOwnBody()); status != 200 {
+		t.Fatalf("issue from a fresh session: %d %v", status, got)
+	}
+
+	// twenty minutes on, the same session answers a code that carries the old sign-in
+	stale := r.aged(t, fresh, 20*time.Minute)
+	resp, _ := r.silently(t, stale, nil)
+	code := codeFromLocation(t, requireRedirect(t, resp, testRedirect))
+
+	// the code is taken to /signin from the issuer's own page, as the hosted pages do; it
+	// needs no client and no verifier
+	resp, body := do(t, r.app, fromPage(formReqNoBody("POST", PathSignin+"?code="+url.QueryEscape(code))))
+	laundered := cookieKV(resp.Header.Get("Set-Cookie"))
+	if resp.StatusCode != 200 || decode(t, body)["status"] != "ok" || !strings.HasPrefix(laundered, sessions.CookieName+"=") {
+		t.Fatalf("signin: %d %s", resp.StatusCode, body)
+	}
+	opened, was := r.heldBy(t, laundered).AuthTime, r.heldBy(t, stale).AuthTime
+	if opened != was {
+		t.Fatalf("the session /signin opened dates its sign-in %d, want the code's %d", opened, was)
+	}
+
+	// the session it opened answers a code as old as the first, and the credential is refused
+	access := silentCode(laundered)
+	resp, got := r.issueResp(t, access, runnerOwnBody())
+	if resp.StatusCode != 401 || runnerErrorOf(got) != "insufficient_user_authentication" {
+		t.Fatalf("issue from the session /signin opened: %d %v", resp.StatusCode, got)
+	}
+}
+
+// The session /signin opens answers nothing a fresh sign-in is asked for: a max_age the
+// sign-in is older than, a prompt=none that carries one, and prompt=login are each sent to
+// the person's password, not answered with a code.
+func TestASessionOpenedFromACodeCannotAnswerAFreshSignIn(t *testing.T) {
+	r := newRunnerRig(t)
+	r.person(t, "hanzo", "alice", false, nil)
+
+	stale := r.aged(t, r.browserIn(t, "alice"), 20*time.Minute)
+	resp, _ := r.silently(t, stale, nil)
+	code := codeFromLocation(t, requireRedirect(t, resp, testRedirect))
+	resp, body := do(t, r.app, fromPage(formReqNoBody("POST", PathSignin+"?code="+url.QueryEscape(code))))
+	laundered := cookieKV(resp.Header.Get("Set-Cookie"))
+	if resp.StatusCode != 200 || !strings.HasPrefix(laundered, sessions.CookieName+"=") {
+		t.Fatalf("signin: %d %s", resp.StatusCode, body)
+	}
+
+	for name, tc := range map[string]struct {
+		extra url.Values
+		page  string
+	}{
+		"max_age with prompt=none": {url.Values{"prompt": {"none"}, "max_age": {"300"}}, testRedirect},
+		"max_age":                  {url.Values{"max_age": {"300"}}, hostedLoginPath},
+		"max_age=0":                {url.Values{"max_age": {"0"}}, hostedLoginPath},
+		"prompt=login":             {url.Values{"prompt": {"login"}}, hostedLoginPath},
+	} {
+		tc.extra.Set("state", name)
+		resp, _ := r.silently(t, laundered, tc.extra)
+		loc := requireRedirect(t, resp, tc.page)
+		if strings.Contains(loc, "code=") {
+			t.Errorf("%s: answered with a code: %q", name, loc)
+		}
+		if tc.page == testRedirect && !strings.Contains(loc, "error="+errLoginRequired) {
+			t.Errorf("%s: the answer is %q, want %s", name, loc, errLoginRequired)
+		}
+	}
+}
+
+// A listing names every live credential and never cuts one off: the ended ones follow, at
+// most runnerListMax of them, with where to read on; the older ones are read from there, and
+// no live one is among them.
+func TestRunnerCredentialListingNeverCutsOffALiveCredential(t *testing.T) {
+	r := newRunnerRig(t)
+	clock := runnerPinSecond(t)
+	alice := r.person(t, "acme", "alice", true, nil)
+	me := subjectOf(alice)
+
+	// the live ones are the oldest of all, which a list of the newest would have dropped
+	var live, ended []string
+	for i := 0; i < 3; i++ {
+		live = append(live, r.stored(t, alice, runnerOfPerson, me, clock.Add(-time.Hour-time.Duration(i)*time.Second), clock.Add(24*time.Hour), false))
+	}
+	for i := 0; i < runnerListMax+5; i++ {
+		ended = append(ended, r.stored(t, alice, runnerOfPerson, me, clock.Add(time.Duration(i)*time.Second), clock.Add(24*time.Hour), true))
+	}
+	ids := func(items []map[string]any) []string {
+		var out []string
+		for _, it := range items {
+			out = append(out, it["id"].(string))
+		}
+		return out
+	}
+	newest := func(from, to int) []string { // ended[from:to] newest first
+		var out []string
+		for i := to - 1; i >= from; i-- {
+			out = append(out, ended[i])
+		}
+		return out
+	}
+
+	status, items, next := r.page(t, r.bearer(t, alice), "")
+	want := slices.Concat(live, newest(5, len(ended)))
+	if status != 200 || !slices.Equal(ids(items), want) || next != ended[5] {
+		t.Fatalf("the first page: %d, %d items (want %d), next %q (want %q)", status, len(items), len(want), next, ended[5])
+	}
+	for _, it := range items[:3] {
+		if it["status"] != "live" {
+			t.Errorf("the live credentials come first: %v", it)
+		}
+	}
+	status, items, next = r.page(t, r.bearer(t, alice), next)
+	if status != 200 || !slices.Equal(ids(items), newest(0, 5)) || next != "" {
+		t.Fatalf("the page after: %d %v, next %q", status, ids(items), next)
+	}
+	// a name that is none of the person's ended credentials is no place to read on from
+	for name, after := range map[string]string{"a live one": live[0], "nothing": "rcr_nothing"} {
+		if status, _, _ := r.page(t, r.bearer(t, alice), after); status != 400 {
+			t.Errorf("after %s: %d, want 400", name, status)
 		}
 	}
 }

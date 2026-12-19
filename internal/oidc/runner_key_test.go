@@ -14,8 +14,10 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/authz/edge"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -256,48 +258,151 @@ func TestNoRunnerKeyMountedTakesDownRunnersOnly(t *testing.T) {
 	}
 }
 
-// A ROTATION ENDS THE ACCESS TOKENS THE OLD KEY SIGNED AND NO CREDENTIAL. A new key is
-// declared beside the old: the newest signs, both are in the key set. The old one removed,
-// what it signed no longer verifies, and the credential, signed under no runner key, is
-// exchanged for a token under the new one.
+// A ROTATION ENDS THE ACCESS TOKENS THE OLD KEY SIGNED AND NO CREDENTIAL, AND SIGNS UNDER A NEW KEY
+// ONLY ONCE IT HAS BEEN PUBLISHED LONG ENOUGH TO HAVE BEEN READ. A new key is declared beside the old:
+// both are in the key set at once, and the old one keeps signing until the new one has been
+// published for runnerKeyAge. The old one removed, what it signed no longer verifies, and the
+// credential, signed under no runner key, is exchanged for a token under the new one.
 func TestRunnerKeyRotationEndsTokensAndNotCredentials(t *testing.T) {
 	r := newRunnerRig(t)
 	clock := runnerPinSecond(t)
 	alice := r.person(t, "acme", "alice", true, nil)
 	_, credential := r.held(t, alice, runnerOrgBody("acme"))
-	status, tok := r.exchange(t, credential, nil)
-	if status != 200 {
-		t.Fatalf("exchange: %d %v", status, tok)
+	signedBy := func() (kid, access string) {
+		t.Helper()
+		status, tok := r.exchange(t, credential, nil)
+		if status != 200 {
+			t.Fatalf("exchange: %d %v", status, tok)
+		}
+		access = tok["access_token"].(string)
+		head, _, err := jwt.NewParser().ParseUnverified(access, &jwt.RegisteredClaims{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kid, _ = head.Header["kid"].(string)
+		return kid, access
 	}
-	old := tok["access_token"].(string)
+	old, oldToken := signedBy()
+	if old != runnerKid {
+		t.Fatalf("the only key signs: kid %q, want %s", old, runnerKid)
+	}
 
 	next := "cert-runner-next"
-	seedRunnerCertNamed(t, r.db, next, clock.Add(time.Hour).UTC().Format(time.RFC3339))
-	*clock = clock.Add(time.Minute)
+	seedRunnerCertNamed(t, r.db, next, clock.UTC().Format(time.RFC3339))
 	if kids := publishedKids(t, r, PathRunnerKeys); len(kids) != 2 {
 		t.Fatalf("the key set after the new key: %v", kids)
 	}
-	if _, err := verifyToken(tctx(), r.db, old); err != nil {
+	// published at once, signed with only when it has aged
+	for _, wait := range []time.Duration{time.Minute, runnerKeyAge - time.Minute - time.Second} {
+		*clock = clock.Add(wait)
+		if kid, _ := signedBy(); kid != runnerKid {
+			t.Fatalf("the new key signed before it had been published for %v: kid %q", runnerKeyAge, kid)
+		}
+	}
+	*clock = clock.Add(time.Second)
+	if kid, _ := signedBy(); kid != next {
+		t.Fatalf("the new key has been published for %v and does not sign: kid %q", runnerKeyAge, kid)
+	}
+	if _, err := verifyToken(tctx(), r.db, oldToken); err != nil {
 		t.Errorf("the old key no longer verifies what it signed while it is mounted: %v", err)
-	}
-	status, tok = r.exchange(t, credential, nil)
-	if status != 200 {
-		t.Fatalf("exchange after the new key: %d %v", status, tok)
-	}
-	head, _, err := jwt.NewParser().ParseUnverified(tok["access_token"].(string), &jwt.RegisteredClaims{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if head.Header["kid"] != next {
-		t.Fatalf("the newest key signs: kid %v, want %s", head.Header["kid"], next)
 	}
 
 	// the old key removed: its tokens end, the credential does not
 	keyring.Forget(runnerKid)
-	if _, err := verifyToken(tctx(), r.db, old); err == nil {
+	if _, err := verifyToken(tctx(), r.db, oldToken); err == nil {
 		t.Error("a token of the removed runner key still verifies")
 	}
-	if status, tok = r.exchange(t, credential, nil); status != 200 {
-		t.Errorf("the credential after the old key was removed: %d %v", status, tok)
+	if kid, _ := signedBy(); kid != next {
+		t.Errorf("the credential after the old key was removed: kid %q", kid)
+	}
+}
+
+// WHICH KEY SIGNS is one rule: the newest of those published for runnerKeyAge, else the oldest.
+func TestWhichRunnerKeySigns(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	key := func(name string, age time.Duration) *schema.Cert {
+		c := &schema.Cert{PrivateKey: "pem"}
+		c.Name, c.CreatedTime = name, now.Add(-age).Format(time.RFC3339)
+		return c
+	}
+	keyless := key("keyless", 48*time.Hour)
+	keyless.PrivateKey = ""
+	odd := key("odd", 0)
+	odd.CreatedTime = "yesterday"
+	for name, tc := range map[string]struct {
+		certs []*schema.Cert
+		want  string
+	}{
+		"none":                              {nil, ""},
+		"none holds a key":                  {[]*schema.Cert{keyless}, ""},
+		"one, new":                          {[]*schema.Cert{key("a", time.Second)}, "a"},
+		"one, aged":                         {[]*schema.Cert{key("a", 48*time.Hour)}, "a"},
+		"an aged one and a new one":         {[]*schema.Cert{key("a", 48*time.Hour), key("b", time.Minute)}, "a"},
+		"a new one and an aged one":         {[]*schema.Cert{key("b", time.Minute), key("a", 48*time.Hour)}, "a"},
+		"two aged ones":                     {[]*schema.Cert{key("a", 48*time.Hour), key("b", 24*time.Hour)}, "b"},
+		"the new key at the age":            {[]*schema.Cert{key("a", 48*time.Hour), key("b", runnerKeyAge)}, "b"},
+		"the new key a second short of it":  {[]*schema.Cert{key("a", 48*time.Hour), key("b", runnerKeyAge-time.Second)}, "a"},
+		"two new ones":                      {[]*schema.Cert{key("b", time.Minute), key("a", time.Hour/4)}, "a"},
+		"a keyless aged one and a new one":  {[]*schema.Cert{keyless, key("b", time.Minute)}, "b"},
+		"one that has no date, and an aged": {[]*schema.Cert{odd, key("a", 48*time.Hour)}, "a"},
+		"one that has no date, and a new":   {[]*schema.Cert{odd, key("b", time.Minute)}, "b"},
+		"two of one age, the name decides":  {[]*schema.Cert{key("a", 48*time.Hour), key("b", 48*time.Hour)}, "b"},
+		"the same in the other order":       {[]*schema.Cert{key("b", 48*time.Hour), key("a", 48*time.Hour)}, "b"},
+	} {
+		got := signingRunnerCert(tc.certs, now)
+		switch {
+		case tc.want == "" && got != nil:
+			t.Errorf("%s: %s signs", name, got.Name)
+		case tc.want != "" && (got == nil || got.Name != tc.want):
+			t.Errorf("%s: %v signs, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// THE RUNNER KEY SET IS NEVER CACHED: a key declared is read from it the first time a reader asks, and
+// a reader that holds it for a while is the reader's doing and not IAM's.
+func TestTheRunnerKeySetIsServedUncached(t *testing.T) {
+	r := newRunnerRig(t)
+	resp, _ := do(t, r.app, formReqNoBody("GET", PathRunnerKeys))
+	if got := resp.Header.Get("Cache-Control"); resp.StatusCode != 200 || got != "no-store" {
+		t.Errorf("%s = %d, Cache-Control %q, want 200 no-store", PathRunnerKeys, resp.StatusCode, got)
+	}
+}
+
+// A RUNNER KEY THE FACTORY CANNOT READ IS SAID AT BOOT AND SIGNS NOTHING. The Factory's verifier reads
+// RSA and EC keys; a runner key of another type (ML-DSA) would sign tokens no reader accepts, so it is
+// named when IAM starts, is never the key that signs, and is not in the key set.
+func TestARunnerKeyOfATypeTheFactoryCannotReadIsRefused(t *testing.T) {
+	r := newRunnerRig(t)
+	clock := runnerPinSecond(t)
+	alice := r.person(t, "acme", "alice", true, nil)
+	_, credential := r.held(t, alice, runnerOrgBody("acme"))
+	if err := RunnerReady(tctx(), r.db); err != nil {
+		t.Fatalf("readiness with an RSA key = %v", err)
+	}
+
+	pq := orm.New[schema.Cert](r.db)
+	pq.Owner, pq.Name, pq.Scope, pq.Type, pq.CryptoAlgorithm = "admin", "cert-runner-pq", schema.CertRunner, "x509", "ML-DSA-65"
+	pq.CreatedTime = clock.Add(-48 * time.Hour).UTC().Format(time.RFC3339) // aged, and newer than the RSA key
+	keyring.Set(pq.Name, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+	t.Cleanup(func() { keyring.Forget("cert-runner-pq") })
+	pq.SetId("admin/" + pq.Name)
+	if err := pq.CreateCtx(tctx()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := RunnerReady(tctx(), r.db); err == nil || !strings.Contains(err.Error(), "cert-runner-pq") || !strings.Contains(err.Error(), "RSA and EC") {
+		t.Fatalf("readiness = %v, want it to name cert-runner-pq and say RSA and EC", err)
+	}
+	if kids := publishedKids(t, r, PathRunnerKeys); len(kids) != 1 || kids[0] != runnerKid {
+		t.Errorf("the key set names %v, want the RSA key alone", kids)
+	}
+	status, tok := r.exchange(t, credential, nil)
+	if status != 200 {
+		t.Fatalf("exchange: %d %v", status, tok)
+	}
+	head, _, err := jwt.NewParser().ParseUnverified(tok["access_token"].(string), &jwt.RegisteredClaims{})
+	if err != nil || head.Header["kid"] != runnerKid {
+		t.Errorf("the token is signed under %v (%v), want %s", head.Header["kid"], err, runnerKid)
 	}
 }
