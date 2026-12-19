@@ -642,6 +642,7 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 		Organization: user.Owner,
 		User:         user.Owner + "/" + user.Name,
 		Scope:        forgeScoped(app, param(c, "scope")),
+		AuthTime:     now.Unix(),
 	}
 	resp, err := issueTokens(ctx, db, c, app, row, newFamilyID(row), now)
 	if err != nil {
@@ -860,7 +861,7 @@ func (e *unsignableError) describe() string {
 }
 
 // unsignable names why app.Cert resolved to nothing an application may sign with.
-// cert is what the trusted resolution returned: nil, or the delegation key.
+// cert is what the trusted resolution returned: nil, or the delegation or runner key.
 func unsignable(app *schema.Application, cert *schema.Cert) error {
 	e := &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert}
 	switch {
@@ -868,6 +869,9 @@ func unsignable(app *schema.Application, cert *schema.Cert) error {
 		e.why = "names no signing cert"
 	case cert != nil && cert.Delegates():
 		e.why = "names the delegation key " + descSafe(app.Cert) +
+			", which never signs an application's tokens"
+	case cert != nil && cert.Runs():
+		e.why = "names the runner key " + descSafe(app.Cert) +
 			", which never signs an application's tokens"
 	default:
 		e.why = "names the signing cert " + descSafe(app.Cert) +
@@ -931,11 +935,11 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	if err != nil {
 		return nil, err
 	}
-	// An application never signs with the delegation key, whatever its row names:
-	// that key is unpublished so that what it signs is refused everywhere a
-	// delegated token is not understood, and an ordinary token signed by it would
-	// be a token nobody can verify.
-	if cert == nil || cert.Delegates() {
+	// An application never signs with the delegation key or the runner key, whatever
+	// its row names: those keys are unpublished so that what they sign is refused
+	// everywhere a delegated or runner token is not understood, and an ordinary token
+	// signed by either would be a token nobody can verify.
+	if cert == nil || cert.Delegates() || cert.Runs() {
 		return nil, unsignable(app, cert)
 	}
 	s, err := NewSignerFromCert(cert, app, issuer)

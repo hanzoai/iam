@@ -228,10 +228,12 @@ func RequireIssuer() error {
 //     must describe the same key, or the JWKS publishes one and the signer signs
 //     with another and every token is rejected.
 //
-// And one REPORT, not a question: when this process delegates (IAM_DELEGATION_APPS
-// is set) and holds no delegation key, that is said once, loudly, and identity
-// serves (reportDelegation) — delegation answers 503 "delegation key not mounted"
-// until the key is mounted, and nothing else is touched.
+// And two REPORTS, not questions: when this process delegates (IAM_DELEGATION_APPS
+// is set) and holds no delegation key, or signs runners' tokens (IAM_RUNNER_APPS is
+// set) and holds no runner key, that is said once, loudly, and identity serves
+// (reportDelegation, reportRunner) — delegation answers 503 "delegation key not
+// mounted" and a runner's exchange 503 "runner key not mounted" until the key is
+// mounted, and nothing else is touched.
 //
 // The application half is read ONLY for the reserved owner. An application row is
 // tenant-writable — an org admin registers applications in their own org and
@@ -269,6 +271,7 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 			"published certificate for %s", strings.Join(mismatched, ", "), pluralThem(len(mismatched)))
 	}
 	reportDelegation(ctx, db)
+	reportRunner(ctx, db)
 	return nil
 }
 
@@ -288,6 +291,21 @@ func reportDelegation(ctx context.Context, db orm.DB) {
 // delegationReported keeps the report to one line however many times a host asks
 // the signing questions (cloud asks through Seed and again directly).
 var delegationReported sync.Once
+
+// reportRunner says, once per process and loudly, that runner credentials are down
+// (oidc.RunnerReady): IAM_RUNNER_APPS names a client and no runner key is mounted.
+// Said and not required, for delegation's reason: it costs the Factory's runners their
+// tokens, never a sign-in.
+func reportRunner(ctx context.Context, db orm.DB) {
+	if err := oidc.RunnerReady(ctx, db); err != nil {
+		runnerReported.Do(func() {
+			fmt.Fprintf(os.Stderr, "iam: ERROR runner credentials are down, identity serves: %v\n", err)
+		})
+	}
+}
+
+// runnerReported keeps the report to one line, as delegationReported does.
+var runnerReported sync.Once
 
 // unsignable names every signing cert this process must be able to sign under but
 // cannot, deduped and sorted. Two sources, unioned:

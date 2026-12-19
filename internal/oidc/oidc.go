@@ -56,6 +56,11 @@ const (
 	// (`/<id>`) where one is ended (runner_credential.go). The credential is
 	// exchanged at the token endpoint, which is why it is no OAuth subtree.
 	PathCredentials = "/v1/iam/credentials"
+	// PathRunnerKeys serves the public half of the runner key, which signs the access
+	// tokens of runner credentials and which the JWKS never carries (runner_key.go).
+	// It is no discovery entry: the one relying party that reads it is configured with
+	// it.
+	PathRunnerKeys = "/v1/iam/oauth/runner/keys"
 )
 
 // CodeLoginRequired is the STABLE machine-readable reason for "this needs a
@@ -143,6 +148,9 @@ func Route(r *zip.Group, db orm.DB) {
 	// The delegation key, which the set above never carries: served only to a
 	// client allowed to delegate (delegate.go).
 	r.Raw(http.MethodGet, PathDelegationKeys, delegationKeysHandler(db))
+	// The runner key, likewise never in that set: a public document of its own, read by
+	// the Factory (runner_key.go).
+	r.Raw(http.MethodGet, PathRunnerKeys, runnerKeysHandler(db))
 
 	// OAuth2 / OIDC protocol endpoints.
 	r.Raw(http.MethodGet, PathAuthorize, authorizeHandler(db))

@@ -126,7 +126,15 @@ func verifyToken(ctx context.Context, db orm.DB, tokenStr string) (*Claims, erro
 //
 // The signature is still mandatory, so nobody can invent a hint.
 func verifyHint(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error) {
-	return parseIssued(ctx, db, tokenStr, jwt.WithoutClaimsValidation())
+	claims, err := parseIssued(ctx, db, tokenStr, jwt.WithoutClaimsValidation())
+	if err != nil {
+		return nil, err
+	}
+	// A runner's token names a person and is the Factory's: it hints at no sign-in.
+	if claims.isRunner() {
+		return nil, errRunnerBearer
+	}
+	return claims, nil
 }
 
 // parseToken is the one verification path: trusted-kid key resolution, a closed
@@ -153,6 +161,13 @@ func parseToken(ctx context.Context, db orm.DB, tokenStr string, extra ...jwt.Pa
 		// under its kid was not minted by delegate.go.
 		if cert.Delegates() && !schema.Confined(claims.Scope) {
 			return nil, errors.New("verify: the delegation key signs confined tokens only")
+		}
+		// The runner key signs a runner's access token and nothing else, and a
+		// runner's access token verifies under it and under nothing else: a marker
+		// signed by any other key was not minted by the exchange, and the key signs
+		// nothing the marker does not describe.
+		if cert.Runs() != claims.isRunner() || (cert.Runs() && claims.runnerMisuse()) {
+			return nil, errors.New("verify: the runner key signs runner tokens only, and runner tokens verify under it only")
 		}
 		pub, _, _, err := certPublicKey(cert)
 		if err != nil {

@@ -218,6 +218,9 @@ func verifyIssuedBearer(ctx context.Context, db orm.DB, raw string) (*Claims, er
 	if schema.Confined(claims.Scope) {
 		return nil, errConfined
 	}
+	if claims.isRunner() {
+		return nil, errRunnerBearer
+	}
 	return claims, nil
 }
 

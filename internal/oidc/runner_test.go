@@ -13,19 +13,39 @@ import (
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// runnerFactoryApp is the Factory's own application: platform-owned, serving the hanzo org, and
-// declaring `runner`, which no other application does.
+// runnerFactoryApp is the Factory's own application: platform-owned, serving the hanzo org,
+// and declaring nothing: what makes it one runner credentials are issued for is the list
+// the deployment names (IAM_RUNNER_APPS), which the tests set to it.
 func runnerFactoryApp() *schema.Application {
-	a := &schema.Application{ClientId: "hanzo-git", Organization: "hanzo", Scopes: []*schema.ScopeItem{{Name: "runner"}}}
+	a := &schema.Application{ClientId: "hanzo-git", Organization: "hanzo"}
 	a.Owner, a.Name = "admin", "hanzo-git"
 	return a
+}
+
+// runnerListed names the Factory's application as the one the deployment issues runner
+// credentials for.
+func runnerListed(t *testing.T) {
+	t.Helper()
+	t.Setenv(envRunnerApps, "hanzo-git")
+}
+
+// runnerSignerOf is the signer of the runner key, as runnerSigner builds it.
+func runnerSignerOf(t *testing.T, kid string) *Signer {
+	t.Helper()
+	s, err := NewSignerFromCert(ecCert(t, kid), nil, "https://hanzo.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.runs = true
+	return s
 }
 
 // THE `runner` SCOPE IS RESERVED: no grant yields it, whoever asks and whatever the
 // application declares.
 func TestNoGrantYieldsTheRunnerScope(t *testing.T) {
 	declared := &schema.Application{Scopes: []*schema.ScopeItem{{Name: "runner"}, {Name: "read:repository"}}}
-	for _, app := range []*schema.Application{{}, declared, runnerFactoryApp()} {
+	onlyRunner := &schema.Application{Scopes: []*schema.ScopeItem{{Name: "runner"}}}
+	for _, app := range []*schema.Application{{}, declared, onlyRunner, runnerFactoryApp()} {
 		for asked, want := range map[string]string{
 			"runner":                 "",
 			"openid runner":          "openid",
@@ -48,7 +68,7 @@ func TestNoGrantYieldsTheRunnerScope(t *testing.T) {
 	if _, err := machineScope(declared, "runner"); err == nil {
 		t.Error("a machine asking for nothing but the reserved scope was granted something")
 	}
-	if got, err := machineScope(runnerFactoryApp(), ""); err == nil {
+	if got, err := machineScope(onlyRunner, ""); err == nil {
 		t.Errorf("an application that declares only `runner` was granted %q by default", got)
 	}
 	if got, err := machineScope(&schema.Application{}, "runner openid"); err != nil || got != "openid" {
@@ -56,13 +76,15 @@ func TestNoGrantYieldsTheRunnerScope(t *testing.T) {
 	}
 }
 
-// THE MARKER AND THE SCOPE ARE SIGNED TOGETHER OR NOT AT ALL, by every mint path: no
-// signer writes `runner` for a claim set the exchange did not mark.
+// THE MARKER AND THE SCOPE ARE SIGNED TOGETHER OR NOT AT ALL, by every mint path, and
+// only under the runner key: no signer writes `runner` for a claim set the exchange did
+// not mark, no ordinary key signs a runner's token, and the runner key signs nothing else.
 func TestTheRunnerScopeIsSignedOnlyWithItsMarker(t *testing.T) {
-	s, err := NewSignerFromCert(ecCert(t, "cert-runner"), runnerFactoryApp(), "https://hanzo.id")
+	s, err := NewSignerFromCert(ecCert(t, "cert-hanzo-git"), runnerFactoryApp(), "https://hanzo.id")
 	if err != nil {
 		t.Fatal(err)
 	}
+	rs := runnerSignerOf(t, "cert-runner")
 	now := time.Unix(1_800_000_000, 0)
 	person := Identity{Id: "hanzo/ada", Name: "ada", Orgs: []schema.OrgRef{{Org: "hanzo", Role: "member"}}}
 	marker := &RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "rcr_x"}
@@ -81,19 +103,31 @@ func TestTheRunnerScopeIsSignedOnlyWithItsMarker(t *testing.T) {
 			return err
 		},
 		"the marker with another scope": func() error {
-			_, err := s.signClaims(Claims{Scope: "openid", Runner: marker})
+			_, err := rs.signClaims(Claims{Scope: "openid", Runner: marker})
 			return err
 		},
 		"the marker with more scope": func() error {
-			_, err := s.signClaims(Claims{Scope: "runner read:repository", Runner: marker})
+			_, err := rs.signClaims(Claims{Scope: "runner read:repository", Runner: marker})
 			return err
 		},
 		"the marker with none": func() error {
-			_, err := s.signClaims(Claims{Runner: marker})
+			_, err := rs.signClaims(Claims{Runner: marker})
 			return err
 		},
 		"the scope with no marker": func() error {
-			_, err := s.signClaims(Claims{Scope: "runner"})
+			_, err := rs.signClaims(Claims{Scope: "runner"})
+			return err
+		},
+		"a runner's token under an ordinary key": func() error {
+			_, err := s.signClaims(Claims{Scope: "runner", Runner: marker})
+			return err
+		},
+		"an ordinary token under the runner key": func() error {
+			_, err := rs.signClaims(Claims{Scope: "openid"})
+			return err
+		},
+		"an empty token under the runner key": func() error {
+			_, err := rs.signClaims(Claims{})
 			return err
 		},
 	}
@@ -102,8 +136,8 @@ func TestTheRunnerScopeIsSignedOnlyWithItsMarker(t *testing.T) {
 			t.Errorf("%s: err = %v, want errReservedRunner", name, err)
 		}
 	}
-	if _, err := s.signClaims(Claims{Scope: "runner", Runner: marker}); err != nil {
-		t.Errorf("the scope with its marker was refused: %v", err)
+	if _, err := rs.signClaims(Claims{Scope: "runner", Runner: marker}); err != nil {
+		t.Errorf("the scope with its marker under the runner key was refused: %v", err)
 	}
 	if _, err := s.Sign(runnerFactoryApp(), person, "openid profile", "", time.Minute, now); err != nil {
 		t.Errorf("an ordinary token was refused: %v", err)
@@ -113,11 +147,13 @@ func TestTheRunnerScopeIsSignedOnlyWithItsMarker(t *testing.T) {
 // THE RUNNER CREDENTIAL'S ACCESS TOKEN CARRIES THE MARKER, and only the Factory's own
 // client, a person who may act for the org, and the shapes below get one.
 func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
+	runnerListed(t)
 	cert := ecCert(t, "cert-runner")
-	s, err := NewSignerFromCert(cert, runnerFactoryApp(), "https://hanzo.id")
+	s, err := NewSignerFromCert(cert, nil, "https://hanzo.id")
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.runs = true
 	now := time.Unix(1_800_000_000, 0)
 	pub, _, _, err := certPublicKey(cert)
 	if err != nil {
@@ -129,6 +165,9 @@ func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
 			jwt.WithValidMethods([]string{"ES256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
 		if err != nil || !parsed.Valid {
 			t.Fatalf("verify: %v", err)
+		}
+		if kid, _ := parsed.Header["kid"].(string); kid != "cert-runner" {
+			t.Fatalf("kid %q, want the runner key's", kid)
 		}
 		return c
 	}
@@ -176,41 +215,46 @@ func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
 		t.Fatalf("marker %+v, billing %q", c.Runner, c.BillingAccount)
 	}
 
-	// a SuperAdmin who owns an org acts for that org like anyone, and the token shows
-	// no trace of the admin org
-	super := Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}, {Org: "acme", Role: "owner"}}}
-	tok, err = s.SignRunnerToken(super, runnerFactoryApp(), RunnerMarker{For: "acme", Kind: runnerOfOrg, ID: "rcr_3"}, 10*time.Minute, now)
-	if err != nil {
-		t.Fatalf("a SuperAdmin who owns acme: %v", err)
-	}
-	if c = read(tok); len(c.Orgs) != 1 || c.Orgs[0].Org != "acme" || len(c.Groups) != 1 || c.sudo() {
-		t.Fatalf("orgs %+v, groups %v, sudo %v", c.Orgs, c.Groups, c.sudo())
-	}
-
 	// and nothing else
+	super := Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}, {Org: "acme", Role: "owner"}}}
 	for name, tc := range map[string]struct {
 		id  Identity
 		app *schema.Application
 		m   RunnerMarker
 	}{
-		"another person's":       {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/grace", Kind: runnerOfPerson, ID: "c"}},
-		"a member's org":         {person, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
-		"an org not theirs":      {person, runnerFactoryApp(), RunnerMarker{For: "lux", Kind: runnerOfOrg, ID: "c"}},
-		"the reserved org":       {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "admin", Kind: runnerOfOrg, ID: "c"}},
-		"a SuperAdmin's own":     {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}}}, runnerFactoryApp(), RunnerMarker{For: "admin/z", Kind: runnerOfPerson, ID: "c"}},
-		"a brand's directory":    {Identity{Id: "hanzo-id/ada", Orgs: []schema.OrgRef{{Org: "hanzo-id", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo-id", Kind: runnerOfOrg, ID: "c"}},
-		"no id":                  {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson}},
-		"no owner":               {person, runnerFactoryApp(), RunnerMarker{Kind: runnerOfPerson, ID: "c"}},
-		"a kind there is not":    {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: "all", ID: "c"}},
-		"no orgs at all":         {Identity{Id: "hanzo/ada"}, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
-		"an undeclared scope":    {person, &schema.Application{ClientId: "hanzo-cli", Organization: "hanzo"}, RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
-		"a program":              {Identity{Id: "hanzo/bot", Type: "application", Orgs: person.Orgs}, runnerFactoryApp(), RunnerMarker{For: "hanzo/bot", Kind: runnerOfPerson, ID: "c"}},
-		"a tenant's application": {person, runnerTenantApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
-		"a platform bearer app":  {person, runnerPlatformApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
+		"another person's":              {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/grace", Kind: runnerOfPerson, ID: "c"}},
+		"a member's org":                {person, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
+		"an org not theirs":             {person, runnerFactoryApp(), RunnerMarker{For: "lux", Kind: runnerOfOrg, ID: "c"}},
+		"the reserved org":              {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "admin", Kind: runnerOfOrg, ID: "c"}},
+		"a SuperAdmin's own":            {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}}}, runnerFactoryApp(), RunnerMarker{For: "admin/z", Kind: runnerOfPerson, ID: "c"}},
+		"a SuperAdmin's org they own":   {super, runnerFactoryApp(), RunnerMarker{For: "acme", Kind: runnerOfOrg, ID: "c"}},
+		"a SuperAdmin's brand org":      {Identity{Id: "admin/z", Orgs: []schema.OrgRef{{Org: "admin", Role: "admin"}, {Org: "hanzo", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
+		"a brand's directory":           {Identity{Id: "hanzo-id/ada", Orgs: []schema.OrgRef{{Org: "hanzo-id", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo-id", Kind: runnerOfOrg, ID: "c"}},
+		"a brand they own":              {Identity{Id: "lux/lena", Orgs: []schema.OrgRef{{Org: "lux", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "lux", Kind: runnerOfOrg, ID: "c"}},
+		"the hanzo brand they own":      {Identity{Id: "hanzo/ada", Orgs: []schema.OrgRef{{Org: "hanzo", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzo", Kind: runnerOfOrg, ID: "c"}},
+		"the platform org they own":     {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "platform", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "platform", Kind: runnerOfOrg, ID: "c"}},
+		"the estate's namespace":        {Identity{Id: "acme/ada", Orgs: []schema.OrgRef{{Org: "acme", Role: "owner"}, {Org: "hanzoai", Role: "owner"}}}, runnerFactoryApp(), RunnerMarker{For: "hanzoai", Kind: runnerOfOrg, ID: "c"}},
+		"no id":                         {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson}},
+		"no owner":                      {person, runnerFactoryApp(), RunnerMarker{Kind: runnerOfPerson, ID: "c"}},
+		"a kind there is not":           {person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: "all", ID: "c"}},
+		"no orgs at all":                {Identity{Id: "hanzo/ada"}, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
+		"an application off the list":   {person, runnerOffList(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
+		"a program":                     {Identity{Id: "hanzo/bot", Type: "application", Orgs: person.Orgs}, runnerFactoryApp(), RunnerMarker{For: "hanzo/bot", Kind: runnerOfPerson, ID: "c"}},
+		"a tenant's application":        {person, runnerTenantApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
+		"a platform bearer application": {person, runnerPlatformApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}},
 	} {
 		if _, err := s.SignRunnerToken(tc.id, tc.app, tc.m, time.Minute, now); err == nil {
 			t.Errorf("%s was signed", name)
 		}
+	}
+
+	// an ordinary signer signs no runner's token, whoever asks
+	ordinary, err := NewSignerFromCert(ecCert(t, "cert-hanzo-git"), nil, "https://hanzo.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ordinary.SignRunnerToken(person, runnerFactoryApp(), RunnerMarker{For: "hanzo/ada", Kind: runnerOfPerson, ID: "c"}, time.Minute, now); !errors.Is(err, errReservedRunner) {
+		t.Errorf("an ordinary key signed a runner's token: %v", err)
 	}
 
 	// an impersonation, an actor and an org stepped into do not carry into a credential
@@ -225,45 +269,89 @@ func TestARunnerTokenIsMarkedAndBoundToItsOwner(t *testing.T) {
 	}
 }
 
-// runnerTenantApp declares `runner` and serves the hanzo org, but is a tenant's registration.
+// runnerTenantApp is on the list and serves the hanzo org, but is a tenant's registration.
 func runnerTenantApp() *schema.Application {
 	a := runnerFactoryApp()
 	a.Owner = "acme"
 	return a
 }
 
-// runnerPlatformApp declares `runner` but is one of the platform's own bearers.
+// runnerPlatformApp is on the list but is one of the platform's own bearers.
 func runnerPlatformApp() *schema.Application {
 	a := runnerFactoryApp()
 	a.Platform = true
 	return a
 }
 
-// WHICH APPLICATIONS TAKE A RUNNER CREDENTIAL is one predicate.
+// runnerOffList is a platform application the deployment does not list, which declares
+// `runner` all the same: declaring it makes no application one.
+func runnerOffList() *schema.Application {
+	a := &schema.Application{ClientId: "hanzo-cli", Organization: "hanzo", Scopes: []*schema.ScopeItem{{Name: "runner"}}}
+	a.Owner, a.Name = "admin", "hanzo-cli"
+	return a
+}
+
+// WHICH APPLICATIONS TAKE A RUNNER CREDENTIAL is one predicate: the list the deployment
+// names, narrowed to the platform's own applications that may be asked for tokens.
 func TestRunnerAllowed(t *testing.T) {
+	runnerListed(t)
 	internal := runnerFactoryApp()
 	internal.Name = "hanzo-iam"
 	reserved := runnerFactoryApp()
 	reserved.Organization = "admin"
-	undeclared := runnerFactoryApp()
-	undeclared.Scopes = []*schema.ScopeItem{{Name: "read:repository"}, nil}
+	declares := runnerFactoryApp()
+	declares.Scopes = []*schema.ScopeItem{{Name: "runner"}, {Name: "read:repository"}, nil}
 	noClient := runnerFactoryApp()
 	noClient.ClientId = ""
 	for name, tc := range map[string]struct {
 		app  *schema.Application
 		want bool
 	}{
-		"the Factory's":      {runnerFactoryApp(), true},
-		"nil":                {nil, false},
-		"a tenant's":         {runnerTenantApp(), false},
-		"a platform bearer":  {runnerPlatformApp(), false},
-		"an internal one":    {internal, false},
-		"one serving admin":  {reserved, false},
-		"one declaring none": {undeclared, false},
-		"one with no client": {noClient, false},
+		"the Factory's, declaring nothing": {runnerFactoryApp(), true},
+		"the Factory's, declaring scopes":  {declares, true},
+		"nil":                              {nil, false},
+		"a tenant's":                       {runnerTenantApp(), false},
+		"a platform bearer":                {runnerPlatformApp(), false},
+		"an internal one":                  {internal, false},
+		"one serving admin":                {reserved, false},
+		"one declaring runner, off list":   {runnerOffList(), false},
+		"one with no client":               {noClient, false},
 	} {
 		if got := runnerAllowed(tc.app); got != tc.want {
 			t.Errorf("%s: runnerAllowed = %v, want %v", name, got, tc.want)
 		}
+	}
+	// no list, no application: unset, and empty, take none
+	for name, v := range map[string]string{"unset": "", "blank": "  ", "another": "hanzo-cli"} {
+		t.Setenv(envRunnerApps, v)
+		if runnerAllowed(runnerFactoryApp()) {
+			t.Errorf("the list is %s and the Factory's application still takes runner credentials", name)
+		}
+	}
+}
+
+// WHO MAY ISSUE is the list of applications whose sign-in the deployment names, of the
+// platform's own, and no other.
+func TestRunnerIssuer(t *testing.T) {
+	t.Setenv(envRunnerIssuers, "hanzo-cli, hanzo-web")
+	tenant := runnerOffList()
+	tenant.Owner = "acme"
+	for name, tc := range map[string]struct {
+		app  *schema.Application
+		want bool
+	}{
+		"a listed one":     {runnerOffList(), true},
+		"nil":              {nil, false},
+		"a tenant's":       {tenant, false},
+		"one not listed":   {runnerFactoryApp(), false},
+		"one with no name": {&schema.Application{Owner: "admin"}, false},
+	} {
+		if got := runnerIssuer(tc.app); got != tc.want {
+			t.Errorf("%s: runnerIssuer = %v, want %v", name, got, tc.want)
+		}
+	}
+	t.Setenv(envRunnerIssuers, "")
+	if runnerIssuer(runnerOffList()) {
+		t.Error("with no list, an application issues runner credentials")
 	}
 }

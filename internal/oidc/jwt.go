@@ -243,6 +243,9 @@ type Signer struct {
 	// (signerFor), nil for any other. A token naming read:admin or write:admin
 	// is signed only for it (reserves).
 	platform *schema.Application
+	// runs is set on the runner signer (runnerSigner) alone: the signer of the runner
+	// key signs a runner's access token and nothing else, and nothing else signs one.
+	runs bool
 }
 
 // NewSignerFromCert builds a Signer from a Cert, selecting the algorithm from
@@ -474,7 +477,7 @@ func (s *Signer) signClaims(claims Claims) (string, error) {
 	if s.reserves(claims) {
 		return "", errReservedScope
 	}
-	if claims.runnerMisuse() {
+	if claims.runnerMisuse() || s.runs != claims.isRunner() {
 		return "", errReservedRunner
 	}
 	sudo := claims.sudo()
@@ -501,7 +504,8 @@ var errNoTrail = errors.New("jwt: a SuperAdmin token is signed only where its re
 var errReservedScope = errors.New("jwt: read:admin and write:admin are signed only for the platform's own applications")
 
 // errReservedRunner refuses a token that names the `runner` scope without the marker
-// of a runner credential's exchange, or the marker without exactly that scope.
+// of a runner credential's exchange, or the marker without exactly that scope, or a
+// runner's token from any signer but the runner key's, or any other from it.
 var errReservedRunner = errors.New("jwt: the runner scope is signed only by the exchange of a runner credential")
 
 // reserves reports whether claims name a reserved scope (schema.ReservedScope),
