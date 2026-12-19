@@ -39,6 +39,7 @@ type runnerRig struct {
 	cli     *schema.Application // lists the credentials, issues them
 	web     *schema.Application // confidential, with real grants; issues them
 	console *schema.Application // a platform application that is no issuer
+	keyPEM  string              // the runner key mounted for runnerKid
 }
 
 // runnerPinSecond pins the clock on a whole second: claims are stated in whole seconds, and
@@ -58,9 +59,9 @@ func newRunnerRig(t *testing.T) *runnerRig {
 	runnerExchanges = newBudget(runnerExchangeWindow, runnerExchangesPerCredential)
 	runnerRefusals = newBudget(time.Hour, runnerRefusalsPerCredential)
 	app, db := newServer(t)
-	seedRunnerCert(t, db)
+	mounted := seedRunnerCert(t, db)
 	return &runnerRig{
-		app: app, db: db,
+		app: app, db: db, keyPEM: mounted,
 		factory: seedApp(t, db, appOpts{clientID: "hanzo-git"}),
 		cli:     seedApp(t, db, appOpts{clientID: "hanzo-cli"}),
 		web:     seedApp(t, db, appOpts{clientID: "hanzo-web", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24}),
@@ -69,15 +70,23 @@ func newRunnerRig(t *testing.T) *runnerRig {
 }
 
 // seedRunnerCert declares the runner key and mounts its own material: a key of its own,
-// never the one the published certs share.
-func seedRunnerCert(t *testing.T, db orm.DB) {
+// never the one the published certs share. It returns the mounted PEM.
+func seedRunnerCert(t *testing.T, db orm.DB) string {
 	t.Helper()
-	seedRunnerCertNamed(t, db, runnerKid, "2020-01-01T00:00:00Z")
+	return seedRunnerCertNamed(t, db, runnerKid, "2020-01-01T00:00:00Z")
 }
 
 // seedRunnerCertNamed declares a runner key named name, created at created (RFC 3339: the
-// newest key declared for runnerKeyAge signs), with a key of its own mounted.
-func seedRunnerCertNamed(t *testing.T, db orm.DB, name, created string) {
+// newest key declared for runnerKeyAge signs), with its certificate and a key of its own
+// mounted. It returns the mounted PEM.
+func seedRunnerCertNamed(t *testing.T, db orm.DB, name, created string) string {
+	t.Helper()
+	return seedRunnerCertWith(t, db, name, created, nil)
+}
+
+// seedRunnerCertWith is seedRunnerCertNamed for a cert the test then edits before it is
+// stored, to declare one that is no runner key.
+func seedRunnerCertWith(t *testing.T, db orm.DB, name, created string, edit func(*schema.Cert)) string {
 	t.Helper()
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -86,12 +95,31 @@ func seedRunnerCertNamed(t *testing.T, db orm.DB, name, created string) {
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name, c.Scope, c.Type, c.CryptoAlgorithm = "admin", name, schema.CertRunner, "x509", "RS256"
 	c.CreatedTime = created
-	keyring.Set(name, rsaKeyToPEM(t, k))
+	c.Certificate = selfSignedPEM(t, k)
+	if edit != nil {
+		edit(c)
+	}
+	mounted := rsaKeyToPEM(t, k)
+	keyring.Set(name, mounted)
 	t.Cleanup(func() { keyring.Forget(name) })
 	c.SetId("admin/" + name)
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed the runner cert %s: %v", name, err)
 	}
+	return mounted
+}
+
+// removeRunnerCert ends a runner key as an operator does: its row goes, and its PEM with it.
+func removeRunnerCert(t *testing.T, db orm.DB, name string) {
+	t.Helper()
+	row, err := orm.Get[schema.Cert](db, "admin/"+name)
+	if err != nil {
+		t.Fatalf("load the runner cert %s: %v", name, err)
+	}
+	if err := row.DeleteCtx(tctx()); err != nil {
+		t.Fatalf("remove the runner cert %s: %v", name, err)
+	}
+	keyring.Forget(name)
 }
 
 // person seeds a person of org, an administrator of it when admin is set, and a member of

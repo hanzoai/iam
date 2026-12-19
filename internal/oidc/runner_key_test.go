@@ -4,8 +4,6 @@
 package oidc
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -200,8 +198,10 @@ func TestTheRunnerKeySignsOnlyARunnersToken(t *testing.T) {
 
 // A MISSING RUNNER KEY TAKES DOWN RUNNERS' TOKENS, NEVER IDENTITY, NOR THE CREDENTIALS. With
 // runner credentials listed and no key mounted, a person signs in, a credential is issued
-// and kept, and the exchange and the key address answer 503 "runner key not mounted"; mount
-// a key and the same credential is exchanged. Nothing is signed under a published key.
+// and kept, and the exchange answers 503 "runner key not mounted"; mount a key and the same
+// credential is exchanged. The key address serves the key its row declares whether or not this
+// process mounts the key, so every replica serves one set, and answers 503 only when no runner
+// key is declared. Nothing is signed under a published key.
 func TestNoRunnerKeyMountedTakesDownRunnersOnly(t *testing.T) {
 	r := newRunnerRig(t)
 	alice := r.person(t, "acme", "alice", true, nil)
@@ -225,13 +225,12 @@ func TestNoRunnerKeyMountedTakesDownRunnersOnly(t *testing.T) {
 	if status, got := r.issue(t, r.bearer(t, bob), runnerOwnBody()); status != 200 {
 		t.Fatalf("issuing with the runner key down: %d %v", status, got)
 	}
-	// the exchange and the key address say why not
+	// the exchange says why not; the key address serves the key the row declares
 	if status, got := r.exchange(t, credential, nil); status != 503 || runnerErrorOf(got) != "temporarily_unavailable" || runnerWhyOf(got) != runnerKeyNotMounted {
 		t.Fatalf("exchange with no key = %d %v, want 503 %q", status, got, runnerKeyNotMounted)
 	}
-	resp, body := do(t, r.app, formReqNoBody("GET", PathRunnerKeys))
-	if got := decode(t, body); resp.StatusCode != 503 || runnerWhyOf(got) != runnerKeyNotMounted {
-		t.Fatalf("the key address with no key = %d %v", resp.StatusCode, got)
+	if kids := publishedKids(t, r, PathRunnerKeys); len(kids) != 1 || kids[0] != runnerKid {
+		t.Fatalf("the key address with the key declared and not mounted: %v, want [%s]", kids, runnerKid)
 	}
 	// nothing was signed under a published key
 	for _, kid := range publishedKids(t, r, PathJWKS) {
@@ -239,17 +238,20 @@ func TestNoRunnerKeyMountedTakesDownRunnersOnly(t *testing.T) {
 			t.Error("the JWKS publishes the runner key")
 		}
 	}
-	// a key mounted again is the credential's way back: it was not spent
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring.Set(runnerKid, rsaKeyToPEM(t, k))
+	// the key mounted again is the credential's way back: it was not spent
+	keyring.Set(runnerKid, r.keyPEM)
 	status, tok := r.exchange(t, credential, nil)
 	if status != 200 {
 		t.Fatalf("exchange with the key mounted again: %d %v", status, tok)
 	}
 	r.claims(t, tok["access_token"])
+
+	// no runner key declared: the key address says so
+	removeRunnerCert(t, r.db, runnerKid)
+	resp, body := do(t, r.app, formReqNoBody("GET", PathRunnerKeys))
+	if got := decode(t, body); resp.StatusCode != 503 || runnerWhyOf(got) != runnerKeyNotMounted {
+		t.Fatalf("the key address with no key declared = %d %v", resp.StatusCode, got)
+	}
 
 	// runner credentials off: no list, no readiness question
 	t.Setenv(envRunnerApps, "")
@@ -310,8 +312,8 @@ func TestRunnerKeyRotationEndsTokensAndNotCredentials(t *testing.T) {
 		t.Errorf("the old key no longer verifies what it signed while it is mounted: %v", err)
 	}
 
-	// the old key removed: its tokens end, the credential does not
-	keyring.Forget(runnerKid)
+	// the old key removed, its row and its PEM: its tokens end, the credential does not
+	removeRunnerCert(t, r.db, runnerKid)
 	if _, err := verifyToken(tctx(), r.db, last); err == nil {
 		t.Error("a token of the removed runner key still verifies")
 	}
@@ -380,7 +382,7 @@ func TestARunnerKeyPublishedTooRecentlySignsNothing(t *testing.T) {
 	_, credential := r.held(t, alice, runnerOrgBody("acme"))
 
 	// the aged key is gone and a new one is declared now
-	keyring.Forget(runnerKid)
+	removeRunnerCert(t, r.db, runnerKid)
 	next := "cert-runner-next"
 	seedRunnerCertNamed(t, r.db, next, clock.UTC().Format(time.RFC3339))
 	if kids := publishedKids(t, r, PathRunnerKeys); len(kids) != 1 || kids[0] != next {
@@ -449,5 +451,47 @@ func TestARunnerKeyOfATypeTheFactoryCannotReadIsRefused(t *testing.T) {
 	head, _, err := jwt.NewParser().ParseUnverified(tok["access_token"].(string), &jwt.RegisteredClaims{})
 	if err != nil || head.Header["kid"] != runnerKid {
 		t.Errorf("the token is signed under %v (%v), want %s", head.Header["kid"], err, runnerKid)
+	}
+}
+
+// A RUNNER CERT THAT IS NO RUNNER KEY IS SAID AT BOOT AND IS NEITHER PUBLISHED NOR SIGNED WITH. One that
+// declares no certificate has nothing to publish from, and a mounted key could be swapped under it unseen;
+// one with no creation time, or one that is no time, has nothing to age from, so it would never sign. Both
+// are named when IAM starts, so a deployment that seeds its key one of these ways learns why runners fail.
+func TestARunnerCertThatIsNoRunnerKeyIsSaidAndSignsNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*schema.Cert)
+		want string
+	}{
+		"no certificate":                  {func(c *schema.Cert) { c.Certificate = "" }, "no certificate"},
+		"no creation time":                {func(c *schema.Cert) { c.CreatedTime = "" }, "creation time"},
+		"a creation time that is no time": {func(c *schema.Cert) { c.CreatedTime = "yesterday" }, "creation time"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunnerRig(t)
+			alice := r.person(t, "acme", "alice", true, nil)
+			_, credential := r.held(t, alice, runnerOrgBody("acme"))
+			if err := RunnerReady(tctx(), r.db); err != nil {
+				t.Fatalf("readiness with the aged key = %v", err)
+			}
+
+			// the aged key gives way to one declared the way a seed or an operator declares it
+			keyring.Forget(runnerKid)
+			bad := "cert-runner-next"
+			seedRunnerCertWith(t, r.db, bad, "2020-01-01T00:00:00Z", tc.edit)
+
+			if err := RunnerReady(tctx(), r.db); err == nil || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("readiness = %v, want it to name %s and say %q", err, bad, tc.want)
+			}
+			for _, kid := range publishedKids(t, r, PathRunnerKeys) {
+				if kid == bad {
+					t.Errorf("the key set publishes %s", bad)
+				}
+			}
+			status, got := r.exchange(t, credential, nil)
+			if status != 503 || got["access_token"] != nil {
+				t.Errorf("exchange with no runner key but %s: %d %v", bad, status, got)
+			}
+		})
 	}
 }
