@@ -52,6 +52,10 @@ const (
 	// auth.md `agent_auth.identity_endpoint`, agent.go). Under the OAuth subtree
 	// because it is a protocol endpoint named by that profile, like token or device.
 	PathAgentIdentity = "/v1/iam/oauth/agent/identity"
+	// PathCredentials is where a person asks for a runner credential, and under it
+	// (`/<id>`) where one is ended (runner_credential.go). The credential is
+	// exchanged at the token endpoint, which is why it is no OAuth subtree.
+	PathCredentials = "/v1/iam/credentials"
 )
 
 // CodeLoginRequired is the STABLE machine-readable reason for "this needs a
@@ -183,6 +187,11 @@ func Route(r *zip.Group, db orm.DB) {
 	// person it acts for, that person approves on the device page above, and the
 	// agent's poll and its later exchanges ride the token endpoint (agent.go).
 	routeAgent(r.Group(""), db)
+
+	// Runner credentials: a person asks for one for themselves or for an org they own,
+	// and ends it; its holder exchanges it at the token endpoint (runner_credential.go).
+	// Each request authenticates by the bearer it carries.
+	routeCredentials(r.Group(""), db)
 
 	// The confidential-client "act on behalf of a user" primitive (the console +
 	// keyless-AI proxies mint their forwarded bearer here). Authenticates the

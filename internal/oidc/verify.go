@@ -47,6 +47,12 @@ var errNotBearer = errors.New("verify: not an access token")
 // and IAM resolves authority from the row, so it would be their SuperAdmin too.
 var errConfined = errors.New("verify: a confined token is not a bearer here")
 
+// errRunnerBearer refuses a runner credential's access token as a bearer. It is the
+// Factory's, minted for its runner protocol, and held by a process that runs
+// strangers' jobs: read as the person it names it would be their whole account, and
+// IAM resolves authority from the row.
+var errRunnerBearer = errors.New("verify: a runner token is not a bearer here")
+
 // errStoreUnavailable marks a database/store failure while resolving a signing
 // key during token verification, so callers like introspection can return 503
 // instead of misreporting a valid token as inactive/revoked.
@@ -67,6 +73,9 @@ func verifyBearer(ctx context.Context, db orm.DB, tokenStr string) (*Claims, err
 	}
 	if schema.Confined(claims.Scope) {
 		return nil, errConfined
+	}
+	if claims.isRunner() {
+		return nil, errRunnerBearer
 	}
 	// A token its subject's account voided (schema.User.Voids) speaks for authority
 	// that account no longer holds: it was demoted or removed after the token was

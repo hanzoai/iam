@@ -168,6 +168,11 @@ type Claims struct {
 	// as fresh as the token's lifetime and no fresher. A payment authorization
 	// wants its own signature, not this.
 	Wallets []schema.WalletRef `json:"wallets,omitempty"`
+	// Runner marks the access token the runner-credential exchange mints (runner.go) and
+	// no other: the person or the org the credential is for, and the credential's id. A
+	// relying party that runs jobs reads this claim, never the `runner` scope, which a
+	// client may ask for.
+	Runner *RunnerMarker `json:"hanzo_runner,omitempty"`
 	// DID is the account's decentralized identifier, `did:lux:<subject>`,
 	// derived from `sub` (schema.DID) rather than stored beside it. It is
 	// present on every user token — deriving it needs no registry, and a
@@ -469,6 +474,9 @@ func (s *Signer) signClaims(claims Claims) (string, error) {
 	if s.reserves(claims) {
 		return "", errReservedScope
 	}
+	if claims.runnerMisuse() {
+		return "", errReservedRunner
+	}
 	sudo := claims.sudo()
 	if sudo && s.trail == nil {
 		return "", errNoTrail
@@ -491,6 +499,10 @@ var errNoTrail = errors.New("jwt: a SuperAdmin token is signed only where its re
 // errReservedScope refuses a token naming read:admin or write:admin for any
 // party but the platform application its Signer was built for.
 var errReservedScope = errors.New("jwt: read:admin and write:admin are signed only for the platform's own applications")
+
+// errReservedRunner refuses a token that names the `runner` scope without the marker
+// of a runner credential's exchange, or the marker without exactly that scope.
+var errReservedRunner = errors.New("jwt: the runner scope is signed only by the exchange of a runner credential")
 
 // reserves reports whether claims name a reserved scope (schema.ReservedScope),
 // read as every resource server reads the claim (RFC 9068 §2.2.3: scopes

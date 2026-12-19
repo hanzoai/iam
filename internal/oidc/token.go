@@ -149,12 +149,16 @@ func tokenHandler(db orm.DB) zip.Handler {
 		case grantTypeTokenExchange:
 			return tokenExchangeGrant(c, db)
 		case grantTypeAssertion:
-			// Two issuers of a jwt-bearer assertion: IAM itself, for an agent it
-			// registered (agent.go), and a cluster or CI that vouches for a workload.
-			// The assertion says which; anything that is not IAM's own agent
-			// assertion is the workload grant's, exactly as before.
+			// Three issuers of a jwt-bearer assertion: IAM itself, for an agent it
+			// registered (agent.go) and for a runner credential it issued
+			// (runner_credential.go), and a cluster or CI that vouches for a workload.
+			// The assertion says which; anything that is not IAM's own is the workload
+			// grant's, exactly as before.
 			if agentAssertion(c) {
 				return agentAssertionGrant(c, db)
+			}
+			if runnerAssertion(c) {
+				return runnerAssertionGrant(c, db)
 			}
 			return workloadGrant(c, db)
 		case deviceGrant:
@@ -978,6 +982,9 @@ func mintError(c *zip.Ctx, err error) error {
 	}
 	if errors.Is(err, errReservedScope) {
 		return tokenError(c, 400, "invalid_scope", "read:admin and write:admin are granted only to the platform's own applications")
+	}
+	if errors.Is(err, errReservedRunner) {
+		return tokenError(c, 400, "invalid_scope", "the runner scope is granted only by the exchange of a runner credential")
 	}
 	return tokenError(c, 500, "server_error", "")
 }
