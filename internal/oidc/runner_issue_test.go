@@ -20,13 +20,16 @@ import (
 // Who holds a credential is listed to them, and who may ask for one is the person who just
 // signed in through an application the deployment names.
 
-// signedIn is a password sign-in of u at the web application, as its people make it: the
-// access token and the refresh token the grant yielded.
+// signedIn is a sign-in of u at the web application, as its people make it: a code minted at
+// the moment of the sign-in and redeemed, which yields the access token and the refresh token.
 func (r *runnerRig) signedIn(t *testing.T, u *schema.User) (access, refresh string) {
 	t.Helper()
-	resp, tok := postToken(t, r.app, url.Values{
-		"grant_type": {"password"}, "client_id": {"hanzo-web"}, "client_secret": {"s3cret"},
-		"username": {u.Email}, "password": {"pw"}, "scope": {"openid"},
+	code, err := MintFor(tctx(), r.db, r.web, u.Owner+"/"+u.Name, Mint{Type: "code", RedirectUri: testRedirect, Scope: "openid", AuthTime: nowFunc().Unix()})
+	if err != nil || code == "" {
+		t.Fatalf("mint a code for %s: %q %v", u.Email, code, err)
+	}
+	resp, tok := exchangeCode(t, r.app, url.Values{
+		"code": {code}, "client_id": {"hanzo-web"}, "client_secret": {"s3cret"}, "redirect_uri": {testRedirect},
 	})
 	access, _ = tok["access_token"].(string)
 	refresh, _ = tok["refresh_token"].(string)

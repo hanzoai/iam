@@ -293,23 +293,26 @@ func TestRunnerKeyRotationEndsTokensAndNotCredentials(t *testing.T) {
 		t.Fatalf("the key set after the new key: %v", kids)
 	}
 	// published at once, signed with only when it has aged
+	last := oldToken
 	for _, wait := range []time.Duration{time.Minute, runnerKeyAge - time.Minute - time.Second} {
 		*clock = clock.Add(wait)
-		if kid, _ := signedBy(); kid != runnerKid {
+		kid, access := signedBy()
+		if kid != runnerKid {
 			t.Fatalf("the new key signed before it had been published for %v: kid %q", runnerKeyAge, kid)
 		}
+		last = access
 	}
 	*clock = clock.Add(time.Second)
 	if kid, _ := signedBy(); kid != next {
 		t.Fatalf("the new key has been published for %v and does not sign: kid %q", runnerKeyAge, kid)
 	}
-	if _, err := verifyToken(tctx(), r.db, oldToken); err != nil {
+	if _, err := verifyToken(tctx(), r.db, last); err != nil {
 		t.Errorf("the old key no longer verifies what it signed while it is mounted: %v", err)
 	}
 
 	// the old key removed: its tokens end, the credential does not
 	keyring.Forget(runnerKid)
-	if _, err := verifyToken(tctx(), r.db, oldToken); err == nil {
+	if _, err := verifyToken(tctx(), r.db, last); err == nil {
 		t.Error("a token of the removed runner key still verifies")
 	}
 	if kid, _ := signedBy(); kid != next {
@@ -317,7 +320,8 @@ func TestRunnerKeyRotationEndsTokensAndNotCredentials(t *testing.T) {
 	}
 }
 
-// WHICH KEY SIGNS is one rule: the newest of those published for runnerKeyAge, else the oldest.
+// WHICH KEY SIGNS is one rule: the newest of those published for runnerKeyAge, and none when no key
+// has been.
 func TestWhichRunnerKeySigns(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	key := func(name string, age time.Duration) *schema.Cert {
@@ -335,17 +339,20 @@ func TestWhichRunnerKeySigns(t *testing.T) {
 	}{
 		"none":                              {nil, ""},
 		"none holds a key":                  {[]*schema.Cert{keyless}, ""},
-		"one, new":                          {[]*schema.Cert{key("a", time.Second)}, "a"},
+		"one, new":                          {[]*schema.Cert{key("a", time.Second)}, ""},
+		"one, a second short of the age":    {[]*schema.Cert{key("a", runnerKeyAge-time.Second)}, ""},
+		"one, at the age":                   {[]*schema.Cert{key("a", runnerKeyAge)}, "a"},
 		"one, aged":                         {[]*schema.Cert{key("a", 48*time.Hour)}, "a"},
 		"an aged one and a new one":         {[]*schema.Cert{key("a", 48*time.Hour), key("b", time.Minute)}, "a"},
 		"a new one and an aged one":         {[]*schema.Cert{key("b", time.Minute), key("a", 48*time.Hour)}, "a"},
 		"two aged ones":                     {[]*schema.Cert{key("a", 48*time.Hour), key("b", 24*time.Hour)}, "b"},
 		"the new key at the age":            {[]*schema.Cert{key("a", 48*time.Hour), key("b", runnerKeyAge)}, "b"},
 		"the new key a second short of it":  {[]*schema.Cert{key("a", 48*time.Hour), key("b", runnerKeyAge-time.Second)}, "a"},
-		"two new ones":                      {[]*schema.Cert{key("b", time.Minute), key("a", time.Hour/4)}, "a"},
-		"a keyless aged one and a new one":  {[]*schema.Cert{keyless, key("b", time.Minute)}, "b"},
+		"two new ones":                      {[]*schema.Cert{key("b", time.Minute), key("a", runnerKeyAge/2)}, ""},
+		"a keyless aged one and a new one":  {[]*schema.Cert{keyless, key("b", time.Minute)}, ""},
+		"one that has no date":              {[]*schema.Cert{odd}, ""},
 		"one that has no date, and an aged": {[]*schema.Cert{odd, key("a", 48*time.Hour)}, "a"},
-		"one that has no date, and a new":   {[]*schema.Cert{odd, key("b", time.Minute)}, "b"},
+		"one that has no date, and a new":   {[]*schema.Cert{odd, key("b", time.Minute)}, ""},
 		"two of one age, the name decides":  {[]*schema.Cert{key("a", 48*time.Hour), key("b", 48*time.Hour)}, "b"},
 		"the same in the other order":       {[]*schema.Cert{key("b", 48*time.Hour), key("a", 48*time.Hour)}, "b"},
 	} {
@@ -356,6 +363,44 @@ func TestWhichRunnerKeySigns(t *testing.T) {
 		case tc.want != "" && (got == nil || got.Name != tc.want):
 			t.Errorf("%s: %v signs, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// A RUNNER KEY PUBLISHED TOO RECENTLY SIGNS NOTHING, THE FIRST ONE INCLUDED. The Factory trusts a key set it
+// holds for 5 minutes and one it cannot read for 5 more, so a key signs only after fifteen minutes of being
+// published; with no key that old the exchange says so, 503, and signs under no other key. The key is in the
+// key set from the moment it is declared, and signs on the minute it has aged.
+func TestARunnerKeyPublishedTooRecentlySignsNothing(t *testing.T) {
+	if runnerKeyAge < 15*time.Minute {
+		t.Fatalf("runnerKeyAge is %v: the Factory trusts a runner key set for 10 minutes and IAM must wait longer", runnerKeyAge)
+	}
+	r := newRunnerRig(t)
+	clock := runnerPinSecond(t)
+	alice := r.person(t, "acme", "alice", true, nil)
+	_, credential := r.held(t, alice, runnerOrgBody("acme"))
+
+	// the aged key is gone and a new one is declared now
+	keyring.Forget(runnerKid)
+	next := "cert-runner-next"
+	seedRunnerCertNamed(t, r.db, next, clock.UTC().Format(time.RFC3339))
+	if kids := publishedKids(t, r, PathRunnerKeys); len(kids) != 1 || kids[0] != next {
+		t.Fatalf("the key set after the new key is declared: %v", kids)
+	}
+	for _, wait := range []time.Duration{0, runnerKeyAge - time.Second} {
+		*clock = clock.Add(wait)
+		status, got := r.exchange(t, credential, nil)
+		if status != 503 || runnerErrorOf(got) != "temporarily_unavailable" || runnerWhyOf(got) != runnerKeyAging || got["access_token"] != nil {
+			t.Fatalf("exchange with a key not yet published for %v, at %v: %d %v", runnerKeyAge, wait, status, got)
+		}
+	}
+	*clock = clock.Add(time.Second)
+	status, tok := r.exchange(t, credential, nil)
+	if status != 200 {
+		t.Fatalf("exchange with the key published for %v: %d %v", runnerKeyAge, status, tok)
+	}
+	head, _, err := jwt.NewParser().ParseUnverified(tok["access_token"].(string), &jwt.RegisteredClaims{})
+	if err != nil || head.Header["kid"] != next {
+		t.Errorf("the token is signed under %v (%v), want %s", head.Header["kid"], err, next)
 	}
 }
 

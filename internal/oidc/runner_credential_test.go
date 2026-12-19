@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -514,6 +515,9 @@ func TestRunnerCredentialIsRefused(t *testing.T) {
 		// runner is its own person's or org's, and the platform's staff share no identity
 		"a brand the person administers":         {r.bearer(t, lena), runnerOrgBody("lux"), 200, "", ""},
 		"the estate's namespace the person owns": {r.bearer(t, estate), runnerOrgBody("hanzoai"), 200, "", ""},
+		// and holds it for that org: the platform's authority is never carried in a person's own runner
+		"a brand's administrator, for themselves":      {r.bearer(t, lena), runnerOwnBody(), 403, "access_denied", denied},
+		"the estate's namespace owner, for themselves": {r.bearer(t, estate), runnerOwnBody(), 403, "access_denied", denied},
 	} {
 		status, got := r.issue(t, tc.bearer, tc.body)
 		if status != tc.status || runnerErrorOf(got) != tc.code || (tc.why != "" && runnerWhyOf(got) != tc.why) {
@@ -775,19 +779,24 @@ func TestRunnerCredentialIsRevoked(t *testing.T) {
 	if row == nil || !row.Revoked || row.RevokedBy != "hanzo/bob" || row.RevokedTime == "" {
 		t.Errorf("row %+v", row)
 	}
-	if rows := r.audit(t, schema.ActionRunnerRevoke); len(rows) != 1 || rows[0].User != "hanzo/bob" || rows[0].Organization != "acme" {
+	// one revocation for each credential ended, by the person who ended it; ending one that was
+	// ended already writes nothing
+	rows := r.audit(t, schema.ActionRunnerRevoke)
+	byBob := slices.IndexFunc(rows, func(row *schema.AuditLog) bool { return row.User == "hanzo/bob" && row.Organization == "acme" })
+	byAlice := slices.IndexFunc(rows, func(row *schema.AuditLog) bool { return row.User == "acme/alice" })
+	if len(rows) != 2 || byBob < 0 || byAlice < 0 {
 		t.Errorf("revocations on the trail: %+v", rows)
 	}
-	// the refusal of a known credential is on the trail beside the exchange it followed
+	// the refusal of a known credential is on the trail beside the exchanges it followed
 	refusals := 0
-	rows := r.audit(t, schema.ActionRunnerExchange)
+	rows = r.audit(t, schema.ActionRunnerExchange)
 	for _, row := range rows {
 		if row.StatusCode == 400 {
 			refusals++
 		}
 	}
-	if len(rows) != 2 || refusals != 1 {
-		t.Errorf("exchanges on the trail: %d rows, %d refused", len(rows), refusals)
+	if len(rows) != 3 || refusals != 1 {
+		t.Errorf("exchanges on the trail: %d rows, %d refused, want the two served and the one refused", len(rows), refusals)
 	}
 
 	// a person's own credential is ended by that person, or by a SuperAdmin, and by no
@@ -819,6 +828,7 @@ func TestRunnerCredentialEndsWithItsPerson(t *testing.T) {
 		why  string
 	}{
 		"the person stopped owning the org": {func(t *testing.T, r *runnerRig, u *schema.User) {
+			r.person(t, "hanzo", "ben", false, map[string]string{"acme": store.RoleOwner}) // an org keeps an owner
 			if _, err := store.DeleteMembership(tctx(), r.db, u.Owner+"/"+u.Name, "acme"); err != nil {
 				t.Fatal(err)
 			}
@@ -913,6 +923,17 @@ func TestRunnerCredentialIsNeverASuperAdmins(t *testing.T) {
 	_, credential = r.plant(t, bob, runnerOfOrg, "lux")
 	if status, got := r.exchange(t, credential, nil); status != 200 {
 		t.Errorf("a brand org the person owns: %d %v", status, got)
+	}
+	// an administrator of a brand holds the brand's credential and none for themselves, though a row
+	// that outlived the rule stands: it is refused at the exchange, and the brand's is not
+	lena := r.person(t, "lux", "lena", true, nil)
+	_, credential = r.plant(t, lena, runnerOfPerson, subjectOf(lena))
+	if status, got := r.exchange(t, credential, nil); status != 400 || runnerWhyOf(got) != "the person may no longer hold the credential for its owner" || got["access_token"] != nil {
+		t.Errorf("a brand administrator's own: %d %v", status, got)
+	}
+	_, credential = r.plant(t, lena, runnerOfOrg, "lux")
+	if status, got := r.exchange(t, credential, nil); status != 200 {
+		t.Errorf("a brand administrator's credential for the brand: %d %v", status, got)
 	}
 	// the control: the same planting for an org they own is exchanged
 	acme := r.person(t, "hanzo", "ann", false, map[string]string{"acme": store.RoleOwner})
