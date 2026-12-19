@@ -156,7 +156,10 @@ joined by `~`, current first). Five rules sit on top of it:
 - **auth_time moves only on a proof.** `sessions.Open(..., proved)`: a credential
   shown again for a held person restamps their session's auth_time (same sid); a
   resume (`resumeGrant`) does not, so a resume cannot launder an old sign-in past
-  max_age or prompt=login.
+  max_age or prompt=login. No cookie is stamped with the moment it is minted
+  (`sessions.Issue` leaves auth_time as given, zero meaning not proved), and a session
+  opened from a code at `POST /v1/iam/signin` carries the code's own auth_time
+  (`sessions.Set(..., authTime)`), so that path cannot make a stale sign-in fresh.
 - **Switch:** `PUT /v1/iam/accounts {"current":"<sub>"}` moves an account already
   signed in here to the front (`sessions.Switch`, same sid and auth_time) and
   answers the list. Same-origin JSON only (`Forgeable`, checked before the lookup,
@@ -2186,9 +2189,14 @@ What a runner of the Factory (git.hanzo.ai) holds in place of a shared account
            → {"id":"rcr_…","credential":"<assertion>","expires":"<RFC 3339>"}   (shown once)
     GET    /v1/iam/credentials   same bearer
            → {"credentials":[{id,kind,for,name,client,by,created,expires,used?,status}]}
-             the caller's own and those of the orgs they own or administer, newest first,
-             at most 200; status live | revoked | expired; never the credential
-    DELETE /v1/iam/credentials/<id>   → 204 (also when already ended), 404 when unknown or not yours
+             the caller's own and those of the orgs they own or administer: every live one
+             first (never cut off), then the ended ones (revoked | expired), each newest
+             first, at most 200 of them, and "next" (the id of the last) when more remain;
+             GET …/credentials?after=<next> reads on through the ended ones only;
+             status live | revoked | expired; never the credential
+    DELETE /v1/iam/credentials/<id>   → 204 (also when already ended), 404 when unknown or not yours;
+           ending another person's (an org's administrator, a SuperAdmin) takes a sign-in
+           within 10 minutes like an issue, ending your own does not
     POST   /v1/iam/oauth/token  grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
            assertion=<credential>  [resource=hanzo-git  scope=runner  lifetime=<seconds>]
            → access_token, token_type Bearer, expires_in, scope runner      (no client authentication)
@@ -2210,9 +2218,15 @@ alone) and signs nothing else from it, and `parseToken` verifies a token carryin
 marker or the scope only under that key and that key only for such a token. Every other
 verifier in the estate checks a signature against the public JWKS, where the key is
 not, so the token is nobody's bearer but the Factory's, which reads
-`GET /v1/iam/oauth/runner/keys` (`PathRunnerKeys`) and demands the marker. The newest mounted
-runner key signs, every one is served (add before signing; keep until what it signed
-expires, 12 minutes). Provisioned like every signing key: the Cert row, and a PEM named
+`GET /v1/iam/oauth/runner/keys` (`PathRunnerKeys`, `Cache-Control: no-store`) and demands
+the marker. Every mounted runner key is served at once; the one that signs is the newest
+declared at least `runnerKeyAge` (jwksTTL + 5 minutes = 20) ago, else the oldest mounted
+(`signingRunnerCert`), so a new key is read by every reader before a token under it exists,
+and a deployment with one key signs with it at once. Declare the new key, wait, and remove
+the old one once what it signed has expired (12 minutes). The key is RSA or EC: the edge
+verifier the Factory runs reads no other type, so `runnerCerts` ignores a runner cert of
+another type (ML-DSA) and `RunnerReady` names it in the loud report at boot (runner
+credentials are down, identity serves, as for a missing key). Provisioned like every signing key: the Cert row, and a PEM named
 `cert-runner` in the `$IAM_SIGNING_KEYS` mount, projected from Hanzo KMS by KMSSecret; the KMS
 path is the deployment's (`<org>/internal`), never a value here. None mounted takes down
 runners and never identity: the process boots and serves, `server.RequireSigning` prints
@@ -2244,13 +2258,18 @@ minutes ahead and never past the credential's own, and `lifetime` only shortens 
 exchange, from the person's rows and never from claims in the bearer that asked:
 - never a SuperAdmin's: a person whose home org is reserved (`policy.IsReservedOrg`,
   owner `admin`) holds none, for themselves or for any org; a SuperAdmin's reach into an
-  org is not membership in it;
+  org is not membership in it. A platform org's admin who is not a SuperAdmin (home org
+  `hanzo`, `lux`, … with `isAdmin`) is a named person like any other;
 - for themselves (the token's `orgs` less any reserved org), or for an org they own or
   administer in IAM's tenancy (`policy.Claims.OrgAdmin`: a membership that opens the org
   with a role that writes);
-- never an org the platform runs (`policy.IsPlatformOrg`: a reserved org, a brand, a
-  brand's directory, the estate's own namespaces). A person of a brand org holds a person's
-  credential and no org's.
+- an org the platform runs (a brand, `platform`, the estate's own namespaces: `policy.IsPlatformOrg`)
+  is held the same way by the named people who own or administer it there, because every
+  runner bills and attributes to its own person or org and the platform's staff are no
+  exception: a plain member of it holds a person's credential and no org's (`opens` needs a role
+  that writes). A reserved org (`policy.IsReservedOrg`) and a brand's directory
+  (`policy.IsDirectory`) have no runner: the first is a SuperAdmin's reach, the second no one's
+  tenant.
 
 **Who may ask.** The bearer is the person's own sign-in through a platform application
 (owner `admin`/`built-in`, never a tenant's registration or dynamic client), not a
@@ -2260,11 +2279,21 @@ most deliberate act of a sign-in and is held to more: the application must be on
 `IAM_RUNNER_ISSUERS`, and the grant behind the token must record a sign-in within 10
 minutes (`runnerRecent`). Otherwise 401 `insufficient_user_authentication` with
 `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="600"` (RFC 9470).
-`Token.AuthTime` (unix seconds) is stamped by the password grant and by the login that
-proves a credential (the code carries it: `Mint.AuthTime`), carried unchanged across refresh
-rotation (a refresh never renews a sign-in), inherited by a session-answered code from the
-sign-in the session records, and absent (0, never recent) for an impersonation, a device
-approval and a program's grant.
+`Token.AuthTime` (unix seconds) is stamped by the password grant, by the login that
+proves a credential and by a wallet sign-in (the code carries it: `Mint.AuthTime`), carried
+unchanged across refresh rotation (a refresh never renews a sign-in), inherited by a
+session-answered code from the sign-in the session records, and absent (0, never recent)
+for an impersonation, a device approval and a program's grant. **A session carries the
+sign-in it records and never the moment it was minted**: `sessions.Issue` stamps no
+auth_time, `sessions.Set` takes the one it is given (`POST /v1/iam/signin` passes the
+redeemed code's `Token.AuthTime`; it presents no credential and no client, so it can only
+move a sign-in, never renew one), and `sessions.Open` stamps now only when the person just
+presented a credential. Zero means not proved to every reader (`freshEnough`, `demand.met`,
+`signedInRecently`), so no round of silent codes and `/signin` makes a stale sign-in recent
+to `max_age`, `prompt=login` or a runner credential. Ending another person's credential
+asks the same recency (the person who issued it ends it at any age). A wallet-only person
+signs in with the wallet signature, which is recorded as their sign-in time like a
+password's.
 
 **The credential** is an assertion IAM signs (`typ runner-credential+jwt`, `iss`/`aud`
 the issuer, `sub` the id, `client_id`, `exp` = ttl, 1 minute to 168 hours, default 24h)
@@ -2276,7 +2305,12 @@ issued (`passwordChangedSince`: a password change sets `LastChangePasswordTime` 
 not void, so the exchange asks it), a person who stopped owning the org, an org that
 became one the platform runs, or an application that left `IAM_RUNNER_APPS` ends it at its
 next exchange; tokens already minted live out their 12 minutes. The assertion is read from
-the form body only. Deleting an account removes the credentials it issued
+the form body only. **The assertion is signed under the application's own published cert, not
+the runner key** (so a rotation ends tokens and no credential): shown to a service that
+verifies against the public JWKS it verifies as a signature, and reads as `sub=rcr_…`,
+`typ runner-credential+jwt`, no `tokenType`, no `orgs`, no `owner`, so no verifier of IAM's
+own takes it as a bearer and nothing the estate authorizes by claims holds for it; what it
+is good for is the jwt-bearer exchange, which re-reads the row. Deleting an account removes the credentials it issued
 (`store.ForgetCredentials`), deleting an org the ones acting for it (`orgRows`). A person
 holds 30 issues an hour and 50 live; a credential exchanges 30 times a minute. The rates
 are held in memory by each replica, so n replicas allow n times as many; the live cap is
