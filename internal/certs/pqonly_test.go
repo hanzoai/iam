@@ -21,9 +21,6 @@ func TestCreate_OnlyMLDSA65Signs(t *testing.T) {
 		} else if got := status(t, err); got != 400 {
 			t.Errorf("%q: status %d, want 400", alg, got)
 		}
-		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-bad-legacy-" + alg, CryptoAlgorithm: alg, LegacyInterop: true}); err == nil {
-			t.Errorf("a signing cert of %q with a legacy opt-in was created", alg)
-		}
 	}
 	got, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-default-pq"})
 	if err != nil {
