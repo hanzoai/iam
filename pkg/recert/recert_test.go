@@ -230,14 +230,14 @@ func TestRecertReadsEveryPage(t *testing.T) {
 	mount(t, db, "cert-lux-pq")
 	const n = 2*recertPage + 37
 	for i := 0; i < n; i++ {
-		seedApp(t, db, "bulk", fmt.Sprintf("client-%05d", i), "cert-hanzo")
+		seedApp(t, db, "hanzo", fmt.Sprintf("client-%05d", i), "cert-hanzo")
 	}
 	out, err := run(db, true)
 	if err != nil {
 		t.Fatalf("recert: %v\n%s", err, out)
 	}
 	for _, i := range []int{0, recertPage - 1, recertPage, 2 * recertPage, n - 1} {
-		if got := certOf(t, db, "bulk", fmt.Sprintf("client-%05d", i)); got != "cert-hanzo-pq" {
+		if got := certOf(t, db, "hanzo", fmt.Sprintf("client-%05d", i)); got != "cert-hanzo-pq" {
 			t.Errorf("client %d signs with %s", i, got)
 		}
 	}
