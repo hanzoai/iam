@@ -211,7 +211,8 @@ func TestRecertReadsEveryPage(t *testing.T) {
 	for i := 0; i < n; i++ {
 		seedApp(t, db, "bulk", fmt.Sprintf("client-%05d", i), "cert-hanzo")
 	}
-	if out, err := run(db, true); err != nil {
+	out, err := run(db, true)
+	if err != nil {
 		t.Fatalf("recert: %v\n%s", err, out)
 	}
 	for _, i := range []int{0, recertPage - 1, recertPage, 2 * recertPage, n - 1} {
