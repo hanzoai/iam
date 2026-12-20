@@ -2211,7 +2211,10 @@ What arrives from OUTSIDE is read under the provider's own algorithms and is nev
 re-issued: an upstream provider's id_token (`upstreamAlgs`), a cluster or CI assertion
 (`clusterAlgs`). The Docker registry token (`internal/registry`) is a credential written
 for upstream Docker Distribution, which verifies RS256 against libtrust RSA key ids; its
-key is `REGISTRY_SIGNING_KEY`, not an OIDC Cert.
+key is `REGISTRY_SIGNING_KEY`, not an OIDC Cert. It is an RSA key made for the registry alone: no IAM
+verifier accepts it (`acceptedAlgs`), the JWKS never carries it, and no key that was ever an OIDC cert's
+belongs here. A registry key that was injected from the old OIDC key for continuity is replaced, with
+the registry's own trust bundle (`ROOTCERTBUNDLE`, the libtrust key id), on the day the RSA certs are deleted.
 
 ## Tenant certs — an organization signs with its own key, under its own issuer
 
