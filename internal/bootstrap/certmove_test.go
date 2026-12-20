@@ -94,3 +94,19 @@ func TestUpsertApplication_aDocumentMayGiveANonSigningApplicationASigningCert(t 
 		t.Fatalf("the move did not land: %+v", a)
 	}
 }
+
+// A new application that states no cert is born on the organization's ML-DSA-65 twin:
+// the classical cert cannot sign here.
+func TestUpsertApplication_aNewApplicationIsBornOnTheTwin(t *testing.T) {
+	app, db := boot(t)
+	for _, org := range []string{"hanzo", "lux", "zoo"} {
+		name := org + "-born"
+		if st, m := post(t, app, "/v1/iam/admin/applications/upsert", svcToken,
+			`{"organization":"`+org+`","name":"`+name+`","clientId":"`+name+`","grantTypes":["client_credentials"]}`); st != 200 {
+			t.Fatalf("%s: status=%d body=%v", org, st, m)
+		}
+		if a, _ := store.GetApplicationByName(context.Background(), db, "admin", name); a == nil || a.Cert != "cert-"+org+"-pq" {
+			t.Fatalf("%s: born on %+v", org, a)
+		}
+	}
+}

@@ -169,9 +169,6 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply bool) error {
 	return nil
 }
 
-// twinOf is the ML-DSA-65 cert name that replaces a platform cert.
-func twinOf(name string) string { return strings.TrimSuffix(name, "-mldsa65") + "-pq" }
-
 // recertPage is how many rows one read walks.
 const recertPage = 500
 
@@ -228,7 +225,7 @@ func recertMoves(ctx context.Context, db orm.DB) (map[string]string, error) {
 		if isPQ(c) {
 			continue
 		}
-		if twin := platform[twinOf(name)]; twin != nil && isPQ(twin) {
+		if twin := platform[oidc.Twin(name)]; twin != nil && isPQ(twin) {
 			moves[name] = twin.Name
 		}
 	}

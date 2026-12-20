@@ -675,3 +675,38 @@ func TestSeed_AReservedOrgAppIsNeverShared(t *testing.T) {
 		})
 	}
 }
+
+// A row seeded before its key was generated holds no public key, and the seed never touches
+// a row again; the document gives it one, once, and a pinned key is not replaced.
+func TestSeed_AnUnpinnedCertTakesTheKeyTheDocumentDeclares(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	apply := func(pub string) {
+		t.Helper()
+		if _, err := Apply(ctx, db, &initData{Certs: []*schema.Cert{
+			{Owner: "admin", Name: "cert-hanzo-pq", Type: "jwk", CryptoAlgorithm: "ML-DSA-65", Certificate: pub},
+		}}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+	pinned := func() string {
+		t.Helper()
+		c, err := orm.Get[schema.Cert](db, "admin/cert-hanzo-pq")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Certificate
+	}
+	apply("")
+	if got := pinned(); got != "" {
+		t.Fatalf("seeded with no key, holds %q", got)
+	}
+	apply("first")
+	if got := pinned(); got != "first" {
+		t.Fatalf("the declared key did not pin: %q", got)
+	}
+	apply("second")
+	if got := pinned(); got != "first" {
+		t.Fatalf("a pinned key was replaced: %q", got)
+	}
+}

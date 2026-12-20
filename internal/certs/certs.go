@@ -294,6 +294,19 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 	if err != nil {
 		return nil, mapErr(err)
 	}
+	// An application that names a cert has nothing to sign with once the row is gone, and
+	// answers 500 at its token endpoint. The row stays while one does: an organization's
+	// own cert is named by its own applications, a platform cert by any.
+	apps, err := orm.TypedQuery[schema.Application](h.db).Filter("Cert=", in.Name).GetAll(ctx)
+	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+		return nil, zip.ErrInternal(err.Error())
+	}
+	for _, a := range apps {
+		if a == nil || (cert.Tenant() && a.Owner != in.Owner) {
+			continue
+		}
+		return nil, zip.ErrConflict("application " + a.Owner + "/" + a.Name + " names this cert: move it first")
+	}
 	if err := cert.DeleteCtx(ctx); err != nil {
 		return nil, zip.ErrInternal(err.Error())
 	}

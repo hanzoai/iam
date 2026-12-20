@@ -1258,7 +1258,11 @@ any application would move: `iam recert` exiting zero means nothing is left to m
 signs, which is the check before the classical certs are deleted. Applications are read a page at a
 time in key order. A serving pod reads an application from its cache for up to two minutes after a
 write. The provision upsert refuses a document that would take an application that signs onto a cert
-it cannot sign with, or off ML-DSA-65, so the hourly converge cannot undo recert. A new tenant cert is
+it cannot sign with, or off ML-DSA-65, so the hourly converge cannot undo recert. A twin must pin its public JWK in its row:
+a row that publishes no key is refused, because nothing then says every pod holds the same one. The seed
+pins a row that has none from the key the document declares, once, and never replaces a pinned one. A new
+application (dynamic registration, or a provisioned one that states no cert) is born on the
+organization's twin. A new tenant cert is
 an ML-DSA-65 AKP JWK held in the Vault, and RS256 is no longer an algorithm a tenant cert can be created
 with; one made before is the first spelling or RS256 and the organization replaces it.
 
@@ -1271,6 +1275,15 @@ applications document that still names the classical certs is refused by the ups
 recert moved, but an application it did not move takes it. Never roll back after `iam recert --apply`
 without reverting the applications document too. Run recert again before the classical certs are
 deleted: an application registered since the last run has the default of its day.
+
+Deleting the classical certs is the last step, after the S2 image is on every pod and `iam recert`, run
+in the serving process, exits zero: remove their keys from KMS and the signing-key mount first, then
+`DELETE /v1/iam/certs/admin/<name>` as a SuperAdmin for each platform cert that is not ML-DSA-65
+(`GET /v1/iam/certs` lists them: `cert-admin`, `cert-hanzo`, `cert-zoo`, `cert-lux`, `cert-pars`,
+`cert-adnexus`, `cert-bootnode`, `cert-delegation`, and every `cert-*-mldsa65`, the first spelling). The
+delete is soft and any later write to the row, a seed on a boot, a universe rolled back, `iam copy` from
+an older store, brings it back; a row with no key behind it signs nothing, which is why the keys go first.
+A delete is refused while an application names the cert.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 
