@@ -5,14 +5,17 @@ package seed
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -677,21 +680,25 @@ func TestSeed_AReservedOrgAppIsNeverShared(t *testing.T) {
 }
 
 // A row seeded before its key was generated holds no public key, and the seed never touches
-// a row again; the document gives it one, once, and a pinned key is not replaced.
-func TestSeed_AnUnpinnedCertTakesTheKeyTheDocumentDeclares(t *testing.T) {
+// a row again; the document gives it the key this process holds for it, once. A key that is
+// not the mounted one is not written, a pinned key is not replaced, and a row whose key is not
+// mounted here is left for the pod that holds it.
+func TestSeed_AnUnpinnedCertTakesTheKeyTheDocumentDeclaresWhenItIsTheMountedOne(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
+	const name = "cert-hanzo-pq"
+	mine, other := jwkPair(t, name), jwkPair(t, name)
 	apply := func(pub string) {
 		t.Helper()
 		if _, err := Apply(ctx, db, &initData{Certs: []*schema.Cert{
-			{Owner: "admin", Name: "cert-hanzo-pq", Type: "jwk", CryptoAlgorithm: "ML-DSA-65", Certificate: pub},
+			{Owner: "admin", Name: name, Type: "jwk", CryptoAlgorithm: "ML-DSA-65", Certificate: pub},
 		}}); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 	}
 	pinned := func() string {
 		t.Helper()
-		c, err := orm.Get[schema.Cert](db, "admin/cert-hanzo-pq")
+		c, err := orm.Get[schema.Cert](db, "admin/"+name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -701,12 +708,46 @@ func TestSeed_AnUnpinnedCertTakesTheKeyTheDocumentDeclares(t *testing.T) {
 	if got := pinned(); got != "" {
 		t.Fatalf("seeded with no key, holds %q", got)
 	}
-	apply("first")
-	if got := pinned(); got != "first" {
-		t.Fatalf("the declared key did not pin: %q", got)
+	apply(mine.public)
+	if got := pinned(); got != "" {
+		t.Fatalf("pinned a key no mount holds: %q", got)
 	}
-	apply("second")
-	if got := pinned(); got != "first" {
+	keyring.Set(name, mine.private)
+	t.Cleanup(func() { keyring.Forget(name) })
+	apply(other.public)
+	if got := pinned(); got != "" {
+		t.Fatalf("pinned a key that is not the mounted one: %q", got)
+	}
+	apply("garbage")
+	if got := pinned(); got != "" {
+		t.Fatalf("pinned garbage: %q", got)
+	}
+	apply(mine.public)
+	if got := pinned(); got != mine.public {
+		t.Fatalf("the mounted key did not pin: %q", got)
+	}
+	apply(other.public)
+	if got := pinned(); got != mine.public {
 		t.Fatalf("a pinned key was replaced: %q", got)
 	}
+}
+
+type jwkKeys struct{ public, private string }
+
+// jwkPair is an ML-DSA-65 key as the AKP JWKs the deployment mounts and the rows pin.
+func jwkPair(t *testing.T, name string) jwkKeys {
+	t.Helper()
+	sk, err := policy.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := json.Marshal(policy.PublicJWK(name, sk.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := json.Marshal(policy.PrivateJWK(name, sk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jwkKeys{string(pub), string(priv)}
 }

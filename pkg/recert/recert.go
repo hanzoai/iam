@@ -84,7 +84,7 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply, reverse bool) err
 	}
 
 	counts := map[string]int{}
-	var seen, changed, stranded, failed int
+	var seen, changed, stranded, failed, idle int
 	err = walk(ctx, db, func(a *schema.Application) error {
 		seen++
 		id := a.Owner + "/" + a.Name
@@ -101,6 +101,11 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply, reverse bool) err
 			// Where it stays it must sign ML-DSA-65 all the same.
 			if !reverse {
 				if err := oidc.SignsPQ(ctx, db, a); err != nil {
+					if namesNothing(ctx, db, a) {
+						fmt.Fprintf(out, "  %s  cert %q names no cert, and signs nothing today either: %v\n", id, a.Cert, err)
+						idle++
+						return nil
+					}
 					fmt.Fprintf(out, "  %s  cert %s: %v\n", id, a.Cert, err)
 					stranded++
 				}
@@ -158,6 +163,9 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply, reverse bool) err
 		verb = "moved"
 	}
 	fmt.Fprintf(out, "recert: %s %d of %d applications\n", verb, changed, seen)
+	if idle > 0 {
+		fmt.Fprintf(out, "recert: %d organization applications name no cert and answer 500 today; the cutover takes nothing from them\n", idle)
+	}
 	if apply && changed > 0 {
 		fmt.Fprintln(out, "recert: a serving pod reads an application from its cache for up to two minutes")
 	}
@@ -172,6 +180,24 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply, reverse bool) err
 		return fmt.Errorf("recert: %d applications would move; re-run with --apply to write", changed)
 	}
 	return nil
+}
+
+// namesNothing reports whether an organization's application names no cert that exists
+// (none, or a name no row answers to), so it cannot sign today and the cutover takes
+// nothing from it. A platform application never counts: one that names nothing stops a pod
+// from starting. A read that fails counts as a cert that exists.
+func namesNothing(ctx context.Context, db orm.DB, a *schema.Application) bool {
+	if policy.IsSigningOwner(a.Owner) {
+		return false
+	}
+	if a.Cert == "" {
+		return true
+	}
+	if c, err := store.GetSigningCert(ctx, db, a.Cert); err != nil || c != nil {
+		return false
+	}
+	c, err := store.GetCert(ctx, db, a.Owner, a.Cert)
+	return err == nil && c == nil
 }
 
 // recertPage is how many rows one read walks.

@@ -1270,24 +1270,36 @@ with; one made before is the first spelling or RS256 and the organization replac
 (S1 only) puts every application on a twin back on the classical cert of its name, including one that
 was on the first spelling before; it checks nothing, and is for the hour a rollback needs it.
 
-Order of the cutover: the keys are generated into KMS and mounted; the image that reads the JWK form
-is deployed everywhere hanzo.id and the issuer run, every pod on it; then the `-pq` rows are merged
-(an image that cannot read the form refuses to boot over a row that carries one, so unmount the `-pq`
-keys before any rollback to an older image); then the applications document that names `-pq` certs;
-then `iam recert`, which finds what the document did not name. The document goes before recert: an
-applications document that still names the classical certs is refused by the upsert for an application
-recert moved, but an application it did not move takes it. Never roll back after `iam recert --apply`
-without reverting the applications document too. Run recert again before the classical certs are
-deleted: an application registered since the last run has the default of its day.
-
-Deleting the classical certs is the last step, after the S2 image is on every pod and `iam recert`, run
-in the serving process, exits zero: remove their keys from KMS and the signing-key mount first, then
-`DELETE /v1/iam/certs/admin/<name>` as a SuperAdmin for each platform cert that is not ML-DSA-65
-(`GET /v1/iam/certs` lists them: `cert-admin`, `cert-hanzo`, `cert-zoo`, `cert-lux`, `cert-pars`,
-`cert-adnexus`, `cert-bootnode`, `cert-delegation`, and every `cert-*-mldsa65`, the first spelling). The
-delete is soft and any later write to the row, a seed on a boot, a universe rolled back, `iam copy` from
-an older store, brings it back; a row with no key behind it signs nothing, which is why the keys go first.
-A delete is refused while an application names the cert.
+Order of the cutover:
+1. The keys are generated (`iam keygen`) into KMS and mounted, and their public JWKs pinned in the rows.
+2. The image that reads the JWK form (S1b) is deployed everywhere hanzo.id and the issuer run, every pod
+   on it. An image that cannot read the form refuses to boot over a row that carries one, so unmount
+   the `-pq` keys before any rollback to an older image.
+3. The `-pq` rows are merged, then the applications document that names `-pq` certs, then `iam recert
+   --apply`, which finds what the document did not name. The document goes before recert: a document
+   that still names the classical certs is refused by the upsert for an application recert moved, but an
+   application it did not move takes it. Query the live store first for an organization's application
+   that already names a `-pq` twin of another organization: the signer refuses it (`entitled`), and recert
+   names it. Every portal session, one-time code and sign-out seal made before dies at this step, because
+   the session key is derived from the cert that signs for the admin application: one sign-in for every
+   person, once.
+4. Wait for the caches (two minutes for an application, the JWKS cache of the slowest verifier, and an hour
+   for those that hold it that long), then `iam recert` again: it must exit zero under S1b, immediately
+   before the next step, because an S2 pod refuses to start while a platform application names a
+   classical cert, and so does one that loads an `iam copy` taken before step 3.
+5. The S2 image on every pod, then `iam recert` in the serving process again (exit zero), then the
+   verifiers at S2, then the universe branch that removes the classical declarations.
+6. The classical certs are deleted, after a last `iam recert` exits zero: their keys out of KMS and the
+   signing-key mount first, then `DELETE /v1/iam/certs/admin/<name>` as a SuperAdmin for each platform
+   cert that is not ML-DSA-65 (`GET /v1/iam/certs` lists them: `cert-admin`, `cert-built-in`,
+   `cert-hanzo`, `cert-zoo`, `cert-lux`, `cert-pars`, `cert-adnexus`, `cert-bootnode`,
+   `cert-delegation`, and every `cert-*-mldsa65`, the first spelling). The delete is soft and any later
+   write to the row (a seed on a boot, a universe rolled back, `iam copy` from an older store) brings it
+   back; a row with no key behind it signs nothing, which is why the keys go first. A delete is refused
+   while an application names the cert. With the keys gone there is no way back to S1b.
+Never roll back after `iam recert --apply` without reverting the applications document too.
+Recert reads an organization's application that names no cert that exists as one that signs nothing today:
+it is listed and does not hold the gate; a platform application that names none does.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 

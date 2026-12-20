@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -26,6 +27,8 @@ import (
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -450,10 +453,13 @@ func upsert[T any](_ context.Context, db orm.DB, owner, name string, entity *T, 
 	return nil
 }
 
-// pinCert gives a row that exists and holds no public key the one the document declares. A
-// row seeded before its key was generated holds none and the seed never touches a row again,
-// so nothing else would pin it; a key already pinned is never replaced here, because
-// rotating one is a decision, not a reconcile.
+// pinCert gives a row that exists and holds no public key the one the document declares, when
+// that is the key this process holds for it. A row seeded before its key was generated holds
+// none and the seed never touches a row again, so nothing else would pin it. A key already
+// pinned is never replaced here, because rotating one is a decision, not a reconcile; and a
+// declared key that is not the mounted one is never written, because a wrong pin cannot be
+// taken back and every pod would then refuse to start over it. A row whose key is not mounted
+// here stays unpinned for the pod that holds it.
 func pinCert(ctx context.Context, db orm.DB, c *schema.Cert) error {
 	if strings.TrimSpace(c.Certificate) == "" {
 		return nil
@@ -464,6 +470,17 @@ func pinCert(ctx context.Context, db orm.DB, c *schema.Cert) error {
 	}
 	row, err := orm.Get[schema.Cert](db, owner+"/"+c.Name)
 	if err != nil || row == nil || row.Certificate != "" {
+		return nil
+	}
+	held := *row
+	held.Certificate = c.Certificate
+	keyring.Fill(&held)
+	if held.PrivateKey == "" {
+		return nil
+	}
+	if agree, err := oidc.SigningHalvesAgree(&held); err != nil || !agree {
+		slog.Error("iam: seed: the key declared for a cert is not the key mounted for it, so it is not pinned",
+			"cert", owner+"/"+c.Name)
 		return nil
 	}
 	row.Certificate = c.Certificate

@@ -294,6 +294,36 @@ func TestRecertGateNamesEveryApplicationThatCannotSign(t *testing.T) {
 	}
 }
 
+// An organization's application that names no cert that exists signs nothing today, so the
+// cutover takes nothing from it and it does not hold the gate red; a platform application
+// that names one still does, and an organization's application on its own classical cert is
+// a casualty.
+func TestRecertDoesNotHoldTheGateForAnOrganizationApplicationThatNamesNothing(t *testing.T) {
+	db := recertFixture(t)
+	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
+	mount(t, db, "cert-lux-pq")
+	seedAppIn(t, db, "orga", "orga", "no-cert", "")
+	seedAppIn(t, db, "orga", "orga", "made-up", "cert-made-up")
+	out, err := run(db, true, false)
+	if err != nil {
+		t.Fatalf("err = %v, want exit zero:\n%s", err, out)
+	}
+	for _, want := range []string{"orga/no-cert", "orga/made-up", "2 organization applications name no cert"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+	seedCert(t, db, "orgb", "rs-key", "x509", "RS256", schema.CertTenant)
+	seedAppIn(t, db, "orgb", "orgb", "rs", "rs-key")
+	if out, err := run(db, true, false); err == nil || !strings.Contains(out, "orgb/rs") {
+		t.Fatalf("an organization application on its own classical cert must hold the gate: %v\n%s", err, out)
+	}
+	seedApp(t, db, "admin", "no-cert", "")
+	if _, err := run(db, true, false); err == nil {
+		t.Fatal("a platform application that names no cert must hold the gate")
+	}
+}
+
 // An organization's own cert that has the name of a platform twin is not moved onto.
 func TestRecertDoesNotMoveAnOrganizationOntoItsOwnCertOfTheTwinsName(t *testing.T) {
 	db := recertFixture(t)
