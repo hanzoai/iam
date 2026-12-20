@@ -11,6 +11,7 @@ package certs
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"time"
@@ -221,11 +222,47 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	if err := h.pinRefused(cert, cert.Certificate); err != nil {
 		return nil, err
 	}
+	generated, err := generatePlatformKey(ctx, cert)
+	if err != nil {
+		return nil, err
+	}
 
 	if err := cert.CreateCtx(ctx); err != nil {
+		if generated {
+			_ = keyring.DropTenant(context.WithoutCancel(ctx), cert.Owner, cert.Name)
+		}
 		return nil, zip.ErrInternal(err.Error())
 	}
 	return cert, nil
+}
+
+// generatePlatformKey gives a new platform ML-DSA-65 signing cert its key when the request
+// brought none, the host installed a Vault and nothing is mounted for the name: IAM makes
+// the key, stores the private half through the Vault (KMS) and publishes the public half in
+// the row. It does not read the key back: the operator delivers it from KMS to the mount,
+// where every pod reads it. A cert created with a public key, or with a key already mounted,
+// is only registered, as before.
+func generatePlatformKey(ctx context.Context, cert *schema.Cert) (bool, error) {
+	if !policy.IsSigningOwner(cert.Owner) || strings.EqualFold(cert.Type, "SSL") ||
+		cert.CryptoAlgorithm != policy.AlgMLDSA65 || strings.TrimSpace(cert.Certificate) != "" ||
+		!keyring.HasVault() || keyring.Holds(cert.Name) {
+		return false, nil
+	}
+	if !keyring.Addressable(cert.Name) {
+		return false, zip.ErrBadRequest("a cert's name is letters, digits, dash, underscore and dot")
+	}
+	priv, pub, _, err := generateTenantKey(cert.Name, 1)
+	if err != nil {
+		return false, zip.ErrInternal("generate the key")
+	}
+	switch err := keyring.PutPlatform(ctx, cert.Owner, cert.Name, priv); {
+	case errors.Is(err, keyring.ErrExists):
+		return false, zip.ErrConflict("a key is already held for that name")
+	case err != nil:
+		return false, zip.Errorf(http.StatusBadGateway, "the key vault refused the key")
+	}
+	cert.Certificate = pub
+	return true, nil
 }
 
 // pinRefused answers a write of a platform cert's public key that is not the key this process

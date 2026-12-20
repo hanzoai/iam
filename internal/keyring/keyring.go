@@ -28,6 +28,10 @@
 // publish that same key in order for the token to be accepted. The operator sits
 // outside that cycle, which is what makes it the thing that can do the fetch.
 //
+// A platform key is WRITTEN through the host's Vault when IAM makes it (the cert create
+// route, PutPlatform) and is never read back through it, for the reason above: the operator
+// delivers it from KMS to the mount.
+//
 // Resolution is FAIL-CLOSED, and the mount is the ONLY source. With nothing
 // mounted a Cert resolves to no key and the token endpoint refuses
 // (oidc.ErrNoSigningCert). A dev box mounts a key file like every other deployment

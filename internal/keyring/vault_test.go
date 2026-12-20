@@ -115,3 +115,39 @@ func TestVaultCacheIsBoundToTheCert(t *testing.T) {
 		t.Fatalf("a vault key matching nothing: %v", err)
 	}
 }
+
+// A platform key is stored through the Vault and never read back; only a signing owner may have one.
+func TestPutPlatform(t *testing.T) {
+	ctx := context.Background()
+	UseVault(nil)
+	if HasVault() {
+		t.Fatal("a vault with none installed")
+	}
+	if err := PutPlatform(ctx, "admin", "cert-x-pq", "JWK"); !errors.Is(err, ErrNoVault) {
+		t.Fatalf("no vault: %v", err)
+	}
+	f := &fake{m: map[[2]string]string{}}
+	UseVault(f)
+	t.Cleanup(func() { UseVault(nil) })
+	if !HasVault() {
+		t.Fatal("no vault with one installed")
+	}
+	if err := PutPlatform(ctx, "acme", "cert-x-pq", "JWK"); err == nil {
+		t.Fatal("an organization's cert took a platform key")
+	}
+	if err := PutPlatform(ctx, "admin", "../x", "JWK"); err == nil {
+		t.Fatal("an unaddressable name took a key")
+	}
+	if err := PutPlatform(ctx, "admin", "cert-x-pq", "JWK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := PutPlatform(ctx, "admin", "cert-x-pq", "JWK2"); !errors.Is(err, ErrExists) {
+		t.Fatalf("overwrite: %v", err)
+	}
+	if f.reads != 0 {
+		t.Fatalf("a platform key was read back %d times", f.reads)
+	}
+	if Holds("cert-x-pq") {
+		t.Fatal("a vault key counts as held here")
+	}
+}
