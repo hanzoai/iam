@@ -1171,30 +1171,37 @@ runner on.
     POST /v1/iam/oauth/token  grant_type=jwt-bearer  assertion=<credential>
       → access_token (10 minutes, scope `runner`); the request's scope and resource are not read
 
-**Who mints**: a person who holds the owner or admin role in that organization (`administersOrg`:
-`policy.Principal.AdminOf`, asked of the account's own org and admin flag and of its org-wide
-membership row), with their OWN sign-in (`bearerAccount`: no `act`, no impersonation, not a
-machine, and never a runner's token). So an administrator whose account lives in a brand's
-directory and who holds the org by membership mints, as the one whose account lives in the
-org does; a plain member does not, nor does a grant scoped to one workspace or project (only
-the org-wide row counts: `store.MembershipIn` with no workspace and no project). The org may
-be a tenant or one the platform runs under its own name (`hanzo`, `lux`, `zoo`: its own
-administrator mints, and its runner is billed to it); the reserved orgs (`IsReservedOrg`)
-and the brands' directories (`IsDirectory`) are refused, and so is a SuperAdmin minting for
-any org. The account is `serviceaccounts.Enroll`ed, or found if `<org>-runner` is already a
-service account. A mint again writes a new registration, points the account's Tag at it (the
-one `agentAccount` honours) and deletes the rows before it: one credential is live. Audited as
-service-account create (first) or update; every exchange is audited as `runner-token` under
-the org (User the account, Response the registration, ClientIp). Deleting the account ends
-the credential.
+**Who mints**: the org's OWNER (`ownsOrg`: `policy.Principal.OwnerOf`, asked of the account's
+org-wide membership row and of nothing the account says about itself), with their OWN sign-in
+(`bearerAccount`: no `act`, no impersonation, not a machine, and never a runner's token). The
+Factory pairs the runner account's subject with a forge organization by name, so whoever mints
+decides whose jobs the org's runners receive; an org administrator is staff there, not its
+owner, and an `IsAdmin` account holds nothing here without an owner row. An owner whose account
+lives in a brand's directory and who holds the org by membership mints, as the one whose account
+lives in the org does; a plain member and an administrator do not, nor does a grant scoped to
+one workspace or project (only the org-wide row counts: `store.MembershipIn` with no workspace
+and no project). The org may be a tenant or one the platform runs under its own name (`hanzo`,
+`lux`, `zoo`: its own owner mints, and its runner is billed to it); the reserved orgs
+(`IsReservedOrg`) and the brands' directories (`IsDirectory`) are refused, and so is a
+SuperAdmin minting for any org. The account is `serviceaccounts.Enroll`ed, or found if
+`<org>-runner` is already a service account. A mint again writes a new registration, points
+the account's Tag at it (the one `agentAccount` honours) and deletes the rows before it: one
+credential is live. The registration records its minter (`Token.Minter`, `owner/name`), and
+EVERY exchange asks again whether that account still owns the org (`runnerMinterOwns`, the same
+predicate, and live: not banned, deleted or a machine): if not, 400 `invalid_grant`, nothing
+signed, and the refusal is audited as `runner-token` with status 403, User the minter. A
+registration that names no minter (filed before it was recorded) exchanges for nothing and is
+minted again. Audited as service-account create (first) or update; every served exchange is
+audited as `runner-token` under the org (User the account, Response the registration,
+ClientIp, status 200). Deleting the account ends the credential.
 
 **The token**: signed under the application's own key (`SignRunner`). `azp` and `aud` =
 `IAM_RUNNER_CLIENT`, `owner` = the org, `scope` = `runner`, no `act`, and no `type`: the
 Factory reads `type: program` as an application's, so the account's class is cleared. `sub`
-is the account's own stable UUID (`User.Id`: the Factory binds only a person's subject, a UUID,
-to an account, so a natural key `<org>/<org>-runner` could never be linked; `runnerSubject`
-gives an account filed before it had one a UUID, once, at the mint and at the exchange; agents'
-and persons' subjects are as they were), `name` and `preferred_username` are `<org>-runner`,
+is the account's own stable UUID (`User.Id`, the one subject every other principal here has,
+which the Factory's `OWNERS` pins; `runnerSubject` gives an account filed before it had one a
+UUID, once, at the mint and at the exchange; agents' and persons' subjects are as they were),
+`name` and `preferred_username` are `<org>-runner`,
 there is no `email`, `orgs` is the one org with role `admin`, and
 `hanzo_runner` = `{for: <org>, kind: "org", id: <registration id>}`. Only `SignRunner` writes
 the marker. The exchange refuses any account that is not `<org>-runner` of a tenant, so an
@@ -1217,12 +1224,12 @@ no membership in IAM. A reader on an earlier authz reads it as an administrator 
     IAM_RUNNER_CLIENT   hanzo-git    the application runner credentials are issued through
 
 Unset, nothing is minted (503). The application must be admin-owned, declare the jwt-bearer
-grant, and serve a tenant; withdrawing the grant ends every exchange. The Factory needs, for
+grant, and serve a tenant; withdrawing the grant ends every exchange. It is on neither
+`IAM_TOKEN_EXCHANGE_APPS` nor `IAM_ADMIN_TOKEN_EXCHANGE_APPS` (both read the environment only,
+with no default list and no seed naming a client). The Factory (v1.28.7 and later) needs, for
 each org, `[iam] CLIENTS` `<client>@<org>` (the token's `owner` is the org), `ORGS`
-`<org>:<its forge org>`, `OWNERS` `<org>:<its forge org>:<the mint's subject>` (the UUID), and
-the subject linked once to an active individual account there (`admin user link <account>
-<subject>` on the host, or `PUT /v1/admin/users/<account>/iam`): the Factory makes no account
-for a runner, and a runner whose subject names none is refused (`account`).
+`<org>:<its forge org>` and `OWNERS` `<org>:<its forge org>:<the mint's subject>` (the UUID);
+it makes and links no account for an organization's runner.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 

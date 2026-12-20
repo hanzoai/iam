@@ -132,6 +132,12 @@ type Token struct {
 	// this address may approve the registration; empty on every other row.
 	LoginHint string `json:"loginHint,omitempty" url:"-"`
 
+	// Minter is the account ("owner/name") whose administrator filed a runner credential
+	// (internal/oidc runner.go). Every exchange of the credential asks again whether it
+	// still holds the owner role of the organization the runner is for; empty on every
+	// other row, and a credential that names none exchanges for nothing.
+	Minter string `json:"minter,omitempty" url:"-"`
+
 	// RedirectUri binds the authorization code to the exact redirect URI of the
 	// authorize request (RFC 6749 §4.1.3): the token endpoint refuses a code
 	// redeemed with a different redirect_uri, closing code-injection across a
