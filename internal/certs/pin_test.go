@@ -100,3 +100,24 @@ func TestAPIDoesNotChangeWhatACertIs(t *testing.T) {
 		t.Fatalf("type is now %q", got.Type)
 	}
 }
+
+// A cert's algorithm and scope are fixed when it is made: a delegation key made a JWT one is
+// published to every verifier, and a row whose algorithm is changed first can take a public key no
+// pin check covers.
+func TestAPIDoesNotChangeAlgorithmOrScope(t *testing.T) {
+	h := handler(t)
+	ctx := context.Background()
+	if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-delegation-pq", Type: "jwk", CryptoAlgorithm: policy.AlgMLDSA65, Scope: schema.CertDelegation}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-delegation-pq", Scope: "JWT"}); status(t, err) != 400 {
+		t.Fatalf("a delegation key was made a JWT one: %v", err)
+	}
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-delegation-pq", CryptoAlgorithm: "MLDSA65"}); status(t, err) != 400 {
+		t.Fatalf("a cert's algorithm was changed: %v", err)
+	}
+	got := raw(t, h, "admin", "cert-delegation-pq")
+	if got.Scope != schema.CertDelegation || got.CryptoAlgorithm != policy.AlgMLDSA65 {
+		t.Fatalf("scope %q algorithm %q", got.Scope, got.CryptoAlgorithm)
+	}
+}
