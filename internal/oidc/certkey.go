@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"strings"
 
+	policy "hanzo.ai/authz"
 	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -33,6 +35,13 @@ import (
 func certPublicKey(cert *schema.Cert) (pub crypto.PublicKey, alg string, x5c []string, err error) {
 	if cert == nil {
 		return nil, "", nil, errors.New("jwks: nil cert")
+	}
+	if cert.JOSE() {
+		pk, err := josePublicFromCert(cert)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return pk, algJOSE, nil, nil
 	}
 	if isMLDSACert(cert) {
 		pk, err := mldsa65PublicFromCert(cert)
@@ -84,6 +93,10 @@ func certToJWK(cert *schema.Cert) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+	case *mldsa.PublicKey:
+		// The registered form: {kty AKP, alg ML-DSA-65, use sig, kid, pub}.
+		j := policy.PublicJWK(cert.Name, k)
+		jwk = map[string]any{"kty": j.Kty, "pub": j.Pub}
 	case *mldsa65.PublicKey:
 		jwk = map[string]any{"kty": "MLDSA", "x": base64.RawURLEncoding.EncodeToString(k.Bytes())}
 	default:
@@ -185,6 +198,17 @@ func leftPad(b []byte, size int) []byte {
 func SigningHalvesAgree(cert *schema.Cert) (bool, error) {
 	if cert == nil || cert.Certificate == "" || cert.PrivateKey == "" {
 		return true, nil
+	}
+	if cert.JOSE() {
+		published, err := joseParsePublic(cert.Certificate)
+		if err != nil {
+			return false, err
+		}
+		sk, err := joseParsePrivate(cert.PrivateKey)
+		if err != nil {
+			return false, err
+		}
+		return bytes.Equal(published.Bytes(), sk.PublicKey().Bytes()), nil
 	}
 	if isMLDSACert(cert) {
 		published, err := parseMLDSA65PublicKey(cert.Certificate)

@@ -28,8 +28,8 @@ func TestCryptoPolicy_DefaultIsPurePQ(t *testing.T) {
 		t.Fatal("default CryptoPolicy must have AllowLegacyClassicalCrypto=false")
 	}
 	algs := acceptedAlgs()
-	if len(algs) != 1 || algs[0] != algMLDSA65 {
-		t.Fatalf("default acceptedAlgs() = %v, want [%s]", algs, algMLDSA65)
+	if len(algs) != 2 || algs[0] != algMLDSA65 || algs[1] != algJOSE {
+		t.Fatalf("default acceptedAlgs() = %v, want [%s %s]", algs, algMLDSA65, algJOSE)
 	}
 }
 
@@ -213,12 +213,12 @@ func TestMLDSA65_SignJWKSPublishVerifyRoundTrip(t *testing.T) {
 func TestDiscovery_WidensOnlyWithExplicitLegacyOptIn(t *testing.T) {
 	app, _ := newServer(t)
 
-	// Default Pure-PQ: only MLDSA65.
+	// Default Pure-PQ: the live first spelling and the registered ML-DSA-65.
 	_, body := do(t, app, formReqNoBody("GET", PathDiscovery))
 	d := decode(t, body)
 	algs, _ := d["id_token_signing_alg_values_supported"].([]any)
-	if len(algs) != 1 || algs[0] != algMLDSA65 {
-		t.Fatalf("default discovery algs = %v, want [%s]", algs, algMLDSA65)
+	if len(algs) != 2 || algs[0] != algMLDSA65 || algs[1] != algJOSE {
+		t.Fatalf("default discovery algs = %v, want [%s %s]", algs, algMLDSA65, algJOSE)
 	}
 
 	// Explicit legacy opt-in: widens to include classical algorithms.

@@ -14,6 +14,14 @@ import (
 // across IAM.
 const AlgMLDSA65 = "MLDSA65"
 
+// AlgJOSEMLDSA65 is the registered JOSE name of ML-DSA-65 (draft-ietf-cose-dilithium):
+// the `alg` of a JWS and of an AKP JWK. AlgMLDSA65 is the first spelling IAM issued.
+const AlgJOSEMLDSA65 = "ML-DSA-65"
+
+// CertTypeJWK is the Cert.Type of a signing key whose material is a JWK: the private
+// AKP JWK in the mount, the public one in Certificate.
+const CertTypeJWK = "jwk"
+
 // NormalizeCryptoAlgorithm canonicalizes a signing algorithm identifier
 // (trimmed, uppercased, hyphens stripped — e.g. "ml-dsa-65" -> "MLDSA65").
 func NormalizeCryptoAlgorithm(alg string) string {
@@ -39,6 +47,13 @@ func IsLegacyClassicalAlgorithm(alg string) bool {
 	default:
 		return false
 	}
+}
+
+// JOSE reports whether the Cert holds its ML-DSA-65 key as an AKP JWK, which signs and
+// publishes under the registered JOSE name. A Cert of the first spelling (Type
+// "MLDSA", raw key bytes) does not.
+func (c *Cert) JOSE() bool {
+	return c != nil && strings.EqualFold(c.Type, CertTypeJWK) && IsPostQuantumAlgorithm(c.CryptoAlgorithm)
 }
 
 // Cert is a signing / TLS certificate together with its key material (v1

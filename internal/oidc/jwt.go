@@ -265,6 +265,14 @@ func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string
 	if cert == nil {
 		return nil, errors.New("jwt: nil cert")
 	}
+	// A JOSE cert signs under the registered alg ML-DSA-65.
+	if cert.JOSE() {
+		key, err := joseParsePrivate(cert.PrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		return &Signer{method: joseMethod, key: key, kid: cert.Name, alg: algJOSE, issuer: issuer}, nil
+	}
 	// Post-quantum ML-DSA-65 cert: raw key material, canonical default signing method.
 	if isMLDSACert(cert) {
 		key, err := parseMLDSA65PrivateKey(cert.PrivateKey)

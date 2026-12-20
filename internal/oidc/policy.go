@@ -55,11 +55,11 @@ func LegacyClassicalCryptoAllowed() bool {
 
 // pqAcceptedAlgs is the default closed set of JWT algorithms: native
 // post-quantum ML-DSA-65 (FIPS 204) only.
-var pqAcceptedAlgs = []string{algMLDSA65}
+var pqAcceptedAlgs = []string{algMLDSA65, algJOSE}
 
 // legacyAcceptedAlgs adds quantum-vulnerable classical RSA/ECDSA algorithms
 // when CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled.
-var legacyAcceptedAlgs = []string{algMLDSA65, "RS256", "RS512", "ES256", "ES384", "ES512"}
+var legacyAcceptedAlgs = []string{algMLDSA65, algJOSE, "RS256", "RS512", "ES256", "ES384", "ES512"}
 
 // acceptedAlgsFor returns the closed JWT algorithm allowlist for policy p.
 // Default (zero policy): Pure-PQ MLDSA65 only.
