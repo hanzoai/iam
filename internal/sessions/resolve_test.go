@@ -34,7 +34,7 @@ func seedSigningCert(t *testing.T, db orm.DB) {
 	t.Cleanup(func() { keyring.Forget(name) })
 
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = policy.AdminOrg, name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = policy.AdminOrg, name, schema.AlgMLDSA65
 	c.SetId(policy.AdminOrg + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed signing cert: %v", err)

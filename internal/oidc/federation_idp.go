@@ -298,7 +298,7 @@ func oidcVerifyDirectIDToken(ctx context.Context, p *schema.Provider, idToken, n
 	}
 	var claims idTokenClaims
 	tok, err := jwt.ParseWithClaims(idToken, &claims, jwksKeyfunc(ctx, cfg.jwksURL),
-		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}),
+		jwt.WithValidMethods(upstreamAlgs),
 		jwt.WithIssuer(cfg.issuer),
 		jwt.WithAudience(p.ClientId),
 		jwt.WithExpirationRequired(),
@@ -381,6 +381,12 @@ type idTokenClaims struct {
 	Picture       string `json:"picture"`
 }
 
+// upstreamAlgs is the closed set of algorithms an upstream identity provider's
+// id_token may be signed under (Google, Apple, GitHub, any OIDC provider a person signs
+// in with). This is an INBOUND edge: the provider chooses its own key and algorithm, and
+// they sign RS256 or ES256. Nothing IAM issues is signed under any of them.
+var upstreamAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+
 // verifyIDToken parses and fully validates an id_token. The signing method is
 // PINNED to the asymmetric set (RS/ES) so a `none` token or an HMAC-with-public-
 // key confusion attack is rejected outright; the key comes from the issuer's
@@ -390,7 +396,7 @@ type idTokenClaims struct {
 func verifyIDToken(ctx context.Context, idToken, jwksURL, issuer, audience, nonce string, now time.Time) (idTokenClaims, error) {
 	var claims idTokenClaims
 	tok, err := jwt.ParseWithClaims(idToken, &claims, jwksKeyfunc(ctx, jwksURL),
-		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}),
+		jwt.WithValidMethods(upstreamAlgs),
 		jwt.WithIssuer(issuer),
 		jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(),

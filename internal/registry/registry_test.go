@@ -5,14 +5,12 @@ package registry
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"math/big"
 	"net/http"
@@ -23,15 +21,17 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/cred"
 	iamkeyring "hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -1239,20 +1239,18 @@ func TestToken_UserPush_UnaffectedByAppList(t *testing.T) {
 	}
 }
 
-func seedOIDCSigningCert(t *testing.T, db orm.DB) (*mldsa65.PrivateKey, string) {
+func seedOIDCSigningCert(t *testing.T, db orm.DB) (*mldsa.PrivateKey, string) {
 	t.Helper()
 	t.Setenv("IAM_ISSUER", "https://hanzo.id")
 	if err := oidc.InitIssuerResolver(); err != nil {
 		t.Fatalf("init issuer resolver: %v", err)
 	}
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("generate mldsa65 key: %v", err)
 	}
 	const kid = "cert-hanzo-oidc-test"
-	privPEM := string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
-	}))
+	privPEM := testkey.Private(key)
 	iamkeyring.Set(kid, privPEM)
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = "admin", kid
@@ -1264,7 +1262,7 @@ func seedOIDCSigningCert(t *testing.T, db orm.DB) (*mldsa65.PrivateKey, string) 
 	return key, kid
 }
 
-func mintOIDCAccessToken(t *testing.T, key *mldsa65.PrivateKey, kid, sub string, imp bool) string {
+func mintOIDCAccessToken(t *testing.T, key *mldsa.PrivateKey, kid, sub string, imp bool) string {
 	t.Helper()
 	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token",

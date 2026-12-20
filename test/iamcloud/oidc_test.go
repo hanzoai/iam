@@ -3,18 +3,14 @@ package iamcloud
 
 import (
 	"bytes"
-	"crypto"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	policy "hanzo.ai/authz"
 )
 
 const (
@@ -33,6 +31,7 @@ const (
 
 var rawURL = base64.RawURLEncoding
 var errExpiredToken = errors.New("access token has expired")
+var errBadSignature = errors.New("access token signature does not verify")
 
 type jwks struct {
 	Keys []jwk `json:"keys"`
@@ -41,8 +40,8 @@ type jwks struct {
 type jwk struct {
 	KID string `json:"kid"`
 	KTY string `json:"kty"`
-	N   string `json:"n"`
-	E   string `json:"e"`
+	Alg string `json:"alg"`
+	Pub string `json:"pub"`
 }
 
 func TestCloudKMSOIDC(t *testing.T) {
@@ -142,16 +141,12 @@ func TestCloudKMSOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture signing key: %v", err)
 	}
-	block, _ := pem.Decode(keyBytes)
-	if block == nil {
-		t.Fatal("invalid fixture PEM")
-	}
-	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	fixture, err := policy.ParseJWK(keyBytes)
 	if err != nil {
 		t.Fatalf("parse fixture signing key: %v", err)
 	}
-	signingKey, ok := key.(*rsa.PrivateKey)
-	if !ok || !public.Equal(&signingKey.PublicKey) {
+	signingKey, err := fixture.PrivateKey()
+	if err != nil || !public.Equal(signingKey.PublicKey()) {
 		t.Fatal("fixture signing key does not match the IAM JWKS")
 	}
 	tampered, expired := rejectedTokenFixtures(t, tokens.AccessToken, signingKey, now)
@@ -160,14 +155,12 @@ func TestCloudKMSOIDC(t *testing.T) {
 }
 
 func TestJWKSAccessTokenVerification(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	document := jwks{Keys: []jwk{{
-		KID: "fixture", KTY: "RSA", N: rawURL.EncodeToString(key.N.Bytes()),
-		E: rawURL.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
-	}}}
+	published := policy.PublicJWK("fixture", key.PublicKey())
+	document := jwks{Keys: []jwk{{KID: published.Kid, KTY: published.Kty, Alg: published.Alg, Pub: published.Pub}}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/jwks" {
 			http.NotFound(w, r)
@@ -183,7 +176,7 @@ func TestJWKSAccessTokenVerification(t *testing.T) {
 	var keys jwks
 	decode(t, request(t, server.Client(), "fixture JWKS", http.MethodGet, server.URL+"/jwks", "", "", "", 200), &keys)
 	now := time.Unix(1_800_000_000, 0)
-	header := rawURL.EncodeToString([]byte(`{"alg":"RS256","kid":"fixture"}`))
+	header := rawURL.EncodeToString([]byte(`{"alg":"ML-DSA-65","kid":"fixture"}`))
 	claims, err := json.Marshal(map[string]int64{"exp": now.Add(time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
@@ -193,20 +186,27 @@ func TestJWKSAccessTokenVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify valid token: %v", err)
 	}
-	if !public.Equal(&key.PublicKey) {
+	if !public.Equal(key.PublicKey()) {
 		t.Fatal("verification selected the wrong key")
 	}
 
 	tampered, expired := rejectedTokenFixtures(t, valid, key, now)
-	if _, err := verifyAccessToken(tampered, keys, now); !errors.Is(err, rsa.ErrVerification) {
-		t.Errorf("tampered signature: got %v, want RSA verification failure", err)
+	if _, err := verifyAccessToken(tampered, keys, now); !errors.Is(err, errBadSignature) {
+		t.Errorf("tampered signature: got %v, want a signature failure", err)
 	}
 	if _, err := verifyAccessToken(expired, keys, now); !errors.Is(err, errExpiredToken) {
-		t.Errorf("expired token: got %v, want expiry failure after RSA verification", err)
+		t.Errorf("expired token: got %v, want expiry failure after signature verification", err)
+	}
+	// A token under any other algorithm header is refused before a key is read.
+	for _, alg := range []string{"RS256", "ES256", "HS256", "none", "MLDSA65"} {
+		other := rawURL.EncodeToString([]byte(`{"alg":"` + alg + `","kid":"fixture"}`))
+		if _, err := verifyAccessToken(signToken(t, other, claims, key), keys, now); err == nil {
+			t.Errorf("a token with alg %q was accepted", alg)
+		}
 	}
 }
 
-func verifyAccessToken(token string, keys jwks, now time.Time) (*rsa.PublicKey, error) {
+func verifyAccessToken(token string, keys jwks, now time.Time) (*mldsa.PublicKey, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("access token is not a compact JWT")
@@ -222,27 +222,18 @@ func verifyAccessToken(token string, keys jwks, now time.Time) (*rsa.PublicKey, 
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, fmt.Errorf("parse JWT header: %w", err)
 	}
-	if header.Alg != "RS256" || header.KID == "" {
-		return nil, errors.New("expected an RS256 access token with a key ID")
+	if header.Alg != policy.AlgMLDSA65 || header.KID == "" {
+		return nil, errors.New("expected an ML-DSA-65 access token with a key ID")
 	}
-	var public *rsa.PublicKey
+	var public *mldsa.PublicKey
 	for _, key := range keys.Keys {
-		if key.KID != header.KID || key.KTY != "RSA" {
+		if key.KID != header.KID {
 			continue
 		}
-		exponent, err := rawURL.DecodeString(key.E)
+		public, err = policy.JWK{Kty: key.KTY, Alg: key.Alg, Pub: key.Pub}.PublicKey()
 		if err != nil {
-			return nil, fmt.Errorf("decode RSA exponent: %w", err)
+			return nil, fmt.Errorf("read the JWKS key: %w", err)
 		}
-		e := new(big.Int).SetBytes(exponent)
-		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > 1<<31-1 {
-			return nil, errors.New("invalid RSA exponent in JWKS")
-		}
-		modulus, err := rawURL.DecodeString(key.N)
-		if err != nil {
-			return nil, fmt.Errorf("decode RSA modulus: %w", err)
-		}
-		public = &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: int(e.Int64())}
 		break
 	}
 	if public == nil {
@@ -252,9 +243,8 @@ func verifyAccessToken(token string, keys jwks, now time.Time) (*rsa.PublicKey, 
 	if err != nil {
 		return nil, fmt.Errorf("decode JWT signature: %w", err)
 	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature); err != nil {
-		return nil, fmt.Errorf("verify JWT signature: %w", err)
+	if err := mldsa.Verify(public, []byte(parts[0]+"."+parts[1]), signature, nil); err != nil {
+		return nil, errBadSignature
 	}
 	payload, err := rawURL.DecodeString(parts[1])
 	if err != nil {
@@ -272,7 +262,7 @@ func verifyAccessToken(token string, keys jwks, now time.Time) (*rsa.PublicKey, 
 	return public, nil
 }
 
-func rejectedTokenFixtures(t *testing.T, valid string, key *rsa.PrivateKey, now time.Time) (string, string) {
+func rejectedTokenFixtures(t *testing.T, valid string, key *mldsa.PrivateKey, now time.Time) (string, string) {
 	t.Helper()
 	parts := strings.Split(valid, ".")
 	signature := decodeSegment(t, parts[2])
@@ -295,11 +285,10 @@ func rejectedTokenFixtures(t *testing.T, valid string, key *rsa.PrivateKey, now 
 	return tampered, signToken(t, parts[0], expiredClaims, key)
 }
 
-func signToken(t *testing.T, header string, claims []byte, key *rsa.PrivateKey) string {
+func signToken(t *testing.T, header string, claims []byte, key *mldsa.PrivateKey) string {
 	t.Helper()
 	body := header + "." + rawURL.EncodeToString(claims)
-	digest := sha256.Sum256([]byte(body))
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	signature, err := key.Sign(nil, []byte(body), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

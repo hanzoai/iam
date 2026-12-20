@@ -25,7 +25,7 @@ import (
 func seedPlatformCert(t *testing.T, db orm.DB, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", name, schema.AlgMLDSA65
 	c.SetId("admin/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

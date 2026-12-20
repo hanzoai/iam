@@ -34,7 +34,7 @@ func registrationServer(t *testing.T) (*zip.App, orm.DB) {
 	installFederationResolver(t, `{"hanzo.ai":"https://hanzo.ai"}`)
 	app, db := newServer(t)
 	t.Cleanup(func() { registration.Store(nil) })
-	seedMLDSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo-pq")
 	return app, db
 }
 
@@ -148,7 +148,7 @@ func TestRegister_StoresAPublicPKCEClientOfTheOrganization(t *testing.T) {
 	if a == nil {
 		t.Fatalf("client %s was not stored", id)
 	}
-	if !a.Dynamic() || a.ClientSecret != "" || a.Organization != "hanzo" || a.Cert != "cert-hanzo" {
+	if !a.Dynamic() || a.ClientSecret != "" || a.Organization != "hanzo" || a.Cert != "cert-hanzo-pq" {
 		t.Errorf("stored %+v", a)
 	}
 	if a.Platform {
@@ -511,7 +511,7 @@ func TestRegister_OffersTheTemplatesSocialSigninNeverSignup(t *testing.T) {
 	installFederationResolver(t, `{"hanzo.ai":"https://hanzo.ai"}`)
 	app, db := newServer(t)
 	t.Cleanup(func() { registration.Store(nil) })
-	seedMLDSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo-pq")
 	tmpl := seedApp(t, db, appOpts{clientID: "hanzo-app"})
 	tmpl.Providers = []*schema.ProviderItem{
 		{Owner: "admin", Name: "provider-github", CanSignIn: true, CanSignUp: true, CanUnlink: true},
@@ -625,7 +625,7 @@ func TestRegister_FederationAlwaysAsksTheIdPToChoose(t *testing.T) {
 	allowPrivateFederationDial(t)
 	app, db := newServer(t)
 	t.Cleanup(func() { registration.Store(nil) })
-	seedMLDSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo-pq")
 	seedApp(t, db, appOpts{clientID: "hanzo-app", redirectURIs: []string{testRedirect}})
 	m := newMockGitHub(t)
 	seedGitHubProvider(t, db, "hanzo-app", m)

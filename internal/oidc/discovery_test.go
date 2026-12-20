@@ -45,7 +45,7 @@ func TestDiscovery_ShapeAtBothPaths(t *testing.T) {
 		}
 		for _, legacy := range []string{"RS256", "RS512", "ES256", "ES384", "ES512"} {
 			if containsStr(d["id_token_signing_alg_values_supported"], legacy) {
-				t.Errorf("%s: legacy classical alg %s must not be advertised by default", path, legacy)
+				t.Errorf("%s: classical alg %s is no longer issued and must not be advertised", path, legacy)
 			}
 		}
 		for _, gt := range []string{"authorization_code", "refresh_token", "client_credentials"} {

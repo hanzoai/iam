@@ -32,7 +32,7 @@ func openDB(t *testing.T) orm.DB {
 
 const fixture = `{
   "organizations": [{"owner":"admin","name":"hanzo"}],
-  "certs": [{"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"RS256","privateKey":"${TEST_CERT_KEY}"}],
+  "certs": [{"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"ML-DSA-65","privateKey":"${TEST_CERT_KEY}"}],
   "providers": [{"owner":"admin","name":"provider-github","category":"OAuth","type":"GitHub","clientId":"${TEST_GH_ID}"}],
   "applications": [{"owner":"admin","name":"hanzo-console","clientId":"hanzo-console","organization":"hanzo","enablePassword":true}]
 }`
@@ -124,18 +124,18 @@ func TestSeed_StoresCertMetadataAndNoKeyMaterial(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
 	data := &initData{Certs: []*schema.Cert{
-		{Owner: "admin", Name: "cert-hanzo", Type: "x509", CryptoAlgorithm: "RS256"},
-		{Owner: "admin", Name: "cert-es", Type: "x509", CryptoAlgorithm: "ES256"},
+		{Owner: "admin", Name: "cert-hanzo", Type: "jwk", CryptoAlgorithm: schema.AlgMLDSA65},
+		{Owner: "admin", Name: "cert-two", Type: "jwk", CryptoAlgorithm: schema.AlgMLDSA65},
 		// A fixture that states key material anyway: it is identity that is stored,
 		// so the declared key reaches no row.
-		{Owner: "admin", Name: "cert-explicit", Type: "x509", CryptoAlgorithm: "RS256", PrivateKey: "EXISTING-PEM"},
-		{Owner: "hanzo", Name: "cert-tenant", CryptoAlgorithm: "RS256"},
+		{Owner: "admin", Name: "cert-explicit", Type: "jwk", CryptoAlgorithm: schema.AlgMLDSA65, PrivateKey: "EXISTING-KEY"},
+		{Owner: "hanzo", Name: "cert-tenant", CryptoAlgorithm: schema.AlgMLDSA65},
 	}}
 	if _, err := Apply(ctx, db, data); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 
-	for _, id := range []string{"admin/cert-hanzo", "admin/cert-es", "admin/cert-explicit", "hanzo/cert-tenant"} {
+	for _, id := range []string{"admin/cert-hanzo", "admin/cert-two", "admin/cert-explicit", "hanzo/cert-tenant"} {
 		c, err := orm.Get[schema.Cert](db, id)
 		if err != nil || c == nil {
 			t.Fatalf("%s not seeded: %v", id, err)
@@ -354,7 +354,7 @@ func TestApply_StoreFaultPropagates(t *testing.T) {
 	}{
 		{"organizations", &initData{Organizations: []*schema.Organization{{Owner: "admin", Name: "hanzo"}}}},
 		{"providers", &initData{Providers: []*schema.Provider{{Owner: "admin", Name: "provider-github", Category: "OAuth", Type: "GitHub"}}}},
-		{"certs", &initData{Certs: []*schema.Cert{{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256"}}}},
+		{"certs", &initData{Certs: []*schema.Cert{{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}}}},
 		{"applications", &initData{Applications: []*schema.Application{{Owner: "admin", Name: "hanzo-console", ClientId: "hanzo-console"}}}},
 	}
 	for _, c := range cases {
@@ -400,7 +400,7 @@ func TestApply_DefaultsEmptyOwnerToAdmin(t *testing.T) {
 	data := &initData{
 		Organizations: []*schema.Organization{{Name: "hanzo"}},
 		Providers:     []*schema.Provider{{Name: "provider-github", Category: "OAuth", Type: "GitHub"}},
-		Certs:         []*schema.Cert{{Name: "cert-hanzo", CryptoAlgorithm: "RS256"}},
+		Certs:         []*schema.Cert{{Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}},
 		Applications:  []*schema.Application{{Name: "hanzo-console", ClientId: "hanzo-console"}},
 	}
 	sum, err := Apply(ctx, db, data)

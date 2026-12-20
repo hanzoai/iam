@@ -699,9 +699,9 @@ func resolveSecret(public bool, requested string, hasExisting bool, existing str
 // is created able to sign rather than left to fail at the exchange.
 //
 //   - requested -> honour it.
-//   - otherwise -> the organization's own cert. Every application here already
-//     follows one signing identity per org (`cert-hanzo`, `cert-lux`,
-//     `cert-adnexus`…), so the default is that convention, not an invention.
+//   - otherwise -> the organization's own ML-DSA-65 cert. Every application here
+//     follows one signing identity per org (`cert-hanzo-pq`, `cert-lux-pq`,
+//     `cert-adnexus-pq`…), so the default is that convention, not an invention.
 //
 // The caller VERIFIES the result resolves to a real cert and refuses the
 // registration otherwise. Only the create path consults this: on an existing
@@ -712,7 +712,7 @@ func resolveCert(requested, org string) string {
 		return r
 	}
 	if org = strings.TrimSpace(org); org != "" {
-		return "cert-" + org
+		return "cert-" + org + "-pq"
 	}
 	return ""
 }

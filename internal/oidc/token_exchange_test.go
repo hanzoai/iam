@@ -72,7 +72,7 @@ func directSubjectToken(t *testing.T, db orm.DB, certName, owner, name string) s
 	if err != nil || cert == nil {
 		t.Fatalf("signing cert %q: %v", certName, err)
 	}
-	signer, err := NewSignerFromCert(cert, nil, "https://hanzo.id")
+	signer, err := NewSignerFromCert(cert, "https://hanzo.id")
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}

@@ -3,66 +3,19 @@
 
 package schema
 
-import (
-	"strings"
+import "hanzo.ai/orm"
 
-	"hanzo.ai/orm"
-)
-
-// AlgMLDSA65 is the canonical post-quantum JWT signing algorithm (FIPS 204,
-// NIST security level 3). It is the default signing and verification algorithm
-// across IAM.
-const AlgMLDSA65 = "MLDSA65"
-
-// AlgJOSEMLDSA65 is the registered JOSE name of ML-DSA-65 (draft-ietf-cose-dilithium):
-// the `alg` of a JWS and of an AKP JWK. AlgMLDSA65 is the first spelling IAM issued.
-const AlgJOSEMLDSA65 = "ML-DSA-65"
-
-// CertTypeJWK is the Cert.Type of a signing key whose material is a JWK: the private
-// AKP JWK in the mount, the public one in Certificate.
-const CertTypeJWK = "jwk"
-
-// NormalizeCryptoAlgorithm canonicalizes a signing algorithm identifier
-// (trimmed, uppercased, hyphens stripped — e.g. "ml-dsa-65" -> "MLDSA65").
-func NormalizeCryptoAlgorithm(alg string) string {
-	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(alg), "-", ""))
-}
-
-// IsPostQuantumAlgorithm reports whether alg names a supported post-quantum
-// signing algorithm (MLDSA65).
-func IsPostQuantumAlgorithm(alg string) bool {
-	return NormalizeCryptoAlgorithm(alg) == AlgMLDSA65
-}
-
-// IsLegacyClassicalAlgorithm reports whether alg names a legacy classical
-// signing algorithm (RSA or ECDSA: RS256, RS384, RS512, PS256, PS384, PS512,
-// ES256, ES384, ES512, RSA, ECDSA). Classical algorithms are refused unless
-// explicitly opted into via Cert.LegacyInterop (for cert creation/signing) and
-// CryptoPolicy.AllowLegacyClassicalCrypto (for token verification).
-func IsLegacyClassicalAlgorithm(alg string) bool {
-	switch NormalizeCryptoAlgorithm(alg) {
-	case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
-		"ES256", "ES384", "ES512", "RSA", "ECDSA":
-		return true
-	default:
-		return false
-	}
-}
-
-// JOSE reports whether the Cert holds its ML-DSA-65 key as an AKP JWK, which signs and
-// publishes under the registered JOSE name. A Cert of the first spelling (Type
-// "MLDSA", raw key bytes) does not.
-func (c *Cert) JOSE() bool {
-	return c != nil && strings.EqualFold(c.Type, CertTypeJWK) && IsPostQuantumAlgorithm(c.CryptoAlgorithm)
-}
+// AlgMLDSA65 is the JOSE `alg` of FIPS 204 ML-DSA-65 (draft-ietf-cose-dilithium):
+// the CryptoAlgorithm of a post-quantum signing Cert and the `alg` of every token
+// it signs. Exact, case-sensitive: it is an identifier, not a label.
+const AlgMLDSA65 = "ML-DSA-65"
 
 // Cert is a signing / TLS certificate together with its key material (v1
 // the legacy surface `cert`, v2 kind "certs"). IAM signs the OIDC tokens it issues with a
 // Cert's private key and publishes the certificate so relying parties can
 // verify them; an SSL-type Cert instead fronts an ACME-issued domain
 // certificate and tracks its renewal. CryptoAlgorithm, BitSize, and
-// ExpireInYears drive key generation (RSA / ECDSA / RSA-PSS, and the
-// post-quantum ML-DSA raw-key path); Provider, Account, AccessKey, and
+// ExpireInYears drive key generation (ML-DSA-65); Provider, Account, AccessKey, and
 // AccessSecret hold the ACME provider credentials used to obtain and renew SSL
 // material. Field complete against the v1 row so no key, credential, or expiry
 // stamp is lost on migration. Identity is the (Owner, Name) pair; the orm
@@ -70,9 +23,10 @@ func (c *Cert) JOSE() bool {
 //
 // CreatedTime is the RFC3339 creation stamp carried verbatim from v1, distinct
 // from the orm-managed CreatedAt / UpdatedAt on the embedded Model. Certificate
-// and PrivateKey hold PEM text for x509 certs and raw base64 key material for
-// ML-DSA certs — but only Certificate is stored: the private half is not a
-// column and is filled on load from internal/keyring (see the field).
+// and PrivateKey hold the AKP JWK (RFC 7517 form of draft-ietf-cose-dilithium:
+// public, and private with the 32-byte seed) of an ML-DSA-65 cert — but only
+// Certificate is stored: the private half is not a column and is filled on load
+// from internal/keyring (see the field).
 type Cert struct {
 	orm.Model[Cert]
 
@@ -84,16 +38,8 @@ type Cert struct {
 	Scope           string `json:"scope" url:"-"`
 	Type            string `json:"type" url:"-"`
 	CryptoAlgorithm string `json:"cryptoAlgorithm" url:"-"`
-	// LegacyInterop explicitly opts a signing Cert into a legacy classical
-	// algorithm (RS256, RS512, ES256, ES384, ES512).
-	//
-	// WARNING: Enabling legacy classical cryptography exposes tokens signed by
-	// this Cert to quantum-vulnerable algorithms (Shor's algorithm against
-	// RSA/ECDSA). Omit this field (default false) to enforce native
-	// post-quantum ML-DSA-65 (FIPS 204).
-	LegacyInterop bool `json:"legacyInterop,omitempty" url:"-"`
-	BitSize       int  `json:"bitSize" url:"-"`
-	ExpireInYears int  `json:"expireInYears" url:"-"`
+	BitSize         int    `json:"bitSize" url:"-"`
+	ExpireInYears   int    `json:"expireInYears" url:"-"`
 
 	ExpireTime       string `json:"expireTime" url:"-"`
 	DomainExpireTime string `json:"domainExpireTime" url:"-"`

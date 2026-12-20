@@ -40,7 +40,7 @@ func clean(t *testing.T, names ...string) {
 }
 
 func signingCert(name string) *schema.Cert {
-	c := &schema.Cert{CryptoAlgorithm: "RS256"}
+	c := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65}
 	c.Owner, c.Name = "admin", name
 	return c
 }
@@ -74,7 +74,7 @@ func TestFill_WithNothingMountedLeavesEveryCertKeyless(t *testing.T) {
 	published.Certificate = "-----BEGIN CERTIFICATE-----"
 
 	pq := signingCert("cert-pq")
-	pq.CryptoAlgorithm = "MLDSA65"
+	pq.CryptoAlgorithm = schema.AlgMLDSA65
 
 	for _, c := range []*schema.Cert{rsa, ssl, published, pq} {
 		clean(t, c.Name)
@@ -120,7 +120,7 @@ func TestFill_NeverKeysACertThatMayNotSign(t *testing.T) {
 	clean(t, "cert-shared-name")
 	mount(t, map[string]string{"cert-shared-name": "PLATFORM-PEM"})
 
-	tenant := &schema.Cert{CryptoAlgorithm: "RS256"}
+	tenant := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65}
 	tenant.Owner, tenant.Name = "attacker-org", "cert-shared-name"
 	Fill(tenant)
 	if tenant.PrivateKey != "" {

@@ -25,7 +25,7 @@ import (
 func putCert(t *testing.T, db orm.DB, owner, name, material string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, schema.AlgMLDSA65
 	c.PrivateKey = material
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {

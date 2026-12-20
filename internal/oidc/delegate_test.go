@@ -5,7 +5,6 @@ package oidc
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -16,8 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/authz/edge"
 	"hanzo.ai/orm"
@@ -25,6 +25,7 @@ import (
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -66,13 +67,13 @@ const delegationKid = "cert-delegation"
 // a key of its own, never the one the published certs share.
 func seedDelegationCert(t *testing.T, db orm.DB) {
 	t.Helper()
-	_, sk, err := mldsa65.GenerateKey(rand.Reader)
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name, c.Scope, c.Type, c.CryptoAlgorithm = "admin", delegationKid, schema.CertDelegation, schema.AlgMLDSA65, schema.AlgMLDSA65
-	keyring.Set(delegationKid, base64.StdEncoding.EncodeToString(sk.Bytes()))
+	keyring.Set(delegationKid, testkey.Private(sk))
 	t.Cleanup(func() { keyring.Forget(delegationKid) })
 	c.SetId("admin/" + delegationKid)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -465,22 +466,14 @@ func TestDelegate_delegationKeysAreServedToTheDelegatingClientOnly(t *testing.T)
 	if err := json.Unmarshal(body, &set); err != nil || len(set.Keys) == 0 {
 		t.Fatalf("delegation keys decode: %v body=%s", err, body)
 	}
-	var pub *mldsa65.PublicKey
+	var pub *mldsa.PublicKey
 	for _, k := range set.Keys {
-		if k["kid"] == delegationKid && k["kty"] == "MLDSA" && k["alg"] == algMLDSA65 {
-			raw, err := base64.RawURLEncoding.DecodeString(k["x"].(string))
-			if err != nil {
-				t.Fatalf("decode x: %v", err)
-			}
-			pk := new(mldsa65.PublicKey)
-			if err := pk.UnmarshalBinary(raw); err != nil {
-				t.Fatalf("unmarshal mldsa pub: %v", err)
-			}
-			pub = pk
+		if k["kid"] == delegationKid && k["kty"] == "AKP" && k["alg"] == algMLDSA65 {
+			pub = testkey.FromJWKS(t, k)
 		}
 	}
 	if pub == nil {
-		t.Fatalf("delegation keys missing MLDSA65 kid %q: %s", delegationKid, body)
+		t.Fatalf("delegation keys missing the ML-DSA-65 kid %q: %s", delegationKid, body)
 	}
 	var c Claims
 	if _, err := jwt.ParseWithClaims(tok["access_token"].(string), &c, func(*jwt.Token) (any, error) {
@@ -512,7 +505,7 @@ func TestDelegate_theDelegationKeySignsNothingElse(t *testing.T) {
 	if err != nil || cert == nil {
 		t.Fatalf("delegation cert: %v", err)
 	}
-	signer, err := NewSignerFromCert(cert, nil, "https://hanzo.id")
+	signer, err := NewSignerFromCert(cert, "https://hanzo.id")
 	if err != nil {
 		t.Fatal(err)
 	}

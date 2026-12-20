@@ -142,7 +142,9 @@ type assertionClaims struct {
 
 // clusterAlgs is the closed set of algorithms a cluster assertion may be signed
 // under — the asymmetric families kube-apiserver signs ServiceAccount tokens
-// with. alg:none and every HMAC family are absent, so a forged header cannot
+// with. This is an INBOUND edge: the assertion is signed by the cluster or CI issuer
+// named in the workload config, a party whose key and algorithm this IAM does not
+// choose. Nothing IAM issues is signed under any of them. alg:none and every HMAC family are absent, so a forged header cannot
 // select a verification path that trusts material the attacker supplied.
 var clusterAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
 

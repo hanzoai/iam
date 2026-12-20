@@ -4,9 +4,7 @@
 package oidc
 
 import (
-	"encoding/base64"
 	"errors"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +13,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -33,11 +32,11 @@ func TestJWKS_EmptyButWellFormed(t *testing.T) {
 	}
 }
 
-// The RSA signing key is published with the exact shape RS256 verifiers read —
-// kty/alg/use/kid/n/e — and never any private material.
-func TestJWKS_PublishesRSAPublicKey(t *testing.T) {
+// The ML-DSA-65 signing key is published with the registered AKP shape, the response
+// is cacheable with a strong ETag, and no private material appears.
+func TestJWKS_ShapeAndCaching(t *testing.T) {
 	app, db := newServer(t)
-	seedRSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo")
 
 	resp, body := do(t, app, formReqNoBody("GET", PathJWKS))
 	if resp.StatusCode != 200 {
@@ -49,23 +48,13 @@ func TestJWKS_PublishesRSAPublicKey(t *testing.T) {
 	if resp.Header.Get("ETag") == "" {
 		t.Error("JWKS must carry a strong ETag")
 	}
-
 	k := jwkByKid(t, body, "cert-hanzo")
-	if k["kty"] != "RSA" || k["alg"] != "RS256" || k["use"] != "sig" {
-		t.Errorf("jwk header wrong: %v", k)
+	if !testkey.FromJWKS(t, k).Equal(sharedMLDSAKey(t).PublicKey()) {
+		t.Error("the published key is not the signing key's public half")
 	}
-	// n encodes the real modulus.
-	nb, err := base64.RawURLEncoding.DecodeString(k["n"].(string))
-	if err != nil {
-		t.Fatalf("decode n: %v", err)
-	}
-	if new(big.Int).SetBytes(nb).Cmp(sharedKey(t).N) != 0 {
-		t.Error("jwk modulus does not match the signing key")
-	}
-	// Private material must never appear.
-	for _, secret := range []string{"d", "p", "q", "dp", "dq", "qi"} {
+	for _, secret := range []string{"priv", "d", "seed", "p", "q"} {
 		if _, bad := k[secret]; bad {
-			t.Fatalf("JWKS leaked private RSA parameter %q", secret)
+			t.Fatalf("JWKS leaked private parameter %q", secret)
 		}
 	}
 }
@@ -73,7 +62,7 @@ func TestJWKS_PublishesRSAPublicKey(t *testing.T) {
 // A conditional GET with the current ETag is answered 304 (parity with live).
 func TestJWKS_ETag304(t *testing.T) {
 	app, db := newServer(t)
-	seedRSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo")
 
 	resp, _ := do(t, app, formReqNoBody("GET", PathJWKS))
 	etag := resp.Header.Get("ETag")
@@ -85,7 +74,8 @@ func TestJWKS_ETag304(t *testing.T) {
 	}
 }
 
-// A post-quantum ML-DSA-65 cert is published as {kty:MLDSA, alg:MLDSA65, x}.
+// A post-quantum ML-DSA-65 cert is published as the registered AKP JWK:
+// {kty:AKP, alg:ML-DSA-65, pub} (draft-ietf-cose-dilithium).
 func TestJWKS_PublishesMLDSAKey(t *testing.T) {
 	app, db := newServer(t)
 	seedMLDSACert(t, db, "cert-pq")
@@ -96,11 +86,16 @@ func TestJWKS_PublishesMLDSAKey(t *testing.T) {
 			t.Fatalf("GET %s status = %d, want 200", path, resp.StatusCode)
 		}
 		k := jwkByKid(t, body, "cert-pq")
-		if k["kty"] != "MLDSA" || k["alg"] != "MLDSA65" || k["use"] != "sig" {
+		if k["kty"] != "AKP" || k["alg"] != "ML-DSA-65" || k["use"] != "sig" {
 			t.Errorf("%s: mldsa jwk header wrong: %v", path, k)
 		}
-		if x, _ := k["x"].(string); x == "" {
-			t.Errorf("%s: mldsa jwk missing raw public key x", path)
+		if pub, _ := k["pub"].(string); pub == "" {
+			t.Errorf("%s: mldsa jwk missing public key pub", path)
+		}
+		for _, retired := range []string{"x", "priv", "d"} {
+			if _, has := k[retired]; has {
+				t.Errorf("%s: mldsa jwk carries %q", path, retired)
+			}
 		}
 	}
 }
@@ -108,7 +103,7 @@ func TestJWKS_PublishesMLDSAKey(t *testing.T) {
 // A TLS/SSL certificate is not a token-signing key and is excluded.
 func TestJWKS_ExcludesTLSCert(t *testing.T) {
 	app, db := newServer(t)
-	seedRSACert(t, db, "cert-hanzo")
+	seedMLDSACert(t, db, "cert-hanzo")
 	c := orm.New[schema.Cert](db)
 	c.Owner = "admin"
 	c.Name = "cert-tls"
@@ -133,12 +128,12 @@ func TestJWKS_ExcludesTLSCert(t *testing.T) {
 // inject a signing key under a chosen kid.
 func TestJWKS_ExcludesNonPlatformCert(t *testing.T) {
 	app, db := newServer(t)
-	seedRSACert(t, db, "cert-hanzo") // admin-owned, trusted
+	seedMLDSACert(t, db, "cert-hanzo") // admin-owned, trusted
 	c := orm.New[schema.Cert](db)
 	c.Owner = "attacker-org"
 	c.Name = "cert-evil"
-	c.CryptoAlgorithm = "RS256"
-	keyring.Set(c.Name, rsaKeyToPEM(t, sharedKey(t)))
+	c.CryptoAlgorithm = schema.AlgMLDSA65
+	keyring.Set(c.Name, testkey.Private(sharedMLDSAKey(t)))
 	c.SetId("attacker-org/cert-evil")
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatal(err)
@@ -163,7 +158,7 @@ func TestJWKS_DedupesByKid(t *testing.T) {
 		c.Owner = owner
 		c.Name = "cert-shared"
 		c.CryptoAlgorithm = schema.AlgMLDSA65
-		keyring.Set(c.Name, base64.StdEncoding.EncodeToString(sharedMLDSAKey(t).Bytes()))
+		keyring.Set(c.Name, testkey.Private(sharedMLDSAKey(t)))
 		c.SetId(owner + "/cert-shared")
 		if err := c.CreateCtx(tctx()); err != nil {
 			t.Fatal(err)

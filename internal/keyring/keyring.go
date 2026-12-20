@@ -11,7 +11,7 @@
 // what makes a row physically unable to hold one. It is supplied by the
 // deployment and held only here, in memory, for the life of the process.
 //
-// ONE source: a directory of PEM files, one per Cert name, at $IAM_SIGNING_KEYS.
+// ONE source: a directory of key files, one per Cert name (each the private AKP JWK of an ML-DSA-65 key), at $IAM_SIGNING_KEYS.
 // A directory of files IS the shape both of the estate's KMS readers already
 // deliver — kms-fetch (the initContainer; KMS_SECRETS names each file, written
 // 0400, all-or-nothing) and a KMSSecret CR projected as a read-only mount — so
@@ -30,7 +30,7 @@
 //
 // Resolution is FAIL-CLOSED, and the mount is the ONLY source. With nothing
 // mounted a Cert resolves to no key and the token endpoint refuses
-// (oidc.ErrNoSigningCert). A dev box mounts a PEM like every other deployment
+// (oidc.ErrNoSigningCert). A dev box mounts a key file like every other deployment
 // does: one way to establish the trust root, the same way everywhere. A key
 // minted in-process would be a second way, and it would die with the process,
 // differ between replicas under one `kid`, and invalidate every live token on a
@@ -48,7 +48,7 @@ import (
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// EnvDir names the read-only directory holding one PEM file per signing Cert,
+// EnvDir names the read-only directory holding one key file per signing Cert,
 // each file named for the Cert it keys — which is the JWKS `kid`, so the
 // operator projecting the Secret and the verifier reading the token agree on the
 // name with no mapping table in between.
@@ -130,7 +130,7 @@ func lookup(name string) string {
 	return m
 }
 
-// read returns the PEM the deployment mounted for a Cert name, or "" when the
+// read returns the key material the deployment mounted for a Cert name, or "" when the
 // mount is unset, the name cannot address a file inside it, or no such file
 // exists.
 func read(name string) string {

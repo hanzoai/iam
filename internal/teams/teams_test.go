@@ -22,9 +22,7 @@ package teams_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,8 +30,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -43,6 +42,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -50,14 +50,14 @@ const signingKid = "cert-hanzo"
 
 type harness struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
 	}
@@ -70,7 +70,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	seedCert(t, db, "admin", signingKid, pemOf(t, key))
+	seedCert(t, db, "admin", signingKid, jwkOf(t, key))
 	seedUser(t, db, "admin", "root", true)  // SuperAdmin
 	seedUser(t, db, "acme", "boss", true)   // org-admin of acme
 	seedUser(t, db, "acme", "alice", false) // regular member of acme
@@ -361,9 +361,7 @@ func seedMembership(t *testing.T, db orm.DB, user, org, role string) {
 	}
 }
 
-func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }

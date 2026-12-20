@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,12 +17,13 @@ import (
 	"sync"
 	"testing"
 
-	"lux.network/crypto/pq/mldsa/mldsa65"
+	"crypto/mldsa"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 
 	"hanzo.ai/iam/internal/testhttp"
@@ -37,13 +37,13 @@ import (
 // canonical post-quantum signing key.
 var (
 	sharedMLDSAOnce sync.Once
-	sharedMLDSAVal  *mldsa65.PrivateKey
+	sharedMLDSAVal  *mldsa.PrivateKey
 )
 
-func sharedMLDSAKey(t *testing.T) *mldsa65.PrivateKey {
+func sharedMLDSAKey(t *testing.T) *mldsa.PrivateKey {
 	t.Helper()
 	sharedMLDSAOnce.Do(func() {
-		_, sk, err := mldsa65.GenerateKey(rand.Reader)
+		sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
 		if err != nil {
 			panic(err)
 		}
@@ -52,8 +52,8 @@ func sharedMLDSAKey(t *testing.T) *mldsa65.PrivateKey {
 	return sharedMLDSAVal
 }
 
-// sharedKey is one legacy RSA key reused across tests specifically exercising
-// explicit legacy RSA interop.
+// sharedKey is one RSA key reused across the tests of what arrives from outside:
+// an upstream provider's id_token, a cluster's assertion, a foreign issuer's token.
 var (
 	sharedKeyOnce sync.Once
 	sharedKeyVal  *rsa.PrivateKey
@@ -69,15 +69,6 @@ func sharedKey(t *testing.T) *rsa.PrivateKey {
 		sharedKeyVal = k
 	})
 	return sharedKeyVal
-}
-
-// allowLegacyClassicalForTest enables legacy classical crypto for the duration
-// of one test and restores Pure-PQ default on cleanup.
-func allowLegacyClassicalForTest(t *testing.T) {
-	t.Helper()
-	prev := CurrentCryptoPolicy()
-	SetCryptoPolicy(CryptoPolicy{AllowLegacyClassicalCrypto: true})
-	t.Cleanup(func() { SetCryptoPolicy(prev) })
 }
 
 // appOpts configures a seeded OAuth application.
@@ -112,34 +103,17 @@ func newServer(t *testing.T) (*zip.App, orm.DB) {
 	return app, db
 }
 
-// seedMLDSACert creates a named post-quantum MLDSA65 signing cert holding the
-// shared ML-DSA-65 key (canonical default).
+// seedMLDSACert creates a named ML-DSA-65 signing cert holding the shared key.
 func seedMLDSACert(t *testing.T, db orm.DB, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner = "admin"
 	c.Name = name
 	c.CryptoAlgorithm = schema.AlgMLDSA65
-	keyring.Set(name, base64.StdEncoding.EncodeToString(sharedMLDSAKey(t).Bytes()))
+	keyring.Set(name, testkey.Private(sharedMLDSAKey(t)))
 	c.SetId("admin/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed mldsa cert: %v", err)
-	}
-}
-
-// seedRSACert creates a named legacy RS256 signing cert with explicit
-// LegacyInterop opt-in, for tests exercising legacy RSA interop.
-func seedRSACert(t *testing.T, db orm.DB, name string) {
-	t.Helper()
-	c := orm.New[schema.Cert](db)
-	c.Owner = "admin"
-	c.Name = name
-	c.CryptoAlgorithm = "RS256"
-	c.LegacyInterop = true
-	keyring.Set(name, rsaKeyToPEM(t, sharedKey(t))) // deployment-supplied; the row never carries it
-	c.SetId("admin/" + name)
-	if err := c.CreateCtx(context.Background()); err != nil {
-		t.Fatalf("seed cert: %v", err)
 	}
 }
 

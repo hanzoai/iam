@@ -13,9 +13,7 @@ package mfa_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -24,9 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/pquerna/otp/totp"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -38,6 +37,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 
@@ -48,14 +48,14 @@ const signingKid = "cert-hanzo"
 
 type harness struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
 	}
@@ -69,7 +69,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	seedCert(t, db, "admin", signingKid, pemOf(t, key))
+	seedCert(t, db, "admin", signingKid, jwkOf(t, key))
 	seedUser(t, db, "admin", "root", true)   // SuperAdmin (org == admin)
 	seedUser(t, db, "hanzo", "boss", true)   // org-admin of hanzo
 	seedUser(t, db, "hanzo", "alice", false) // regular user in hanzo
@@ -542,9 +542,7 @@ func seedUser(t *testing.T, db orm.DB, owner, name string, admin bool) {
 	}
 }
 
-func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }

@@ -5,18 +5,17 @@ package mint
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"lux.network/crypto/pq/mldsa/mldsa65"
+	"crypto/mldsa"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -94,13 +93,13 @@ func TestForFailsClosedOnADuplicatedSubject(t *testing.T) {
 // the Name For resolves and the ClientId the token is issued to.
 func seedApp(t *testing.T, db orm.DB, org, name string) {
 	t.Helper()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	cert := orm.New[schema.Cert](db)
 	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", "cert-"+name, schema.AlgMLDSA65
-	keyring.Set(cert.Name, base64.StdEncoding.EncodeToString(key.Bytes())) // deployment-supplied; the row never carries it
+	keyring.Set(cert.Name, testkey.Private(key)) // deployment-supplied; the row never carries it
 	cert.SetId("admin/" + cert.Name)
 	if err := cert.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

@@ -73,10 +73,10 @@ func TestSigner_ReservedScopeOnlyForItsPlatformApplication(t *testing.T) {
 	self := Identity{Id: "admin/hanzo-cloud", Name: "hanzo-cloud", Type: schema.Program}
 	bot := Identity{Id: "admin/deploy-bot", Name: "deploy-bot", Type: schema.Program}
 	person := Identity{Id: "hanzo/z", Name: "z"}
-	tenant := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
-	platform := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
+	tenant := NewMLDSASigner(sharedMLDSAKey(t), "k", "https://hanzo.id")
+	platform := NewMLDSASigner(sharedMLDSAKey(t), "k", "https://hanzo.id")
 	platform.platform = &schema.Application{Owner: "admin", Name: "hanzo-cloud", ClientId: "hanzo-cloud", Platform: true}
-	nameless := NewRSASigner(sharedKey(t), "k", "https://hanzo.id")
+	nameless := NewMLDSASigner(sharedMLDSAKey(t), "k", "https://hanzo.id")
 	nameless.platform = &schema.Application{Owner: "admin", Name: "x", Platform: true}
 
 	for _, c := range []struct {

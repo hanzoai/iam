@@ -23,18 +23,18 @@ SDK** against the endpoints below — one way, no legacy paths (HIP-0111).
 
 ## Quickstart (Run Locally)
 
-Requires Go 1.27+ and `openssl`. Signing key material is deliberately never stored in SQLite (`schema.Cert.PrivateKey` is `json:"-"`), so local dev mounts one RSA PEM in `IAM_SIGNING_KEYS` matching the seeded cert name:
+Requires Go 1.27+. Signing key material is deliberately never stored in SQLite (`schema.Cert.PrivateKey` is `json:"-"`), so local dev mounts one ML-DSA-65 private JWK in `IAM_SIGNING_KEYS` matching the seeded cert name:
 
 ```sh
 git clone https://github.com/hanzoai/iam && cd iam
 
 # 1. Generate a local dev signing key and minimal seed config (gitignored under .dev/)
 mkdir -p .dev/keys
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .dev/keys/cert-dev
+go run . keygen --out .dev/keys/cert-dev
 cat > .dev/init_data.json <<'EOF'
 {
   "organizations": [{"owner":"admin","name":"hanzo"}],
-  "certs": [{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"RS256"}],
+  "certs": [{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"ML-DSA-65"}],
   "applications": [{"owner":"admin","name":"hanzo-dev","clientId":"hanzo-dev","organization":"hanzo","enablePassword":true}]
 }
 EOF
@@ -93,7 +93,7 @@ Universe delegates its source-debug commands to Cloud.
 |---|---|---|
 | HTTP | [`hanzoai/zip`](https://github.com/hanzoai/zip) | Typed `zip.Get[In,Out]` handlers on the Fiber v3 engine; specificity routing; OpenAPI 3.1 at the edge |
 | Storage | [`hanzoai/orm`](https://github.com/hanzoai/orm) | Typed Go records + KV cache over one `orm.DB` abstraction. Embedded SQLite by default (`hanzoai/sqlite`, pure-Go, WAL) — never Postgres |
-| OIDC / OAuth2 | in-tree | RS256 today; ML-DSA-65 hybrid JWT + real JWKS from the Cert entity. No external OIDC library |
+| OIDC / OAuth2 | in-tree | ML-DSA-65 JWT (JOSE `alg` `ML-DSA-65`, AKP keys) + real JWKS from the Cert entity. No external OIDC library |
 | Password verify | `internal/cred` | Algorithm resolved from the stored row — argon2id + bcrypt, verify-only, fail-closed |
 | Authorization | [`hanzoai/authz`](https://github.com/hanzoai/authz) | One canonical policy engine, called over ZAP RPC |
 | Inter-service | [`hanzoai/zap`](https://github.com/hanzoai/zap) | Binary RPC service↔service. HTTPS is the external edge only |

@@ -11,9 +11,7 @@ package oidc_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,8 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -33,6 +32,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -46,7 +46,7 @@ const (
 
 type rig struct {
 	app   *zip.App
-	key   *mldsa65.PrivateKey
+	key   *mldsa.PrivateKey
 	db    orm.DB
 	scope string         // the scope claim bearer signs, none when empty
 	act   map[string]any // the act claim bearer signs, none when nil
@@ -55,7 +55,7 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
@@ -68,7 +68,7 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	seedCert(t, db, policy.AdminOrg, kid, pemOf(t, key))
+	seedCert(t, db, policy.AdminOrg, kid, jwkOf(t, key))
 	seedApp(t, db, policy.AdminOrg, "console", clientID, kid)
 	seedUser(t, db, policy.AdminOrg, "z", true) // the operator: admin in reserved org IS SuperAdmin
 	seedUser(t, db, "hanzo", "boss", true)      // administers hanzo, and nothing else
@@ -481,11 +481,9 @@ func seedOrg(t *testing.T, db orm.DB, name string) {
 	}
 }
 
-func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }
 
 // An assume re-scopes an access token and nothing else: an id_token names the

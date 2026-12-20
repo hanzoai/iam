@@ -12,17 +12,16 @@ package certs_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -32,6 +31,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -39,14 +39,14 @@ const signingKid = "cert-hanzo"
 
 type harness struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
@@ -216,9 +216,9 @@ func TestList_RegularMemberRefused(t *testing.T) {
 
 // ---- seed helpers ----
 
-func seedSigningCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) {
+func seedSigningCert(t *testing.T, db orm.DB, key *mldsa.PrivateKey) {
 	t.Helper()
-	priv := string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes()}))
+	priv := testkey.Private(key)
 	keyring.Set(signingKid, priv) // the deployment supplies key material; the row never carries it
 	seedCertRow(t, db, &schema.Cert{Owner: "admin", Name: signingKid, CryptoAlgorithm: schema.AlgMLDSA65})
 }

@@ -122,7 +122,7 @@ func tenantSigner(ctx context.Context, db orm.DB, app *schema.Application) (*Sig
 			why: "names the organization's own cert " + descSafe(app.Cert) + ", and this deployment cannot derive an issuer for the organization",
 			fix: " A platform administrator must set " + EnvTenantIssuer + " and check that the organization's name is not reserved."}
 	}
-	key, err := keyring.TenantKey(ctx, cert.Owner, cert.Name, func(pem string) bool { return keyMatchesCert(pem, cert) })
+	key, err := keyring.TenantKey(ctx, cert.Owner, cert.Name, func(material string) bool { return keyMatchesCert(material, cert) })
 	if err != nil {
 		e := &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert,
 			why: "names the organization's own cert " + descSafe(app.Cert) + ", whose key this deployment cannot read",
@@ -131,14 +131,13 @@ func tenantSigner(ctx context.Context, db orm.DB, app *schema.Application) (*Sig
 	}
 	c := *cert
 	c.PrivateKey = key
-	return NewSignerFromCert(&c, app, iss)
+	return NewSignerFromCert(&c, iss)
 }
 
-// keyMatchesCert reports whether the private key material is the one whose
-// public half the cert row carries (ML-DSA-65 or legacy classical x509 PEM).
-// A key is only ever used for the cert it belongs to.
+// keyMatchesCert reports whether the private key material is the one whose public half the
+// cert row carries. A key is only ever used for the cert it belongs to.
 func keyMatchesCert(material string, cert *schema.Cert) bool {
-	if cert == nil || cert.Certificate == "" || material == "" {
+	if cert.Certificate == "" {
 		return false
 	}
 	c := *cert
@@ -176,10 +175,10 @@ func parseTenantToken(ctx context.Context, db orm.DB, org, raw string, extra ...
 		if cert == nil {
 			return nil, errors.New("verify: unknown signing key")
 		}
-		pub, _, _, err := certPublicKey(cert)
+		pub, err := certPublicKey(cert)
 		return pub, err
 	}
-	opts := append([]jwt.ParserOption{jwt.WithValidMethods(acceptedAlgs()), jwt.WithTimeFunc(nowFunc)}, extra...)
+	opts := append([]jwt.ParserOption{jwt.WithValidMethods(acceptedAlgs), jwt.WithTimeFunc(nowFunc)}, extra...)
 	if _, err := jwt.ParseWithClaims(raw, claims, keyFunc, opts...); err != nil {
 		return nil, err
 	}
@@ -265,7 +264,7 @@ func publishTenant(ctx context.Context, db orm.DB, org string) ([]byte, string, 
 	}
 	keys := make([]any, 0, len(certs))
 	for _, cert := range certs {
-		if !isAllowedSigningAlg(cert) || cert.Certificate == "" {
+		if !isSigningAlg(cert.CryptoAlgorithm) || cert.Certificate == "" {
 			continue
 		}
 		jwk, err := certToJWK(cert)

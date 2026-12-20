@@ -15,16 +15,15 @@ package providers_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/pem"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -35,6 +34,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/providers"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -44,7 +44,7 @@ const certKid = "cert-hanzo"
 
 type certEnv struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
@@ -63,13 +63,11 @@ func certHarness(t *testing.T) *certEnv {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
-	keyring.Set(certKid, string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
-	})))
+	keyring.Set(certKid, testkey.Private(key))
 	seedCert(t, db, "admin", certKid)
 	// A cert the tenant's own org owns — nameable by that tenant, and not signing
 	// material, so it proves the gate pins the OWNER rather than blocking the field.

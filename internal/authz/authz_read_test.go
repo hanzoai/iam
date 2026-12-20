@@ -60,7 +60,7 @@ func leaks(body string) bool {
 // PUBLIC half from the JWKS (RFC 7517).
 func TestCertPrivateKeyNeverLeaks(t *testing.T) {
 	h := newHarness(t)
-	anchor := rsaKeyToPEM(t, h.key) // the admin signing cert's real private key
+	anchor := jwkOf(t, h.key) // the admin signing cert's real private key
 
 	t.Run("the org-admin PoC leaks neither key material nor another tenant's cert", func(t *testing.T) {
 		status, body := h.doBody(t, "GET", "/v1/iam/certs?owner=hanzo", h.token(t, "hanzo/boss"), nil)
@@ -112,7 +112,7 @@ func TestCertPrivateKeyNeverLeaks(t *testing.T) {
 			if status != 200 {
 				t.Fatalf("%s must be public and serve keys, got %d", p, status)
 			}
-			if !strings.Contains(body, `"kty":"MLDSA"`) || !strings.Contains(body, signingKid) {
+			if !strings.Contains(body, `"kty":"AKP"`) || !strings.Contains(body, signingKid) {
 				t.Fatalf("%s must publish the signing key: %s", p, body)
 			}
 			if leaks(body) || strings.Contains(body, `"d":`) {

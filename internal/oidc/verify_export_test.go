@@ -17,7 +17,7 @@ func TestVerifyToken_Exported(t *testing.T) {
 	cert := mldsaCert(t, "cert-hanzo")
 	persistCert(t, db, cert)
 
-	s, err := NewSignerFromCert(cert, testApp(), "https://hanzo.id")
+	s, err := NewSignerFromCert(cert, "https://hanzo.id")
 	if err != nil {
 		t.Fatal(err)
 	}

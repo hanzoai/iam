@@ -4,32 +4,24 @@
 package oidc
 
 import (
-	"crypto/rsa"
+	"crypto/mldsa"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
-// testKey is a small (fast) RSA key — fine for tests; production uses the Cert.
-func testKey(t *testing.T) *rsa.PrivateKey {
-	t.Helper()
-	// A fixed 2048-bit key generated once would be faster, but generating keeps
-	// the test self-contained. 2048 is the JWKS minimum.
-	k, err := rsaGenTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
+// testKey is a fresh ML-DSA-65 key; production uses the Cert.
+func testKey(t *testing.T) *mldsa.PrivateKey { return testkey.New(t) }
 
 func TestSign_RoundTripAndClaims(t *testing.T) {
 	key := testKey(t)
-	s := NewRSASigner(key, "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(key, "cert-hanzo", "https://iam.hanzo.ai")
 	now := time.Unix(1_800_000_000, 0)
 	app := testApp()
 
@@ -41,8 +33,8 @@ func TestSign_RoundTripAndClaims(t *testing.T) {
 	// Verify with the public key + assert every claim.
 	var claims Claims
 	parsed, err := jwt.ParseWithClaims(tokenStr, &claims, func(*jwt.Token) (any, error) {
-		return &key.PublicKey, nil
-	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
+		return key.PublicKey(), nil
+	}, jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -74,7 +66,7 @@ func TestSign_RoundTripAndClaims(t *testing.T) {
 
 func TestSign_ExpiredTokenRejected(t *testing.T) {
 	key := testKey(t)
-	s := NewRSASigner(key, "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(key, "cert-hanzo", "https://iam.hanzo.ai")
 	now := time.Unix(1_800_000_000, 0)
 	tokenStr, err := s.Sign(testApp(), Identity{Id: "u"}, "openid", "", time.Minute, now)
 	if err != nil {
@@ -82,43 +74,36 @@ func TestSign_ExpiredTokenRejected(t *testing.T) {
 	}
 	// Validate well after expiry.
 	var claims Claims
-	_, err = jwt.ParseWithClaims(tokenStr, &claims, func(*jwt.Token) (any, error) { return &key.PublicKey, nil },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(2 * time.Minute) }))
+	_, err = jwt.ParseWithClaims(tokenStr, &claims, func(*jwt.Token) (any, error) { return key.PublicKey(), nil },
+		jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithTimeFunc(func() time.Time { return now.Add(2 * time.Minute) }))
 	if err == nil {
 		t.Fatal("expired token accepted")
 	}
 }
 
 func TestSign_WrongKeyRejected(t *testing.T) {
-	s := NewRSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
 	other := testKey(t)
 	now := time.Unix(1_800_000_000, 0)
 	tokenStr, _ := s.Sign(testApp(), Identity{Id: "u"}, "openid", "", time.Hour, now)
 	var claims Claims
-	_, err := jwt.ParseWithClaims(tokenStr, &claims, func(*jwt.Token) (any, error) { return &other.PublicKey, nil },
-		jwt.WithValidMethods([]string{"RS256"}))
+	_, err := jwt.ParseWithClaims(tokenStr, &claims, func(*jwt.Token) (any, error) { return other.PublicKey(), nil },
+		jwt.WithValidMethods([]string{algMLDSA65}))
 	if err == nil {
 		t.Fatal("token verified under the wrong key")
 	}
 }
 
-func TestParseRSAPrivateKeyPEM_RejectsGarbage(t *testing.T) {
-	if _, err := parseRSAPrivateKeyPEM("not a pem"); err == nil {
-		t.Fatal("garbage PEM accepted")
-	}
-}
-
-func TestNewRSASignerFromCert_PEMRoundTrip(t *testing.T) {
+func TestNewSignerFromCert_JWKRoundTrip(t *testing.T) {
 	key := testKey(t)
-	pemText := rsaKeyToPEM(t, key)
-	cert := &schema.Cert{PrivateKey: pemText, LegacyInterop: true}
+	cert := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65, PrivateKey: testkey.Private(key)}
 	cert.Name = "cert-hanzo"
-	s, err := NewRSASignerFromCert(cert, "https://iam.hanzo.ai")
+	s, err := NewSignerFromCert(cert, "https://iam.hanzo.ai")
 	if err != nil {
-		t.Fatalf("load from cert PEM: %v", err)
+		t.Fatalf("load from cert JWK: %v", err)
 	}
-	if s.Kid() != "cert-hanzo" || s.PublicKey() == nil {
-		t.Fatal("signer from cert missing kid/public key")
+	if s.Kid() != "cert-hanzo" || s.Alg() != "ML-DSA-65" {
+		t.Fatal("signer from cert missing kid or alg")
 	}
 	// Sign+verify to prove the parsed key works.
 	now := time.Unix(1_800_000_000, 0)
@@ -127,9 +112,29 @@ func TestNewRSASignerFromCert_PEMRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var claims Claims
-	if _, err := jwt.ParseWithClaims(str, &claims, func(*jwt.Token) (any, error) { return s.PublicKey(), nil },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) })); err != nil {
+	if _, err := jwt.ParseWithClaims(str, &claims, func(*jwt.Token) (any, error) { return key.PublicKey(), nil },
+		jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) })); err != nil {
 		t.Fatalf("verify with cert-loaded key: %v", err)
+	}
+}
+
+// Nothing here signs under another algorithm: a cert that is not ML-DSA-65, whatever
+// key material it holds, builds no Signer.
+func TestNewSignerFromCert_RefusesEverythingButMLDSA65(t *testing.T) {
+	jwk := testkey.Private(testKey(t))
+	for name, c := range map[string]*schema.Cert{
+		"nil":                  nil,
+		"rs256":                {CryptoAlgorithm: "RS256", PrivateKey: jwk},
+		"es256":                {CryptoAlgorithm: "ES256", PrivateKey: jwk},
+		"retired spelling":     {CryptoAlgorithm: "MLDSA65", PrivateKey: jwk},
+		"lower case":           {CryptoAlgorithm: "ml-dsa-65", PrivateKey: jwk},
+		"no algorithm":         {PrivateKey: jwk},
+		"ML-DSA-65, no key":    {CryptoAlgorithm: schema.AlgMLDSA65},
+		"ML-DSA-65, a PEM key": {CryptoAlgorithm: schema.AlgMLDSA65, PrivateKey: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"},
+	} {
+		if _, err := NewSignerFromCert(c, "https://iam.hanzo.ai"); err == nil {
+			t.Errorf("%s: a signer was built", name)
+		}
 	}
 }
 
@@ -149,7 +154,7 @@ func TestNewRSASignerFromCert_PEMRoundTrip(t *testing.T) {
 // display name is carried under its own claim where nothing resolves an account
 // from it.
 func TestSignNamesTheUsernameNeverTheDisplayName(t *testing.T) {
-	s := NewRSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
 	now := time.Unix(1_800_000_000, 0)
 	z := Identity{Id: "hanzo/z", Email: "z@hanzo.ai", Name: "z", Display: "Grace Hopper"}
 
@@ -247,7 +252,7 @@ func TestBillingAccountForOnlyAdminsSpendThePool(t *testing.T) {
 // maps groups→admin must see `admin` here. Reading the home org instead denies
 // every operator who also does ordinary work.
 func TestSign_GroupsCarriesMembershipNotTheHomeOrg(t *testing.T) {
-	s := NewRSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
 	now := time.Unix(1_800_000_000, 0)
 	id := Identity{Id: "hanzo/z", Email: "z@hanzo.ai", Name: "z", Orgs: []schema.OrgRef{
 		{Org: "hanzo", Role: store.RoleAdmin}, // home org, first
@@ -282,7 +287,7 @@ func TestSign_GroupsCarriesMembershipNotTheHomeOrg(t *testing.T) {
 // groups list published as `[]` would read as "belongs to nothing" rather than
 // "was never asked", and omitempty is what keeps those distinguishable.
 func TestSign_MachineTokenOmitsGroups(t *testing.T) {
-	s := NewRSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
+	s := NewMLDSASigner(testKey(t), "cert-hanzo", "https://iam.hanzo.ai")
 	tokenStr, err := s.Sign(testApp(), Identity{Id: "app/machine"}, "openid", "", time.Hour, time.Unix(1_800_000_000, 0))
 	if err != nil {
 		t.Fatal(err)

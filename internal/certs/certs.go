@@ -171,18 +171,6 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	if in.Scope == schema.CertTenant {
 		return h.createTenant(ctx, in)
 	}
-	// Non-SSL signing certs default to post-quantum MLDSA65 (FIPS 204).
-	// Legacy classical algorithms (RSA/ECDSA) are refused unless explicitly
-	// opted in with LegacyInterop: true.
-	if !strings.EqualFold(in.Type, "SSL") {
-		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" &&
-			schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop {
-			return nil, zip.ErrBadRequest(
-				"legacy classical signing algorithm " + alg +
-					" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
-			)
-		}
-	}
 	// A platform cert never takes a name an organization's cert signs under, whatever its case.
 	if policy.IsSigningOwner(in.Owner) {
 		taken, err := store.TenantKidTaken(ctx, h.db, in.Name)
@@ -206,6 +194,7 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	model := cert.Model
 	*cert = *in
 	cert.Model = model
+	// A signing cert is ML-DSA-65 unless it says otherwise.
 	if !strings.EqualFold(cert.Type, "SSL") && strings.TrimSpace(cert.CryptoAlgorithm) == "" {
 		cert.CryptoAlgorithm = schema.AlgMLDSA65
 	}
@@ -263,18 +252,6 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 			return nil, zip.ErrInternal(err.Error())
 		}
 		return cert.Mask(), nil
-	}
-	// Refuse setting or switching a signing cert to a legacy classical algorithm
-	// unless LegacyInterop is explicitly enabled (either on the existing row or
-	// in this update). Metadata-only PUTs that omit CryptoAlgorithm are unaffected.
-	if !strings.EqualFold(cert.Type, "SSL") && !strings.EqualFold(in.Type, "SSL") {
-		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" &&
-			schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop && !cert.LegacyInterop {
-			return nil, zip.ErrBadRequest(
-				"legacy classical signing algorithm " + alg +
-					" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
-			)
-		}
 	}
 	dst := reflect.ValueOf(cert).Elem()
 	src := reflect.ValueOf(in).Elem()

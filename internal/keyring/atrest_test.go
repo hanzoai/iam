@@ -34,7 +34,7 @@ func TestSigningKeyNeverReachesTheDatabaseFile(t *testing.T) {
 
 	const material = "-----BEGIN RSA PRIVATE KEY-----\nCANARYKEYMATERIAL\n-----END RSA PRIVATE KEY-----"
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-atrest", "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-atrest", schema.AlgMLDSA65
 	c.PrivateKey = material
 	c.SetId("admin/cert-atrest")
 	if err := c.CreateCtx(context.Background()); err != nil {

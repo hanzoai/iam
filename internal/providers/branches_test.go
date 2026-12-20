@@ -5,16 +5,15 @@ package providers_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -25,6 +24,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/providers"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -151,15 +151,13 @@ func guardedList(t *testing.T) (*zip.App, string) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
 	// The signing cert the verifier trusts. The row carries no key material; the
 	// deployment supplies it through the keyring, keyed by the cert's name.
-	keyring.Set(listKid, string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
-	})))
+	keyring.Set(listKid, testkey.Private(key))
 	cert := orm.New[schema.Cert](db)
 	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", listKid, schema.AlgMLDSA65
 	cert.SetId("admin/" + listKid)

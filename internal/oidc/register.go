@@ -279,7 +279,7 @@ func newClient(reg *registrar, in clientMetadata) (*schema.Application, error) {
 		ClientId:     id,
 		Organization: reg.Organization,
 		DisplayName:  name + " (" + hostsOf(uris) + ")",
-		Cert:         "cert-" + reg.Organization,
+		Cert:         "cert-" + reg.Organization + "-pq",
 		GrantTypes:   grants,
 		RedirectUris: uris,
 		IsShared:     true,

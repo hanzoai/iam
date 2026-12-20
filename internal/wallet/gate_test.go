@@ -5,22 +5,22 @@ package wallet
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"crypto/mldsa"
+
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -32,15 +32,13 @@ import (
 // derived from. Without one there is no key, so no session can be issued at all.
 func signingCert(t *testing.T, db orm.DB) {
 	t.Helper()
-	_, k, err := mldsa65.GenerateKey(rand.Reader)
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-session", schema.AlgMLDSA65
-	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	})))
+	keyring.Set(c.Name, testkey.Private(k))
 	c.SetId("admin/cert-session")
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed cert: %v", err)

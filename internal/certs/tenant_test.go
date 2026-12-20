@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"net/http/httptest"
@@ -16,9 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
+	"crypto/mldsa"
 
+	"github.com/golang-jwt/jwt/v5"
+
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
@@ -131,8 +132,9 @@ func TestTenantCert_WhoMayCreateAndWhatIsRefused(t *testing.T) {
 		{"supplied certificate", "acme/boss", map[string]any{"owner": "acme", "name": "mine", "certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"}, 400, false},
 		{"supplied secret", "acme/boss", map[string]any{"owner": "acme", "name": "mine2", "accessSecret": "s"}, 400, false},
 		{"another algorithm", "acme/boss", map[string]any{"owner": "acme", "name": "es-key", "cryptoAlgorithm": "ES256"}, 400, false},
-		{"legacy RS256 without opt-in refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-blocked", "cryptoAlgorithm": "RS256"}, 400, false},
-		{"legacy RS256 with explicit opt-in allowed", "acme/boss", map[string]any{"owner": "acme", "name": "rs-interop", "cryptoAlgorithm": "RS256", "legacyInterop": true}, 200, true},
+		{"RS256 is refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-blocked", "cryptoAlgorithm": "RS256"}, 400, false},
+		{"the registered ML-DSA-65 name is accepted", "acme/boss", map[string]any{"owner": "acme", "name": "pq-key", "cryptoAlgorithm": "ML-DSA-65"}, 200, true},
+		{"a retired spelling is refused", "acme/boss", map[string]any{"owner": "acme", "name": "old-name", "cryptoAlgorithm": "MLDSA65"}, 400, false},
 		{"too long a life", "acme/boss", map[string]any{"owner": "acme", "name": "old-key", "expireInYears": 21}, 400, false},
 	} {
 		body := tc.body
@@ -192,41 +194,41 @@ func TestTenantCert_KeyNeverInAResponseAndRowHoldsThePublicHalf(t *testing.T) {
 		t.Fatalf("create: %d %s", st, created)
 	}
 	priv, err := v.Get(context.Background(), "acme", "acme-key")
-	if err != nil || !strings.Contains(priv, "PRIVATE KEY") {
+	if err != nil || !strings.Contains(priv, `"priv"`) {
 		t.Fatalf("the vault holds no key: %v", err)
 	}
 	var row schema.Cert
 	if err := json.Unmarshal([]byte(created), &row); err != nil {
 		t.Fatal(err)
 	}
-	if row.Scope != schema.CertTenant || row.Owner != "acme" || row.CryptoAlgorithm != schema.AlgMLDSA65 || row.Type != schema.AlgMLDSA65 {
+	if row.Scope != schema.CertTenant || row.Owner != "acme" || row.CryptoAlgorithm != schema.AlgMLDSA65 || row.Type != "jwk" {
 		t.Fatalf("row = %+v", row)
 	}
 	// The public key on the row is the public half of the vault's ML-DSA-65 key.
-	pubBlock, _ := pem.Decode([]byte(row.Certificate))
-	if pubBlock == nil {
-		t.Fatal("row.Certificate is not PEM")
+	pubJWK, err := policy.ParseJWK([]byte(row.Certificate))
+	if err != nil {
+		t.Fatalf("row.Certificate is not a JWK: %v", err)
 	}
-	pubKey := new(mldsa65.PublicKey)
-	if err := pubKey.UnmarshalBinary(pubBlock.Bytes); err != nil {
-		t.Fatalf("unmarshal public key: %v", err)
+	pubKey, err := pubJWK.PublicKey()
+	if err != nil {
+		t.Fatalf("row.Certificate is not an ML-DSA-65 public key: %v", err)
 	}
-	kb, _ := pem.Decode([]byte(priv))
-	if kb == nil {
-		t.Fatal("vault key is not PEM")
+	if pubJWK.Priv != "" {
+		t.Fatal("the row's certificate carries a private half")
 	}
-	sk := new(mldsa65.PrivateKey)
-	if err := sk.UnmarshalBinary(kb.Bytes); err != nil {
-		t.Fatalf("unmarshal private key: %v", err)
+	privJWK, err := policy.ParseJWK([]byte(priv))
+	if err != nil {
+		t.Fatalf("vault key is not a JWK: %v", err)
 	}
-	derivedPub := sk.Public().(*mldsa65.PublicKey)
-	if !bytes.Equal(pubKey.Bytes(), derivedPub.Bytes()) {
+	sk, err := privJWK.PrivateKey()
+	if err != nil {
+		t.Fatalf("vault key is not an ML-DSA-65 private key: %v", err)
+	}
+	if !bytes.Equal(pubKey.Bytes(), sk.PublicKey().Bytes()) {
 		t.Fatal("the row's certificate is not the vault key's public half")
 	}
-	// No surface serves the private half, or any private parameter of it.
-	// Note: in FIPS 204 ML-DSA-65 the first 32 bytes of sk are the public seed rho
-	// (shared with the public key); secret vectors K/tr/s1/s2/t0 start at offset 32.
-	secrets := []string{priv, "PRIVATE KEY", base64Std(sk.Bytes()[32:]), base64Std(sk.Bytes()[128:]), `"privateKey"`}
+	// No surface serves the private half, or the seed it is made of.
+	secrets := []string{priv, privJWK.Priv, `"priv"`, `"privateKey"`}
 	_, got := h.send(t, "GET", "/v1/iam/certs/acme/acme-key", boss, nil)
 	_, list := h.send(t, "GET", "/v1/iam/certs?owner=acme", boss, nil)
 	root := h.token(t, "admin/root")
@@ -238,17 +240,6 @@ func TestTenantCert_KeyNeverInAResponseAndRowHoldsThePublicHalf(t *testing.T) {
 			}
 		}
 	}
-}
-
-func base64Std(b []byte) string {
-	const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	// a prefix long enough to identify the value without the whole key
-	var out []byte
-	for i := 0; i+2 < len(b) && len(out) < 24; i += 3 {
-		n := uint(b[i])<<16 | uint(b[i+1])<<8 | uint(b[i+2])
-		out = append(out, a[n>>18&63], a[n>>12&63], a[n>>6&63], a[n&63])
-	}
-	return string(out)
 }
 
 // A tenant cert stays what it was made: a PUT changes its display name and nothing
@@ -311,9 +302,12 @@ func TestTenantCert_ATenantTokenIsRefusedAtThePlatformGuard(t *testing.T) {
 		t.Fatalf("create: %d %s", st, out)
 	}
 	priv, _ := v.Get(context.Background(), "acme", "acme-key")
-	block, _ := pem.Decode([]byte(priv))
-	key := new(mldsa65.PrivateKey)
-	if err := key.UnmarshalBinary(block.Bytes); err != nil {
+	tenantJWK, err := policy.ParseJWK([]byte(priv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := tenantJWK.PrivateKey()
+	if err != nil {
 		t.Fatal(err)
 	}
 	claims := func(iss string) jwt.MapClaims {
@@ -322,7 +316,7 @@ func TestTenantCert_ATenantTokenIsRefusedAtThePlatformGuard(t *testing.T) {
 			"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 		}
 	}
-	sign := func(iss, kid string, k *mldsa65.PrivateKey) string {
+	sign := func(iss, kid string, k *mldsa.PrivateKey) string {
 		tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, claims(iss))
 		tok.Header["kid"] = kid
 		s, err := tok.SignedString(k)

@@ -4,173 +4,142 @@
 package oidc
 
 import (
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/pem"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// ML-DSA-65 (FIPS 204) is the post-quantum half of the signing story. These
-// tests pin its material decoding (PEM / std-base64 / url-base64), key parsing,
-// cert→public resolution, and the signing-method contract (type + length +
-// signature checks).
+// ML-DSA-65 (FIPS 204) in its registered JOSE form: alg "ML-DSA-65", an AKP JWK
+// whose private half is the 32-byte seed. These tests pin the key-material parsing,
+// the cert→public resolution, and that a token this package signs carries the
+// registered header and verifies under the published key.
 
-// decodeKeyMaterial accepts the three shapes a Cert row stores raw keys in and
-// rejects everything else.
-func TestDecodeKeyMaterial(t *testing.T) {
-	raw := []byte{0xDE, 0xAD, 0xBE, 0xEF}
-	cases := []struct {
-		name     string
-		material string
-		want     []byte
-		wantErr  bool
-	}{
-		{"pem envelope", string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: raw})), raw, false},
-		{"std base64", base64.StdEncoding.EncodeToString(raw), raw, false},
-		{"raw url base64", base64.RawURLEncoding.EncodeToString([]byte{0xFB, 0xEF, 0xFF}), []byte{0xFB, 0xEF, 0xFF}, false},
-		{"leading/trailing space trimmed", "  " + base64.StdEncoding.EncodeToString(raw) + "  ", raw, false},
-		{"empty", "", nil, true},
-		{"whitespace only", "   ", nil, true},
-		{"not pem nor base64", "@@@not-valid@@@", nil, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeKeyMaterial(tc.material)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("want error, got %x", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("decodeKeyMaterial: %v", err)
-			}
-			if string(got) != string(tc.want) {
-				t.Fatalf("got %x, want %x", got, tc.want)
-			}
-		})
-	}
-}
-
-// parseMLDSA65PrivateKey / parseMLDSA65PublicKey round-trip a real key and
-// refuse material of the wrong length or shape.
-func TestParseMLDSA65Keys(t *testing.T) {
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestParseMLDSAKeys(t *testing.T) {
+	sk := testkey.New(t)
+	pubJWK, privJWK := testkey.Public(sk), testkey.Private(sk)
 
 	t.Run("private round-trip", func(t *testing.T) {
-		got, err := parseMLDSA65PrivateKey(base64.StdEncoding.EncodeToString(sk.Bytes()))
+		got, err := parseMLDSAPrivateKey(privJWK)
 		if err != nil {
 			t.Fatalf("parse private: %v", err)
 		}
-		gotPub, ok := got.Public().(*mldsa65.PublicKey)
-		if !ok || string(gotPub.Bytes()) != string(pub.Bytes()) {
+		if !got.PublicKey().Equal(sk.PublicKey()) {
 			t.Fatal("parsed private key does not carry the original public half")
 		}
 	})
 	t.Run("public round-trip", func(t *testing.T) {
-		got, err := parseMLDSA65PublicKey(base64.StdEncoding.EncodeToString(pub.Bytes()))
+		got, err := parseMLDSAPublicKey(pubJWK)
 		if err != nil {
 			t.Fatalf("parse public: %v", err)
 		}
-		if string(got.Bytes()) != string(pub.Bytes()) {
-			t.Fatal("parsed public key bytes differ")
+		if !got.Equal(sk.PublicKey()) {
+			t.Fatal("parsed public key differs")
 		}
 	})
-	t.Run("private rejects wrong length", func(t *testing.T) {
-		if _, err := parseMLDSA65PrivateKey(base64.StdEncoding.EncodeToString([]byte{1, 2, 3})); err == nil {
-			t.Fatal("short private material accepted")
+	t.Run("a public JWK is no signing key", func(t *testing.T) {
+		if _, err := parseMLDSAPrivateKey(pubJWK); err == nil {
+			t.Fatal("a public JWK parsed as a private key")
 		}
 	})
-	t.Run("public rejects wrong length", func(t *testing.T) {
-		if _, err := parseMLDSA65PublicKey(base64.StdEncoding.EncodeToString([]byte{1, 2, 3})); err == nil {
-			t.Fatal("short public material accepted")
+
+	// Everything that is not exactly the registered AKP form is refused: the retired
+	// spellings, raw bytes, PEM, a seed of the wrong length, a private half that is
+	// not the public half's.
+	other := testkey.New(t)
+	var mixed map[string]any
+	_ = json.Unmarshal([]byte(privJWK), &mixed)
+	var otherJWK map[string]any
+	_ = json.Unmarshal([]byte(testkey.Private(other)), &otherJWK)
+	mixed["pub"] = otherJWK["pub"]
+	mixedJSON, _ := json.Marshal(mixed)
+
+	for name, material := range map[string]string{
+		"empty":                "",
+		"garbage":              "@@@",
+		"std base64 raw bytes": base64.StdEncoding.EncodeToString([]byte{1, 2, 3}),
+		"pem":                  "-----BEGIN MLDSA65 PRIVATE KEY-----\nAAAA\n-----END MLDSA65 PRIVATE KEY-----",
+		"retired kty and alg":  strings.NewReplacer(`"kty":"AKP"`, `"kty":"MLDSA"`, `"alg":"ML-DSA-65"`, `"alg":"MLDSA65"`).Replace(privJWK),
+		"wrong alg":            strings.Replace(privJWK, `"alg":"ML-DSA-65"`, `"alg":"ML-DSA-44"`, 1),
+		"short seed":           strings.Replace(privJWK, `"priv":"`, `"priv":"AA`, 1)[:len(privJWK)-4] + `AA"}`,
+		"pub and priv differ":  string(mixedJSON),
+	} {
+		if _, err := parseMLDSAPrivateKey(material); err == nil {
+			t.Errorf("%s: parsed as a private key", name)
 		}
-	})
-	t.Run("private rejects garbage material", func(t *testing.T) {
-		if _, err := parseMLDSA65PrivateKey("@@@"); err == nil {
-			t.Fatal("garbage private material accepted")
+	}
+	for name, material := range map[string]string{
+		"empty":               "",
+		"garbage":             "@@@",
+		"raw bytes":           base64.StdEncoding.EncodeToString(sk.PublicKey().Bytes()),
+		"retired kty and alg": strings.NewReplacer(`"kty":"AKP"`, `"kty":"MLDSA"`, `"alg":"ML-DSA-65"`, `"alg":"MLDSA65"`).Replace(pubJWK),
+		"short pub":           strings.Replace(pubJWK, `"pub":"`, `"pub":"AA`, 1),
+	} {
+		if _, err := parseMLDSAPublicKey(material); err == nil {
+			t.Errorf("%s: parsed as a public key", name)
 		}
-	})
-	t.Run("public rejects garbage material", func(t *testing.T) {
-		if _, err := parseMLDSA65PublicKey("@@@"); err == nil {
-			t.Fatal("garbage public material accepted")
-		}
-	})
+	}
 }
 
-// mldsa65PublicFromCert reads the published half when present and derives it
-// from the private key otherwise; it never returns private material.
-func TestMLDSA65PublicFromCert(t *testing.T) {
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+// mldsaPublicFromCert reads the published half when present and derives it from the
+// private key otherwise; a published half that does not parse is an error, never
+// silently replaced by the private key's.
+func TestMLDSAPublicFromCert(t *testing.T) {
+	sk := testkey.New(t)
 	t.Run("from published certificate", func(t *testing.T) {
-		c := &schema.Cert{CryptoAlgorithm: "MLDSA65",
-			Certificate: base64.StdEncoding.EncodeToString(pub.Bytes()),
-			PrivateKey:  "ignored-because-published-present"}
-		got, err := mldsa65PublicFromCert(c)
-		if err != nil {
-			t.Fatalf("from cert: %v", err)
-		}
-		if string(got.Bytes()) != string(pub.Bytes()) {
-			t.Fatal("published public half not returned")
+		c := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65, Certificate: testkey.Public(sk), PrivateKey: "ignored-because-published-present"}
+		got, err := mldsaPublicFromCert(c)
+		if err != nil || !got.Equal(sk.PublicKey()) {
+			t.Fatalf("published half not returned: %v", err)
 		}
 	})
 	t.Run("derived from private key", func(t *testing.T) {
-		c := &schema.Cert{CryptoAlgorithm: "MLDSA65", PrivateKey: base64.StdEncoding.EncodeToString(sk.Bytes())}
-		got, err := mldsa65PublicFromCert(c)
-		if err != nil {
-			t.Fatalf("derive: %v", err)
-		}
-		if string(got.Bytes()) != string(pub.Bytes()) {
-			t.Fatal("derived public half differs from the key's own public half")
+		c := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65, PrivateKey: testkey.Private(sk)}
+		got, err := mldsaPublicFromCert(c)
+		if err != nil || !got.Equal(sk.PublicKey()) {
+			t.Fatalf("derived public half differs: %v", err)
 		}
 	})
-	t.Run("bad published falls through to private", func(t *testing.T) {
-		c := &schema.Cert{CryptoAlgorithm: "MLDSA65",
-			Certificate: "not-decodable",
-			PrivateKey:  base64.StdEncoding.EncodeToString(sk.Bytes())}
-		got, err := mldsa65PublicFromCert(c)
-		if err != nil {
-			t.Fatalf("fallback: %v", err)
-		}
-		if string(got.Bytes()) != string(pub.Bytes()) {
-			t.Fatal("fallback did not derive the correct public half")
+	t.Run("a bad published half is an error", func(t *testing.T) {
+		c := &schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65, Certificate: "not-decodable", PrivateKey: testkey.Private(sk)}
+		if _, err := mldsaPublicFromCert(c); err == nil {
+			t.Fatal("an unparseable published key was replaced by the signing key's")
 		}
 	})
-	t.Run("no usable material errors", func(t *testing.T) {
-		c := &schema.Cert{CryptoAlgorithm: "MLDSA65", PrivateKey: "@@@"}
-		if _, err := mldsa65PublicFromCert(c); err == nil {
-			t.Fatal("cert with no usable material accepted")
+	t.Run("no material errors", func(t *testing.T) {
+		if _, err := mldsaPublicFromCert(&schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65}); err == nil {
+			t.Fatal("a cert with no material was accepted")
+		}
+		if _, err := mldsaPublicFromCert(&schema.Cert{CryptoAlgorithm: schema.AlgMLDSA65, PrivateKey: "@@@"}); err == nil {
+			t.Fatal("a cert with unusable material was accepted")
 		}
 	})
 }
 
-// isMLDSACert normalizes the declared algorithm before matching.
+// isMLDSACert matches the registered name exactly: it is an identifier, not a label.
 func TestIsMLDSACert(t *testing.T) {
-	cases := []struct {
-		alg  string
-		want bool
-	}{
-		{"MLDSA65", true},
-		{"ML-DSA-65", true},
-		{"mldsa65", true},
-		{"RS256", false},
-		{"ES256", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := isMLDSACert(&schema.Cert{CryptoAlgorithm: tc.alg}); got != tc.want {
-			t.Fatalf("isMLDSACert(%q) = %v, want %v", tc.alg, got, tc.want)
+	for alg, want := range map[string]bool{
+		"ML-DSA-65": true,
+		"ml-dsa-65": false,
+		"MLDSA65":   false,
+		"mldsa65":   false,
+		"ML-DSA-44": false,
+		"RS256":     false,
+		"ES256":     false,
+		"":          false,
+	} {
+		if got := isMLDSACert(&schema.Cert{CryptoAlgorithm: alg}); got != want {
+			t.Errorf("isMLDSACert(%q) = %v, want %v", alg, got, want)
+		}
+		if got := isSigningAlg(alg); alg == "ml-dsa-65" || alg == "MLDSA65" || alg == "mldsa65" || alg == "ML-DSA-44" {
+			if got {
+				t.Errorf("isSigningAlg(%q) accepted a spelling that is not the registered name", alg)
+			}
 		}
 	}
 	if isMLDSACert(nil) {
@@ -178,53 +147,34 @@ func TestIsMLDSACert(t *testing.T) {
 	}
 }
 
-// The ML-DSA signing method signs and verifies a real signature and rejects
-// every off-contract input (wrong key type, wrong signature length, tampered
-// signature) as an error, never a panic.
-func TestSigningMethodMLDSA65(t *testing.T) {
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+// A Signer built from an ML-DSA-65 key writes the registered header and signs a
+// token the published key verifies, and nothing signed under a different alg
+// header verifies under it.
+func TestMLDSASignerHeaderAndRoundTrip(t *testing.T) {
+	sk := testkey.New(t)
+	s := NewMLDSASigner(sk, "cert-pq", "https://hanzo.id")
+	if s.Alg() != "ML-DSA-65" {
+		t.Fatalf("alg = %q, want ML-DSA-65", s.Alg())
 	}
-	const input = "eyJhbGciOiJNTERTQTY1In0.eyJzdWIiOiJhbGljZSJ9"
-
-	sig, err := SigningMethodMLDSA65.Sign(input, sk)
+	raw, err := s.signTyped(jwt.MapClaims{"sub": "admin/alice"}, "")
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	if err := SigningMethodMLDSA65.Verify(input, sig, pub); err != nil {
-		t.Fatalf("verify valid: %v", err)
+	parts := strings.Split(raw, ".")
+	hdr, _ := base64.RawURLEncoding.DecodeString(parts[0])
+	var h map[string]any
+	_ = json.Unmarshal(hdr, &h)
+	if h["alg"] != "ML-DSA-65" || h["kid"] != "cert-pq" || h["typ"] != "JWT" {
+		t.Fatalf("header = %v", h)
 	}
-	if SigningMethodMLDSA65.Alg() != algMLDSA65 {
-		t.Fatalf("alg = %q, want %s", SigningMethodMLDSA65.Alg(), algMLDSA65)
+	sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	if len(sig) != 3309 {
+		t.Fatalf("signature is %d bytes, want 3309 (FIPS 204 ML-DSA-65)", len(sig))
 	}
-
-	t.Run("sign wrong key type", func(t *testing.T) {
-		if _, err := SigningMethodMLDSA65.Sign(input, "not-a-key"); err != jwt.ErrInvalidKeyType {
-			t.Fatalf("err = %v, want ErrInvalidKeyType", err)
-		}
-	})
-	t.Run("verify wrong key type", func(t *testing.T) {
-		if err := SigningMethodMLDSA65.Verify(input, sig, "not-a-key"); err != jwt.ErrInvalidKeyType {
-			t.Fatalf("err = %v, want ErrInvalidKeyType", err)
-		}
-	})
-	t.Run("verify wrong signature length", func(t *testing.T) {
-		if err := SigningMethodMLDSA65.Verify(input, []byte{0x00, 0x01}, pub); err != jwt.ErrSignatureInvalid {
-			t.Fatalf("err = %v, want ErrSignatureInvalid", err)
-		}
-	})
-	t.Run("verify tampered signature", func(t *testing.T) {
-		bad := make([]byte, len(sig))
-		copy(bad, sig)
-		bad[0] ^= 0xFF
-		if err := SigningMethodMLDSA65.Verify(input, bad, pub); err != jwt.ErrSignatureInvalid {
-			t.Fatalf("err = %v, want ErrSignatureInvalid", err)
-		}
-	})
-	t.Run("verify wrong input", func(t *testing.T) {
-		if err := SigningMethodMLDSA65.Verify(input+"x", sig, pub); err != jwt.ErrSignatureInvalid {
-			t.Fatalf("err = %v, want ErrSignatureInvalid", err)
-		}
-	})
+	if _, err := jwt.Parse(raw, func(*jwt.Token) (any, error) { return sk.PublicKey(), nil }, jwt.WithValidMethods([]string{"ML-DSA-65"})); err != nil {
+		t.Fatalf("verify under the published key: %v", err)
+	}
+	if _, err := jwt.Parse(raw, func(*jwt.Token) (any, error) { return testkey.New(t).PublicKey(), nil }, jwt.WithValidMethods([]string{"ML-DSA-65"})); err == nil {
+		t.Fatal("verified under another key")
+	}
 }

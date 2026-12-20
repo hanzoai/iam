@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"math/big"
 	"testing"
 )
 
@@ -40,4 +42,15 @@ func rsaKeyToPEM(t *testing.T, k *rsa.PrivateKey) string {
 	t.Helper()
 	der := x509.MarshalPKCS1PrivateKey(k)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: der}))
+}
+
+// rsaJWK encodes an RSA public key as the JWK a cluster or an upstream provider
+// publishes (RFC 7518 §6.3): the shape of what arrives from outside, never of what
+// this IAM publishes.
+func rsaJWK(k *rsa.PublicKey) map[string]any {
+	return map[string]any{
+		"kty": "RSA",
+		"n":   base64.RawURLEncoding.EncodeToString(k.N.Bytes()),
+		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes()),
+	}
 }

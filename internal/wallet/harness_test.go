@@ -7,9 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,10 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 	luxcrypto "lux.network/geth/crypto"
 	"zap-proto.io/zip"
 
@@ -31,6 +30,7 @@ import (
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 
@@ -436,14 +436,14 @@ func challenges(t *testing.T, db orm.DB) []*schema.Challenge {
 
 // seedCert seeds the platform signing cert — what signs a token and keys a
 // session — and returns its key.
-func seedCert(t *testing.T, db orm.DB) *mldsa65.PrivateKey {
+func seedCert(t *testing.T, db orm.DB) *mldsa.PrivateKey {
 	t.Helper()
 	// Once per store: a code is digested under this cert, so sending one seeds it,
 	// and a test that seeds it too finds it there.
 	if k, ok := certKeys.Load(db); ok {
-		return k.(*mldsa65.PrivateKey)
+		return k.(*mldsa.PrivateKey)
 	}
-	_, k, err := mldsa65.GenerateKey(rand.Reader)
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
@@ -451,7 +451,7 @@ func seedCert(t *testing.T, db orm.DB) *mldsa65.PrivateKey {
 	c.Owner = "admin" // a reserved signing-cert owner — the trust boundary
 	c.Name = "cert-wallet"
 	c.CryptoAlgorithm = schema.AlgMLDSA65
-	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes()})))
+	keyring.Set(c.Name, testkey.Private(k))
 	c.SetId("admin/cert-wallet")
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed cert: %v", err)

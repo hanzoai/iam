@@ -27,8 +27,8 @@ debug-tools: ## Install or verify the local Delve executable.
 
 debug: debug-tools ## Launch standalone IAM under Delve with an isolated local database.
 	@umask 077; mkdir -p .dev/keys; \
-	  if [ ! -s .dev/keys/cert-dev ]; then openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .dev/keys/cert-dev || exit 1; fi; \
-	  if [ ! -f .dev/init_data.json ]; then printf '%s\n' '{"organizations":[{"owner":"admin","name":"hanzo"}],"certs":[{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"RS256"}],"applications":[{"owner":"admin","name":"hanzo-dev","clientId":"hanzo-dev","organization":"hanzo","enablePassword":true}]}' > .dev/init_data.json; fi
+	  if [ ! -s .dev/keys/cert-dev ]; then $(GO) run . keygen --out .dev/keys/cert-dev >/dev/null || exit 1; fi; \
+	  if [ ! -f .dev/init_data.json ]; then printf '%s\n' '{"organizations":[{"owner":"admin","name":"hanzo"}],"certs":[{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"ML-DSA-65"}],"applications":[{"owner":"admin","name":"hanzo-dev","clientId":"hanzo-dev","organization":"hanzo","enablePassword":true}]}' > .dev/init_data.json; fi
 	@IAM_ISSUER= IAM_ISSUER_MAP= IAM_DEV_HOST_RELATIVE=1 IAM_SIGNING_KEYS="$(CURDIR)/.dev/keys" "$(DLV)" debug . -- serve --store sqlite --db "$(CURDIR)/.dev/iam-debug.db" --http http://127.0.0.1:$(DEBUG_HTTP_PORT) --zap 127.0.0.1:$(DEBUG_ZAP_PORT) --ops '' --init-data "$(CURDIR)/.dev/init_data.json"
 
 debug-attach: debug-tools ## Attach to a local IAM process (PID required).

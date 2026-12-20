@@ -15,10 +15,8 @@ package authz_test
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -26,8 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -36,6 +35,7 @@ import (
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 
@@ -48,16 +48,16 @@ const signingKid = "cert-hanzo" // the seeded admin signing cert's name = JWKS k
 // the signing cert holds, and a distinct "other" key for the wrong-key bearer test.
 var (
 	anchorKeyOnce, otherKeyOnce sync.Once
-	anchorKey, otherKey         *mldsa65.PrivateKey
+	anchorKey, otherKey         *mldsa.PrivateKey
 )
 
-func trustKey() *mldsa65.PrivateKey {
+func trustKey() *mldsa.PrivateKey {
 	anchorKeyOnce.Do(func() { anchorKey = mustMLDSA() })
 	return anchorKey
 }
 
-func mustMLDSA() *mldsa65.PrivateKey {
-	_, k, err := mldsa65.GenerateKey(rand.Reader)
+func mustMLDSA() *mldsa.PrivateKey {
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		panic(err)
 	}
@@ -70,7 +70,7 @@ func mustMLDSA() *mldsa65.PrivateKey {
 // just a status code).
 type harness struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
@@ -127,7 +127,7 @@ func newHarness(t *testing.T) *harness {
 	// Trust anchor: the admin-owned signing cert the verifier and JWKS trust.
 	// Poisoning tests target THIS row, so a bypassed guard would really overwrite
 	// the live signing key.
-	seedCert(t, db, "admin", signingKid, rsaKeyToPEM(t, key))
+	seedCert(t, db, "admin", signingKid, jwkOf(t, key))
 
 	// Principals: one per scope, plus a revoked user and a cross-tenant org.
 	seedUser(t, db, "admin", "root", true, false, false)   // SuperAdmin (org == admin && isAdmin)
@@ -153,7 +153,7 @@ func newHarness(t *testing.T) *harness {
 // expiry, under the trusted kid — the exact shape a real token carries.
 func (h *harness) mint(t *testing.T, sub string, exp time.Time) string {
 	t.Helper()
-	return signRS256(t, h.key, signingKid, jwt.MapClaims{
+	return signToken(t, h.key, signingKid, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub,
 		"iat": time.Now().Add(-time.Minute).Unix(),
@@ -172,7 +172,7 @@ func (h *harness) token(t *testing.T, sub string) string {
 // subject, never these claims — the org-confusion escalation defense.
 func (h *harness) sharedAppToken(t *testing.T, sub, ownerClaim string) string {
 	t.Helper()
-	return signRS256(t, h.key, signingKid, jwt.MapClaims{
+	return signToken(t, h.key, signingKid, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub, "owner": ownerClaim, "organization": ownerClaim, "exp": future(),
 	})
@@ -281,14 +281,12 @@ func seedUser(t *testing.T, db orm.DB, owner, name string, admin, forbidden, del
 	}
 }
 
-func rsaKeyToPEM(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }
 
-func signRS256(t *testing.T, key *mldsa65.PrivateKey, kid string, claims jwt.MapClaims) string {
+func signToken(t *testing.T, key *mldsa.PrivateKey, kid string, claims jwt.MapClaims) string {
 	t.Helper()
 	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, claims)
 	tok.Header["kid"] = kid
@@ -301,15 +299,15 @@ func signRS256(t *testing.T, key *mldsa65.PrivateKey, kid string, claims jwt.Map
 
 func future() int64 { return time.Now().Add(time.Hour).Unix() }
 
-// mintKid signs an hour-long MLDSA65 token for sub under an arbitrary key and kid,
+// mintKid signs an hour-long ML-DSA-65 token for sub under an arbitrary key and kid,
 // for the forged-kid and wrong-key bearer tests.
-func mintKid(t *testing.T, key *mldsa65.PrivateKey, kid, sub string) string {
-	return signRS256(t, key, kid, jwt.MapClaims{"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test", "sub": sub, "exp": future()})
+func mintKid(t *testing.T, key *mldsa.PrivateKey, kid, sub string) string {
+	return signToken(t, key, kid, jwt.MapClaims{"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test", "sub": sub, "exp": future()})
 }
 
 // genRSA returns the suite's cached "other" key — a valid key that is NOT the
 // trust anchor, for the wrong-signature bearer test.
-func genRSA(t *testing.T) *mldsa65.PrivateKey {
+func genRSA(t *testing.T) *mldsa.PrivateKey {
 	t.Helper()
 	otherKeyOnce.Do(func() { otherKey = mustMLDSA() })
 	return otherKey

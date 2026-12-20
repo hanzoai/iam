@@ -105,6 +105,8 @@ func appleID(s string) bool {
 	return true
 }
 
+// Apple's token endpoint mandates ES256 for the client secret, so this is a credential
+// written for Apple's verifier — never a token IAM issues or accepts.
 // appleSecret mints the client secret Apple's token endpoint takes: an ES256 JWT
 // with kid = Key ID, iss = Team ID, sub = the Services ID, aud = the issuer, valid
 // for appleSecretTTL from now. aud is a string, the form Apple documents.

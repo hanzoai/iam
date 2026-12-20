@@ -30,12 +30,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 CGO_ENABLED=0 go build -trimpath -o "$fixture/iam" .
 mkdir "$fixture/keys"
-openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-  -out "$fixture/keys/cert-dev"
+"$fixture/iam" keygen --out "$fixture/keys/cert-dev" >/dev/null
 cat > "$fixture/seed.json" <<'JSON'
 {
   "organizations": [{"owner":"admin","name":"smoke-org"}],
-  "certs": [{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"RS256"}]
+  "certs": [{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"ML-DSA-65"}]
 }
 JSON
 

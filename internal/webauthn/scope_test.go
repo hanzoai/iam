@@ -10,9 +10,7 @@ package webauthn_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -20,8 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -32,6 +31,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -42,14 +42,14 @@ const (
 
 type rig struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
 	}
@@ -62,7 +62,7 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	seedCert(t, db, policy.AdminOrg, kid, pemOf(t, key))
+	seedCert(t, db, policy.AdminOrg, kid, jwkOf(t, key))
 	seedUser(t, db, "acme", "boss", true)   // administers acme
 	seedUser(t, db, "acme", "alice", false) // a plain member
 	seedUser(t, db, "acme", "bob", false)   // another plain member
@@ -280,9 +280,7 @@ func seedKey(t *testing.T, db orm.DB, owner, name, user string) {
 	}
 }
 
-func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }

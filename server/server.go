@@ -202,7 +202,7 @@ func RequireIssuer() error {
 //
 // Everything IAM emits is signed: every access token, every id token, the
 // session-cookie MAC. The material arrives from the DEPLOYMENT — internal/keyring
-// reads one PEM per cert name from the directory $IAM_SIGNING_KEYS names — so
+// reads one key file per cert name from the directory $IAM_SIGNING_KEYS names — so
 // whether a process can do its job is a property of the pod it landed in, not of
 // the binary and not of the store. Two replicas of one image can disagree.
 //
@@ -248,7 +248,7 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 	}
 	if cert == nil {
 		return fmt.Errorf("signing key: no certificate under a reserved owner carries key material — "+
-			"mount one PEM per certificate name in the directory $%s names", keyring.EnvDir)
+			"mount one key file per certificate name in the directory $%s names", keyring.EnvDir)
 	}
 	unsignable, err := unsignable(ctx, db)
 	if err != nil {
@@ -256,7 +256,7 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 	}
 	if len(unsignable) > 0 {
 		return fmt.Errorf("signing key: this process must sign under %s and holds no key for %s — "+
-			"mount one PEM per certificate name in the directory $%s names",
+			"mount one key file per certificate name in the directory $%s names",
 			strings.Join(unsignable, ", "), pluralThem(len(unsignable)), keyring.EnvDir)
 	}
 	mismatched, err := mismatched(ctx, db)
@@ -323,7 +323,7 @@ func unsignable(ctx context.Context, db orm.DB) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c == nil || c.PrivateKey == "" {
+		if c == nil || c.PrivateKey == "" || c.CryptoAlgorithm != schema.AlgMLDSA65 {
 			need[a.Cert] = true
 		}
 	}
@@ -341,7 +341,7 @@ func mismatched(ctx context.Context, db orm.DB) ([]string, error) {
 	}
 	var out []string
 	for _, c := range certs {
-		if c.Certificate == "" || c.PrivateKey == "" {
+		if c.CryptoAlgorithm != schema.AlgMLDSA65 || c.Certificate == "" || c.PrivateKey == "" {
 			continue
 		}
 		agree, err := oidc.SigningHalvesAgree(c)

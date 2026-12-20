@@ -13,10 +13,8 @@ package e2e_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -26,9 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -37,6 +36,7 @@ import (
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 
@@ -50,14 +50,14 @@ const (
 
 type env struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func boot(t *testing.T) *env {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
@@ -342,11 +342,11 @@ func (e *env) mint(t *testing.T, sub string) string {
 
 // ---- seed helpers ----
 
-func seedCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) {
+func seedCert(t *testing.T, db orm.DB, key *mldsa.PrivateKey) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name, c.CryptoAlgorithm = "admin", kid, schema.AlgMLDSA65
-	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes()})))
+	keyring.Set(c.Name, testkey.Private(key))
 	c.SetId("admin/" + kid)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

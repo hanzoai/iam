@@ -16,8 +16,6 @@ package routes_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,8 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -36,6 +35,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -49,14 +49,14 @@ const secretUserHash = "$argon2id$SENTINEL_USER_PW_HASH"
 
 type harness struct {
 	app *zip.App
-	key *mldsa65.PrivateKey
+	key *mldsa.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	_, key, err := mldsa65.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("mldsa65: %v", err)
 	}
@@ -70,7 +70,7 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { _ = db.Close() })
 
 	// Trust anchor: the admin-owned MLDSA65 signing cert whose name is the JWKS kid.
-	seedCert(t, db, "admin", signingKid, pemOf(t, key))
+	seedCert(t, db, "admin", signingKid, jwkOf(t, key))
 
 	// One principal per scope, across two tenants.
 	seedUser(t, db, "admin", "root", true)   // SuperAdmin (org == admin)
@@ -194,9 +194,7 @@ func seedClientApp(t *testing.T, db orm.DB, name, secret string) {
 	}
 }
 
-func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
+func jwkOf(t *testing.T, k *mldsa.PrivateKey) string {
 	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
-	}))
+	return testkey.Private(k)
 }

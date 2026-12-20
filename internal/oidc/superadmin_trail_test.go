@@ -230,7 +230,7 @@ func TestSuperAdminTrail_FailClosedWhenAuditStoreFails(t *testing.T) {
 	}
 
 	// Bare Signer with no trail refuses SuperAdmin claims (errNoTrail), allows tenant claims.
-	bare := NewRSASigner(testKey(t), "cert-bare", "https://hanzo.id")
+	bare := NewMLDSASigner(testKey(t), "cert-bare", "https://hanzo.id")
 	if _, err := bare.Sign(&schema.Application{Organization: "admin", ClientId: "admin-conf"}, Identity{
 		Id: "admin/root", Name: "root", Orgs: []schema.OrgRef{{Org: "admin", Role: store.RoleOwner}},
 	}, "openid", "", time.Hour, nowFunc()); !errors.Is(err, errNoTrail) {

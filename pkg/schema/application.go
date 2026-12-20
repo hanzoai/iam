@@ -228,7 +228,7 @@ type Application struct {
 	RedirectUris         []string   `json:"redirectUris"`
 	ForcedRedirectOrigin string     `json:"forcedRedirectOrigin" url:"-"`
 	TokenFormat          string     `json:"tokenFormat" url:"-"`
-	TokenSigningMethod   string     `json:"tokenSigningMethod" url:"-"`
+	TokenSigningMethod   string     `json:"tokenSigningMethod" url:"-"` // carried from the v1 row; read by nothing: every token is ML-DSA-65
 	TokenFields          []string   `json:"tokenFields"`
 	TokenAttributes      []*JwtItem `json:"tokenAttributes"`
 	ExpireInHours        float64    `json:"expireInHours" url:"-"`

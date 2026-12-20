@@ -13,6 +13,7 @@ import (
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -30,8 +31,8 @@ import (
 func seedTenantCert(t *testing.T, db orm.DB, owner, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, "RS256"
-	keyring.Set(name, rsaKeyToPEM(t, sharedKey(t)))
+	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, schema.AlgMLDSA65
+	keyring.Set(name, testkey.Private(sharedMLDSAKey(t)))
 	t.Cleanup(func() { keyring.Forget(name) })
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {

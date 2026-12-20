@@ -17,26 +17,22 @@ import (
 
 // Token verification is a pure reduction of a signed value: read the `kid`,
 // resolve the matching signing Cert, check the signature under an explicit
-// algorithm allowlist (Pure-PQ MLDSA65 by default; classical RSA/ECDSA only
-// when CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled; never
-// alg:none, never HMAC), and validate the standard time claims. Every
-// protected route reduces a bearer the same way, so a token is trusted for
-// exactly what it cryptographically is — no more.
+// algorithm allowlist (never alg:none, never an unexpected method), and validate
+// the standard time claims. Every protected route reduces a bearer the same way,
+// so a token is trusted for exactly what it cryptographically is — no more.
+
+// acceptedAlgs is the closed set of signing algorithms a bearer may carry: ML-DSA-65
+// alone. Anything else — alg:none, an HMAC family, RS256, ES256, a retired spelling —
+// is refused before a key is looked up, so a forged header cannot select a
+// verification path that trusts attacker-controlled material.
+var acceptedAlgs = []string{algMLDSA65}
 
 // VerifyToken is the exported bearer-verification primitive the authz layer
 // reuses to gate the CRUD surface: it is verifyBearer, so a bearer presented to a
 // protected route is held to the same signature, algorithm, key and time checks
-// as every OIDC route, and is an access token this IAM issued. Uses the active
-// process CryptoPolicy (Pure-PQ MLDSA65 by default).
+// as every OIDC route, and is an access token this IAM issued.
 func VerifyToken(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error) {
-	return verifyBearerWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy())
-}
-
-// VerifyTokenWithPolicy verifies a bearer access token under an explicit
-// CryptoPolicy without mutating process-wide state. The zero CryptoPolicy
-// enforces native post-quantum MLDSA65 only.
-func VerifyTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy) (*Claims, error) {
-	return verifyBearerWithPolicy(ctx, db, tokenStr, p)
+	return verifyBearer(ctx, db, tokenStr)
 }
 
 // errNotBearer refuses a signed token that is not an access token: an id_token
@@ -62,11 +58,7 @@ var errStoreUnavailable = errors.New("verify: signing key store unavailable")
 // PLATFORM's: a token an organization's own cert signed resolves no kid here and
 // carries no platform issuer, so every route that grants authority refuses it.
 func verifyBearer(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error) {
-	return verifyBearerWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy())
-}
-
-func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy) (*Claims, error) {
-	claims, err := parseTokenWithPolicy(ctx, db, tokenStr, p)
+	claims, err := verifyToken(ctx, db, tokenStr)
 	if err != nil {
 		return nil, err
 	}
@@ -132,14 +124,10 @@ func verifyHint(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error
 }
 
 // parseToken is the one verification path: trusted-kid key resolution, a closed
-// algorithm allowlist (Pure-PQ MLDSA65 by default), and the caller's choice of
-// claim validation. The only thing any caller may vary is `extra` — never the
-// key lookup, never the allowlist.
+// algorithm allowlist, and the caller's choice of claim validation. The only
+// thing any caller may vary is `extra` — never the key lookup, never the
+// allowlist.
 func parseToken(ctx context.Context, db orm.DB, tokenStr string, extra ...jwt.ParserOption) (*Claims, error) {
-	return parseTokenWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy(), extra...)
-}
-
-func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy, extra ...jwt.ParserOption) (*Claims, error) {
 	claims := &Claims{}
 	keyFunc := func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
@@ -160,14 +148,14 @@ func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p Cry
 		if cert.Delegates() && !schema.Confined(claims.Scope) {
 			return nil, errors.New("verify: the delegation key signs confined tokens only")
 		}
-		pub, _, _, err := certPublicKey(cert)
+		pub, err := certPublicKey(cert)
 		if err != nil {
 			return nil, err
 		}
 		return pub, nil
 	}
 	opts := append([]jwt.ParserOption{
-		jwt.WithValidMethods(acceptedAlgsFor(p)),
+		jwt.WithValidMethods(acceptedAlgs),
 		jwt.WithTimeFunc(nowFunc),
 	}, extra...)
 	if _, err := jwt.ParseWithClaims(tokenStr, claims, keyFunc, opts...); err != nil {

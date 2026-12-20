@@ -5,21 +5,21 @@ package oidc
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -45,7 +45,7 @@ func openTestDB(t *testing.T) orm.DB {
 }
 
 // seedAppWithCert creates a confidential app (hanzo-console) + its MLDSA65 cert.
-func seedAppWithCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) *schema.Application {
+func seedAppWithCert(t *testing.T, db orm.DB, key *mldsa.PrivateKey) *schema.Application {
 	t.Helper()
 	ctx := context.Background()
 
@@ -54,7 +54,7 @@ func seedAppWithCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) *schema.A
 	c.Owner = "admin"
 	c.Name = "cert-hanzo"
 	c.CryptoAlgorithm = schema.AlgMLDSA65
-	keyring.Set(c.Name, base64.StdEncoding.EncodeToString(key.Bytes()))
+	keyring.Set(c.Name, testkey.Private(key))
 	c.SetId("admin/cert-hanzo")
 	if err := c.CreateCtx(ctx); err != nil {
 		t.Fatalf("seed cert: %v", err)
@@ -81,10 +81,8 @@ func seedAppWithCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) *schema.A
 // JWT. Proves the full code→token flow over a real store, and that replay fails.
 func TestTokenExchange_EndToEnd(t *testing.T) {
 	db := openTestDB(t)
-	pub, key, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := testkey.New(t)
+	pub := key.PublicKey()
 	app := seedAppWithCert(t, db, key)
 	ctx := context.Background()
 	now := time.Unix(1_800_000_000, 0)

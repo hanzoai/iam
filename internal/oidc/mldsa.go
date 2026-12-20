@@ -4,147 +4,69 @@
 package oidc
 
 import (
-	"encoding/base64"
-	"encoding/pem"
+	"crypto/mldsa"
 	"errors"
-	"strings"
 
-	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
+	policy "hanzo.ai/authz"
 
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// ML-DSA-65 (FIPS 204, NIST security level 3) is the canonical post-quantum
-// JWT signing method and the default across IAM for both signing and
-// verification. Legacy classical algorithms (RS256/RS512/ES256/ES384/ES512)
-// remain behind explicit opt-in (schema.Cert.LegacyInterop and
-// CryptoPolicy.AllowLegacyClassicalCrypto).
+// ML-DSA-65 (FIPS 204, NIST security level 3) in its registered JOSE form
+// (draft-ietf-cose-dilithium): the JWS `alg` is "ML-DSA-65", the key is an AKP JWK
+// whose `pub` is the public key and whose private form adds `priv`, the 32-byte
+// seed, and the signature is pure ML-DSA over the JWS signing input with the empty
+// context. The signing method, the JWK encoding and its validation are hanzo.ai/authz's:
+// the ONE implementation the issuer signs with and every verifier reads with, so a
+// token this package signs verifies in every service for exactly the same reason.
 //
-// The signature scheme is pure ML-DSA-65 over the JWS signing input (no context,
-// deterministic), which is exactly what the ML-DSA-65 Verify checks — so a token
-// this method signs round-trips through the same package's verify path, and
-// relying parties read the raw public key published in the JWKS.
+// A Cert's key material is the AKP JWK as JSON: the private JWK is what the
+// deployment mounts (internal/keyring), the public JWK is what the row's Certificate
+// publishes.
 
-// algMLDSA65 is the JOSE `alg` value for ML-DSA-65 — the identifier carried in
-// the JWT header and advertised in discovery + JWKS.
+// algMLDSA65 is the JOSE `alg` carried in the JWT header and advertised in
+// discovery and the JWKS.
 const algMLDSA65 = schema.AlgMLDSA65
 
-// signingMethodMLDSA65 implements jwt.SigningMethod for ML-DSA-65.
-type signingMethodMLDSA65 struct{}
-
 // SigningMethodMLDSA65 is the shared, stateless ML-DSA-65 signing method.
-var SigningMethodMLDSA65 jwt.SigningMethod = signingMethodMLDSA65{}
-
-func init() {
-	jwt.RegisterSigningMethod(algMLDSA65, func() jwt.SigningMethod { return SigningMethodMLDSA65 })
-}
-
-// Alg returns the JOSE algorithm identifier.
-func (signingMethodMLDSA65) Alg() string { return algMLDSA65 }
-
-// Sign produces a deterministic ML-DSA-65 signature over the JWS signing input.
-func (signingMethodMLDSA65) Sign(signingString string, key any) ([]byte, error) {
-	sk, ok := key.(*mldsa65.PrivateKey)
-	if !ok {
-		return nil, jwt.ErrInvalidKeyType
-	}
-	sig, err := mldsa65.Sign(sk, []byte(signingString), nil, false)
-	if err != nil {
-		return nil, err
-	}
-	return sig, nil
-}
-
-// Verify checks an ML-DSA-65 signature; a mismatch is a signature error, never a
-// key/type panic.
-func (signingMethodMLDSA65) Verify(signingString string, sig []byte, key any) error {
-	pk, ok := key.(*mldsa65.PublicKey)
-	if !ok {
-		return jwt.ErrInvalidKeyType
-	}
-	if len(sig) != mldsa65.SignatureSize {
-		return jwt.ErrSignatureInvalid
-	}
-	if !mldsa65.Verify(pk, []byte(signingString), nil, sig) {
-		return jwt.ErrSignatureInvalid
-	}
-	return nil
-}
+var SigningMethodMLDSA65 = policy.SigningMethodMLDSA65
 
 // isMLDSACert reports whether a Cert is an ML-DSA-65 signing cert.
 func isMLDSACert(cert *schema.Cert) bool {
-	if cert == nil {
-		return false
-	}
-	a := strings.ToUpper(strings.ReplaceAll(cert.CryptoAlgorithm, "-", ""))
-	return a == "MLDSA65"
+	return cert != nil && cert.CryptoAlgorithm == algMLDSA65
 }
 
-// parseMLDSA65PrivateKey decodes an ML-DSA-65 private key from a Cert's stored
-// material: a PEM envelope ("MLDSA65 PRIVATE KEY") or bare base64 of the packed
-// key bytes.
-func parseMLDSA65PrivateKey(material string) (*mldsa65.PrivateKey, error) {
-	raw, err := decodeKeyMaterial(material)
+// parseMLDSAPrivateKey reads an ML-DSA-65 signing key from a private AKP JWK.
+func parseMLDSAPrivateKey(material string) (*mldsa.PrivateKey, error) {
+	j, err := policy.ParseJWK([]byte(material))
 	if err != nil {
 		return nil, err
 	}
-	sk := new(mldsa65.PrivateKey)
-	if err := sk.UnmarshalBinary(raw); err != nil {
-		return nil, err
-	}
-	return sk, nil
+	return j.PrivateKey()
 }
 
-// parseMLDSA65PublicKey decodes an ML-DSA-65 public key from stored material.
-func parseMLDSA65PublicKey(material string) (*mldsa65.PublicKey, error) {
-	raw, err := decodeKeyMaterial(material)
+// parseMLDSAPublicKey reads an ML-DSA-65 verification key from an AKP JWK.
+func parseMLDSAPublicKey(material string) (*mldsa.PublicKey, error) {
+	j, err := policy.ParseJWK([]byte(material))
 	if err != nil {
 		return nil, err
 	}
-	pk := new(mldsa65.PublicKey)
-	if err := pk.UnmarshalBinary(raw); err != nil {
-		return nil, err
-	}
-	return pk, nil
+	return j.PublicKey()
 }
 
-// mldsa65PublicFromCert returns the ML-DSA-65 public key for a cert, from its
-// published Certificate material when present, else derived from the private key
-// (dev certs that store only the key). It never returns private material.
-func mldsa65PublicFromCert(cert *schema.Cert) (*mldsa65.PublicKey, error) {
+// mldsaPublicFromCert returns the ML-DSA-65 public key for a cert: the published
+// Certificate when present, else the public half of the mounted private key (a dev
+// cert that stores only the key). It never returns private material.
+func mldsaPublicFromCert(cert *schema.Cert) (*mldsa.PublicKey, error) {
 	if cert.Certificate != "" {
-		if pk, err := parseMLDSA65PublicKey(cert.Certificate); err == nil {
-			return pk, nil
-		}
+		return parseMLDSAPublicKey(cert.Certificate)
 	}
-	sk, err := parseMLDSA65PrivateKey(cert.PrivateKey)
+	if cert.PrivateKey == "" {
+		return nil, errors.New("mldsa: cert has neither a published key nor a private key")
+	}
+	sk, err := parseMLDSAPrivateKey(cert.PrivateKey)
 	if err != nil {
 		return nil, err
 	}
-	pub, ok := sk.Public().(*mldsa65.PublicKey)
-	if !ok {
-		return nil, errors.New("mldsa: derived public key has the wrong type")
-	}
-	return pub, nil
-}
-
-// decodeKeyMaterial extracts raw key bytes from a PEM envelope or bare base64
-// (standard or url encoding), the two shapes a Cert row stores raw keys in.
-func decodeKeyMaterial(material string) ([]byte, error) {
-	material = strings.TrimSpace(material)
-	if material == "" {
-		return nil, errors.New("mldsa: empty key material")
-	}
-	if block, _ := pem.Decode([]byte(material)); block != nil {
-		return block.Bytes, nil
-	}
-	if raw, err := base64.StdEncoding.DecodeString(material); err == nil {
-		return raw, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(material)
-	if err != nil {
-		return nil, errors.New("mldsa: key material is neither PEM nor base64")
-	}
-	return raw, nil
+	return sk.PublicKey(), nil
 }

@@ -266,7 +266,7 @@ func delegationCerts(ctx context.Context, db orm.DB) ([]*schema.Cert, error) {
 	out := certs[:0]
 	for _, c := range certs {
 		if c.Delegates() && policy.IsSigningOwner(c.Owner) && !strings.EqualFold(c.Type, "SSL") &&
-			isAllowedSigningAlg(c) {
+			isSigningAlg(c.CryptoAlgorithm) {
 			out = append(out, c)
 		}
 	}
@@ -290,7 +290,7 @@ func delegationSigner(ctx context.Context, db orm.DB, issuer string) (*Signer, e
 	if newest == nil {
 		return nil, ErrNoSigningCert
 	}
-	return NewSignerFromCert(newest, nil, issuer)
+	return NewSignerFromCert(newest, issuer)
 }
 
 // keyNotMounted is what a delegation and the delegation key address answer while
@@ -302,7 +302,7 @@ const keyNotMounted = "delegation key not mounted"
 // DelegationReady is the boot question for delegation: when IAM_DELEGATION_APPS
 // names a client, this process signs delegated tokens, so a delegation key must be
 // mounted HERE. nil when delegation is off or the key is there; otherwise an error
-// naming the certificate it lacks and the directory its PEM goes in.
+// naming the certificate it lacks and the directory its key file goes in.
 //
 // It takes down DELEGATION, never identity. A missing delegation key costs coding
 // runs — each refused with keyNotMounted, never handed anything else — and must not
@@ -328,11 +328,11 @@ func DelegationReady(ctx context.Context, db orm.DB) error {
 	}
 	if len(keyless) == 0 {
 		return fmt.Errorf("delegation key: IAM_DELEGATION_APPS is set and no certificate is declared with scope %q — "+
-			"declare cert-delegation (owner admin, scope %q) and mount its PEM as cert-delegation in the directory $%s names",
+			"declare cert-delegation (owner admin, scope %q) and mount its key file as cert-delegation in the directory $%s names",
 			schema.CertDelegation, schema.CertDelegation, keyring.EnvDir)
 	}
 	return fmt.Errorf("delegation key: IAM_DELEGATION_APPS is set and no key is mounted for %s — "+
-		"mount its PEM, named %s, in the directory $%s names",
+		"mount its key file, named %s, in the directory $%s names",
 		strings.Join(keyless, ", "), keyless[0], keyring.EnvDir)
 }
 

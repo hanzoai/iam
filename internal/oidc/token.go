@@ -938,7 +938,7 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	if cert == nil || cert.Delegates() {
 		return nil, unsignable(app, cert)
 	}
-	s, err := NewSignerFromCert(cert, app, issuer)
+	s, err := NewSignerFromCert(cert, issuer)
 	if err != nil {
 		return nil, err
 	}

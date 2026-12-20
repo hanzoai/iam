@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // The eight required cases, each through the real registered router. Sub names map
@@ -103,7 +105,7 @@ func TestSuperAdminWritesAdminCertAndCrossOrg(t *testing.T) {
 	root := h.token(t, "admin/root")
 	rotate := map[string]any{
 		"owner": "admin", "name": signingKid,
-		"cryptoAlgorithm": "MLDSA65", "privateKey": rsaKeyToPEM(t, h.key),
+		"cryptoAlgorithm": schema.AlgMLDSA65, "privateKey": jwkOf(t, h.key),
 	}
 	cases := []struct {
 		name, method, path string
@@ -431,12 +433,12 @@ func TestUserOwnerMaskIsRefused(t *testing.T) {
 func TestMCPArgumentsMaskIsRefused(t *testing.T) {
 	h := newHarness(t)
 	boss := h.token(t, "hanzo/boss")
-	attackerPEM := rsaKeyToPEM(t, genRSA(t))
+	attackerPEM := jwkOf(t, genRSA(t))
 
 	// a) cert-forge over MCP arguments: an admin signing cert with an attacker key.
 	forge := map[string]any{
 		"owner": "admin", "name": "cert-forge",
-		"cryptoAlgorithm": "MLDSA65", "privateKey": attackerPEM,
+		"cryptoAlgorithm": schema.AlgMLDSA65, "privateKey": attackerPEM,
 	}
 	if status, isErr := h.mcpToolCall(t, boss, "post_iam_certs", forge); status != http.StatusOK || !isErr {
 		t.Fatalf("MCP cert-forge (non-super) = status %d isError %v, want 200/true (refused)", status, isErr)
@@ -463,7 +465,7 @@ func TestMCPArgumentsMaskIsRefused(t *testing.T) {
 	root := h.token(t, "admin/root")
 	legit := map[string]any{
 		"owner": "admin", "name": "cert-legit",
-		"cryptoAlgorithm": "MLDSA65", "privateKey": rsaKeyToPEM(t, h.key),
+		"cryptoAlgorithm": schema.AlgMLDSA65, "privateKey": jwkOf(t, h.key),
 	}
 	if status, isErr := h.mcpToolCall(t, root, "post_iam_certs", legit); status != http.StatusOK || isErr {
 		t.Fatalf("MCP cert create by SuperAdmin = status %d isError %v, want 200/false (allowed)", status, isErr)

@@ -4,11 +4,7 @@
 package oidc
 
 import (
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
+	"crypto/mldsa"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,18 +12,14 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
-
 	policy "hanzo.ai/authz"
 
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// JWT token signing. Native post-quantum ML-DSA-65 (FIPS 204) is the canonical
-// default for all signing Certs and verifiers. Legacy classical algorithms
-// (RSA RS256/RS512, ECDSA ES256/ES384/ES512) are gated behind explicit opt-in
-// (schema.Cert.LegacyInterop for cert creation/signing and
-// CryptoPolicy.AllowLegacyClassicalCrypto for process-level legacy rotation).
+// JWT token signing. Every token this IAM issues is signed ML-DSA-65 (mldsa.go), the
+// registered JOSE algorithm of FIPS 204: the algorithm is the one the Cert's key is,
+// never a choice a request or an application makes.
 //
 // A Signer's key arrives on the Cert the store hands it. The Cert ROW carries
 // only the key's identity — the `kid`, the algorithm; the private half is not
@@ -235,14 +227,11 @@ type Actor struct {
 	Name  string `json:"name,omitempty"`
 }
 
-// Signer signs tokens with one key under one algorithm. Immutable after
-// construction; the (method, key, kid, alg) tuple is fixed to the Cert it was
-// built from so a token can never be signed under a key/alg mismatch.
+// Signer signs tokens with one ML-DSA-65 key. Immutable after construction; the
+// (key, kid) pair is fixed to the Cert it was built from.
 type Signer struct {
-	method jwt.SigningMethod
-	key    any    // *rsa.PrivateKey | *ecdsa.PrivateKey | *mldsa65.PrivateKey
+	key    *mldsa.PrivateKey
 	kid    string // JWKS key id — the Cert name
-	alg    string // JOSE alg — "RS256" | "ES256" | … | "MLDSA65"
 	issuer string
 	// trail records a token carrying SuperAdmin authority (superadmin_trail.go).
 	// A Signer without one refuses to sign such a token.
@@ -253,79 +242,29 @@ type Signer struct {
 	platform *schema.Application
 }
 
-// NewSignerFromCert builds a Signer from a Cert, selecting the algorithm from
-// the cert's key type: ML-DSA → MLDSA65 (canonical default), and — ONLY when
-// explicitly opted in via cert.LegacyInterop or
-// CryptoPolicy.AllowLegacyClassicalCrypto — RSA → RS256 (or RS512 when the app
-// pins it) and EC → ES256/ES384/ES512 by curve. issuer is the canonical OIDC
-// issuer (https://<host>) that discovery advertises; it is pinned into every
-// token so id_token `iss` matches the discovery document. app may be nil (the
-// method is then chosen purely from the key type).
-func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string) (*Signer, error) {
+// NewSignerFromCert builds a Signer from an ML-DSA-65 Cert whose PrivateKey is the
+// private AKP JWK the deployment mounted. issuer is the canonical OIDC issuer
+// (https://<host>) that discovery advertises; it is pinned into every token so
+// id_token `iss` matches the discovery document. Any other cert is refused: nothing
+// here signs under another algorithm.
+func NewSignerFromCert(cert *schema.Cert, issuer string) (*Signer, error) {
 	if cert == nil {
 		return nil, errors.New("jwt: nil cert")
 	}
-	// A JOSE cert signs under the registered alg ML-DSA-65.
-	if cert.JOSE() {
-		key, err := joseParsePrivate(cert.PrivateKey)
-		if err != nil {
-			return nil, err
-		}
-		return &Signer{method: joseMethod, key: key, kid: cert.Name, alg: algJOSE, issuer: issuer}, nil
+	if !isMLDSACert(cert) {
+		return nil, fmt.Errorf("jwt: cert %q is not an %s signing cert", cert.Name, algMLDSA65)
 	}
-	// Post-quantum ML-DSA-65 cert: raw key material, canonical default signing method.
-	if isMLDSACert(cert) {
-		key, err := parseMLDSA65PrivateKey(cert.PrivateKey)
-		if err != nil {
-			return nil, err
-		}
-		return &Signer{method: SigningMethodMLDSA65, key: key, kid: cert.Name, alg: algMLDSA65, issuer: issuer}, nil
-	}
-	if !classicalCertAllowed(cert) {
-		return nil, fmt.Errorf("%w: cert %q uses classical algorithm; set cert.LegacyInterop=true or CryptoPolicy.AllowLegacyClassicalCrypto=true", ErrLegacyClassicalDisabled, cert.Name)
-	}
-	if cert.PrivateKey == "" {
-		return nil, errors.New("jwt: cert has no private key")
-	}
-	key, err := parsePrivateKeyPEM(cert.PrivateKey)
+	key, err := parseMLDSAPrivateKey(cert.PrivateKey)
 	if err != nil {
 		return nil, err
 	}
-	method, alg, err := methodForKey(key, pinnedMethod(app))
-	if err != nil {
-		return nil, err
-	}
-	return &Signer{method: method, key: key, kid: cert.Name, alg: alg, issuer: issuer}, nil
+	return NewMLDSASigner(key, cert.Name, issuer), nil
 }
 
-// NewMLDSASigner builds a post-quantum MLDSA65 Signer directly from an
-// ML-DSA-65 private key (FIPS 204), for callers/tests that hold key material
-// directly rather than loading a Cert row.
-func NewMLDSASigner(key *mldsa65.PrivateKey, kid, issuer string) *Signer {
-	return &Signer{method: SigningMethodMLDSA65, key: key, kid: kid, alg: algMLDSA65, issuer: issuer}
-}
-
-// NewRSASignerFromCert builds a legacy RS256 Signer from a Cert whose
-// PrivateKey is a PEM RSA key. Refuses unless cert.LegacyInterop or
-// CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled.
-func NewRSASignerFromCert(cert *schema.Cert, issuer string) (*Signer, error) {
-	if cert == nil || cert.PrivateKey == "" {
-		return nil, errors.New("jwt: cert has no private key")
-	}
-	if !classicalCertAllowed(cert) {
-		return nil, fmt.Errorf("%w: cert %q uses RS256; set cert.LegacyInterop=true or CryptoPolicy.AllowLegacyClassicalCrypto=true", ErrLegacyClassicalDisabled, cert.Name)
-	}
-	key, err := parseRSAPrivateKeyPEM(cert.PrivateKey)
-	if err != nil {
-		return nil, err
-	}
-	return &Signer{method: jwt.SigningMethodRS256, key: key, kid: cert.Name, alg: "RS256", issuer: issuer}, nil
-}
-
-// NewRSASigner builds a legacy RS256 Signer directly from an RSA key, retained
-// for tests specifically exercising legacy RSA interop. Prefer NewMLDSASigner.
-func NewRSASigner(key *rsa.PrivateKey, kid, issuer string) *Signer {
-	return &Signer{method: jwt.SigningMethodRS256, key: key, kid: kid, alg: "RS256", issuer: issuer}
+// NewMLDSASigner builds a Signer directly from a key, for a caller that holds one
+// rather than a Cert row.
+func NewMLDSASigner(key *mldsa.PrivateKey, kid, issuer string) *Signer {
+	return &Signer{key: key, kid: kid, issuer: issuer}
 }
 
 // claims is the ONE place an Identity becomes a claim set. Every mint path goes
@@ -578,7 +517,7 @@ func (s *Signer) signTyped(claims jwt.Claims, typ string) (string, error) {
 	if s == nil {
 		return "", errors.New("jwt: nil signer")
 	}
-	tok := jwt.NewWithClaims(s.method, claims)
+	tok := jwt.NewWithClaims(SigningMethodMLDSA65, claims)
 	if typ != "" {
 		tok.Header["typ"] = typ
 	}
@@ -588,20 +527,11 @@ func (s *Signer) signTyped(claims jwt.Claims, typ string) (string, error) {
 	return tok.SignedString(s.key)
 }
 
-// PublicKey returns the signer's RSA public key, or nil for a non-RSA signer
-// (JWKS + verification read the public key from the Cert, not the Signer).
-func (s *Signer) PublicKey() *rsa.PublicKey {
-	if k, ok := s.key.(*rsa.PrivateKey); ok {
-		return &k.PublicKey
-	}
-	return nil
-}
-
 // Kid returns the key id (the Cert name).
 func (s *Signer) Kid() string { return s.kid }
 
 // Alg returns the JOSE algorithm this signer uses (matches the JWKS `alg`).
-func (s *Signer) Alg() string { return s.alg }
+func (s *Signer) Alg() string { return algMLDSA65 }
 
 // audienceFor computes the token audience per RFC 8707: an explicit resource
 // indicator wins; a shared application scopes the audience to the org; otherwise
@@ -614,80 +544,4 @@ func audienceFor(app *schema.Application, resource string) jwt.ClaimStrings {
 		return jwt.ClaimStrings{app.ClientId + "-org-" + app.Organization}
 	}
 	return jwt.ClaimStrings{app.ClientId}
-}
-
-// pinnedMethod is the app's requested signing method (TokenSigningMethod), or ""
-// to let the key type decide.
-func pinnedMethod(app *schema.Application) string {
-	if app == nil {
-		return ""
-	}
-	return app.TokenSigningMethod
-}
-
-// methodForKey maps a parsed private key (and an optional app-pinned method
-// within the same family) to a jwt.SigningMethod and its JOSE alg name.
-func methodForKey(key any, pinned string) (jwt.SigningMethod, string, error) {
-	switch k := key.(type) {
-	case *rsa.PrivateKey:
-		if pinned == "RS512" {
-			return jwt.SigningMethodRS512, "RS512", nil
-		}
-		return jwt.SigningMethodRS256, "RS256", nil
-	case *ecdsa.PrivateKey:
-		switch k.Curve.Params().BitSize {
-		case 256:
-			return jwt.SigningMethodES256, "ES256", nil
-		case 384:
-			return jwt.SigningMethodES384, "ES384", nil
-		case 521:
-			return jwt.SigningMethodES512, "ES512", nil
-		}
-		return nil, "", fmt.Errorf("jwt: unsupported EC curve bit size %d", k.Curve.Params().BitSize)
-	default:
-		return nil, "", errors.New("jwt: unsupported private key type")
-	}
-}
-
-// parsePrivateKeyPEM decodes a classical (RSA or EC) PEM private key.
-func parsePrivateKeyPEM(pemText string) (crypto.Signer, error) {
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, errors.New("jwt: private key is not valid PEM")
-	}
-	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	k8, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("jwt: parse private key: %w", err)
-	}
-	signer, ok := k8.(crypto.Signer)
-	if !ok {
-		return nil, errors.New("jwt: PKCS#8 key is not a signing key")
-	}
-	return signer, nil
-}
-
-// parseRSAPrivateKeyPEM decodes a PEM RSA private key (PKCS#1 or PKCS#8).
-func parseRSAPrivateKeyPEM(pemText string) (*rsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, errors.New("jwt: private key is not valid PEM")
-	}
-	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	k8, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("jwt: parse private key: %w", err)
-	}
-	rk, ok := k8.(*rsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("jwt: private key is not RSA")
-	}
-	return rk, nil
 }

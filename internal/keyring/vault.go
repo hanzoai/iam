@@ -23,9 +23,9 @@ import (
 // A key is addressed by (org, cert name) and nothing else. Put never overwrites;
 // a rotation is a new cert under a new name.
 type Vault interface {
-	// Put stores one PEM private key. It returns ErrExists when (org, name) holds one.
-	Put(ctx context.Context, org, name, pem string) error
-	// Get returns the PEM held for (org, name), or ErrNoKey.
+	// Put stores one private key (its AKP JWK). It returns ErrExists when (org, name) holds one.
+	Put(ctx context.Context, org, name, material string) error
+	// Get returns the key material held for (org, name), or ErrNoKey.
 	Get(ctx context.Context, org, name string) (string, error)
 	// Delete forgets the key held for (org, name); absent is not an error.
 	Delete(ctx context.Context, org, name string) error
@@ -48,8 +48,8 @@ var (
 )
 
 type heldKey struct {
-	pem string
-	at  time.Time
+	material string
+	at       time.Time
 }
 
 const (
@@ -77,23 +77,23 @@ func vaultOf() (Vault, error) {
 }
 
 // PutTenant stores a newly generated key for (org, name).
-func PutTenant(ctx context.Context, org, name, pem string) error {
+func PutTenant(ctx context.Context, org, name, material string) error {
 	v, err := vaultOf()
 	if err != nil {
 		return err
 	}
-	if org == "" || name == "" || !addressable(name) || pem == "" {
+	if org == "" || name == "" || !addressable(name) || material == "" {
 		return errors.New("keyring: a tenant key needs an org, an addressable name and a key")
 	}
-	return v.Put(ctx, org, name, pem)
+	return v.Put(ctx, org, name, material)
 }
 
-// TenantKey returns the PEM held for (org, name) that satisfies matches: from the cache
+// TenantKey returns the key material held for (org, name) that satisfies matches: from the cache
 // while fresh, else from the Vault. matches binds the key to the cert row it signs for
 // (its public half), so a cert deleted and created again under the same name never
 // reuses a key cached for the old one, here or on another replica: a cached key that does
 // not match is dropped and the Vault is read; a Vault key that does not match is no key.
-func TenantKey(ctx context.Context, org, name string, matches func(pem string) bool) (string, error) {
+func TenantKey(ctx context.Context, org, name string, matches func(material string) bool) (string, error) {
 	v, err := vaultOf()
 	if err != nil {
 		return "", err
@@ -105,26 +105,26 @@ func TenantKey(ctx context.Context, org, name string, matches func(pem string) b
 	vaultMu.RLock()
 	h, ok := tenant[k]
 	vaultMu.RUnlock()
-	if ok && time.Since(h.at) < tenantTTL && matches(h.pem) {
-		return h.pem, nil
+	if ok && time.Since(h.at) < tenantTTL && matches(h.material) {
+		return h.material, nil
 	}
 	vaultMu.Lock()
 	delete(tenant, k)
 	vaultMu.Unlock()
-	pem, err := v.Get(ctx, org, name)
+	material, err := v.Get(ctx, org, name)
 	if err != nil {
 		return "", err
 	}
-	if pem == "" || !matches(pem) {
+	if material == "" || !matches(material) {
 		return "", ErrNoKey
 	}
 	vaultMu.Lock()
 	if len(tenant) >= tenantMax {
 		tenant = map[[2]string]heldKey{}
 	}
-	tenant[k] = heldKey{pem: pem, at: time.Now()}
+	tenant[k] = heldKey{material: material, at: time.Now()}
 	vaultMu.Unlock()
-	return pem, nil
+	return material, nil
 }
 
 // DropTenant forgets the key held for (org, name) in the Vault and in the cache.

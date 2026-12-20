@@ -5,20 +5,17 @@ package server_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	iamstore "hanzo.ai/iam/pkg/store"
 	iamserver "hanzo.ai/iam/server"
@@ -27,7 +24,7 @@ import (
 // material stands in for what a deployment mounts. Its bytes never have to parse
 // here: these tests ask whether the process HOLDS a key for a name, which is the
 // question the boot check asks.
-const material = "-----BEGIN MLDSA65 PRIVATE KEY-----\nx\n-----END MLDSA65 PRIVATE KEY-----"
+const material = `{"kty":"AKP","alg":"ML-DSA-65","priv":"x"}`
 
 // cert files a certificate row under (owner, name). Key material never travels
 // this way — the row is identity only — so the ring is what decides whether the
@@ -281,17 +278,14 @@ func TestRequireSigningAdmitsAStagedRotation(t *testing.T) {
 	}
 }
 
-// keypair returns an ML-DSA-65 public key PEM and the private key PEM that
+// keypair returns an ML-DSA-65 public AKP JWK and the private AKP JWK that
 // matches it — a matching published/private pair. Composing two calls yields a
 // MISMATCH: one call's public half against another call's private half.
 func keypair(t *testing.T, _ string) (certPEM, keyPEM string) {
 	t.Helper()
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()}))
-	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: sk.Bytes()}))
+	sk := testkey.New(t)
+	certPEM = testkey.Public(sk)
+	keyPEM = testkey.Private(sk)
 	return certPEM, keyPEM
 }
 
@@ -428,8 +422,8 @@ func TestSeedFailsWhenAnEmbeddedHostCannotSignWhatItPublishes(t *testing.T) {
 	    {"owner":"admin","name":"zoo-console","cert":"cert-zoo"}
 	  ],
 	  "certs": [
-	    {"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"MLDSA65"},
-	    {"owner":"admin","name":"cert-zoo","cryptoAlgorithm":"MLDSA65"}
+	    {"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"ML-DSA-65"},
+	    {"owner":"admin","name":"cert-zoo","cryptoAlgorithm":"ML-DSA-65"}
 	  ]
 	}`
 	if err := os.WriteFile(initData, []byte(doc), 0o600); err != nil {

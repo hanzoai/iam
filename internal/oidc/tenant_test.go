@@ -6,7 +6,6 @@ package oidc
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,14 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"crypto/mldsa"
+
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/certs"
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -152,17 +153,9 @@ func (tn *tenant) get(t *testing.T, host, path string) (int, []byte) {
 }
 
 // keyOf builds the ML-DSA-65 public key of a JWK.
-func keyOf(t *testing.T, jwk map[string]any) *mldsa65.PublicKey {
+func keyOf(t *testing.T, jwk map[string]any) *mldsa.PublicKey {
 	t.Helper()
-	raw, err := base64.RawURLEncoding.DecodeString(jwk["x"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pk := new(mldsa65.PublicKey)
-	if err := pk.UnmarshalBinary(raw); err != nil {
-		t.Fatal(err)
-	}
-	return pk
+	return testkey.FromJWKS(t, jwk)
 }
 
 // verifyAt verifies tok against the key set served at path, the way a relying party
@@ -397,7 +390,7 @@ func TestTenant_PlatformKeySetNeverListsATenantCert(t *testing.T) {
 	if err := json.Unmarshal(body, &set); err != nil || st != 200 {
 		t.Fatalf("platform key set: %d %s", st, body)
 	}
-	wantPub := sharedMLDSAKey(t).Public().(*mldsa65.PublicKey).Bytes()
+	wantPub := sharedMLDSAKey(t).PublicKey().Bytes()
 	for _, k := range set.Keys {
 		if k["kid"] == "acme-signing" || k["kid"] == "shadow" || k["kid"] == "shadow2" {
 			t.Fatalf("platform key set lists a tenant cert: %v", k["kid"])

@@ -714,11 +714,11 @@ answered only to a client on `IAM_DELEGATION_APPS` presenting its secret
 (Basic); cloud reads it with the credential it delegates with. The newest mounted
 delegation key signs, every one verifies (add before signing, keep until what it
 signed expires). Provisioned like every signing key: a Cert row (`owner: admin`,
-`name: cert-delegation`, `scope: delegation`, `type: x509`, `RS256`) and a PEM
-of that name in the `IAM_SIGNING_KEYS` mount from KMS. None mounted takes down
+`name: cert-delegation`, `scope: delegation`, `type: jwk`, `ML-DSA-65`) and a private
+AKP JWK of that name in the `IAM_SIGNING_KEYS` mount from KMS. None mounted takes down
 DELEGATION and never identity: the process boots and serves, `server.RequireSigning`
 prints one loud line (`iam: ERROR delegation is down, identity serves: …`, from
-`oidc.DelegationReady`, naming the certificate and the directory its PEM goes in),
+`oidc.DelegationReady`, naming the certificate and the directory its key file goes in),
 and the exchange and `/v1/iam/oauth/delegation/keys` answer 503
 `temporarily_unavailable` "delegation key not mounted" — so cloud refuses the
 coding run with those words, and never signs under a published key.
@@ -2102,14 +2102,49 @@ answers it on every row and takes `confirmed=true` to list only the confirmed (t
 stored proof is `emailVerified`, so the filter is exact). The token already carries
 `email_verified`; `confirmed` is the one name a leaderboard filters on.
 
+## Signing keys — ML-DSA-65 in its registered JOSE form
+
+Every token this IAM issues is signed `ML-DSA-65` (FIPS 204, draft-ietf-cose-dilithium):
+JWS `alg` `ML-DSA-65`, the JWKS entry `{kty: AKP, alg: ML-DSA-65, use: sig, kid, pub}`
+(`pub` = the 1952-byte public key, base64url, no padding). The private form adds
+`priv`, the 32-byte SEED (not the expanded key). The signature is pure ML-DSA over the
+JWS signing input with the empty context, 3309 bytes. `Cert.CryptoAlgorithm` is
+exactly `ML-DSA-65` (an identifier, not a label: `MLDSA65`, `mldsa65` and `ml-dsa-65` are
+not it). The signing method, the JWK form and its validation are `hanzo.ai/authz`'s
+(`SigningMethodMLDSA65`, `JWK`): the one implementation the issuer signs with and every
+verifier reads with. Go 1.27 `crypto/mldsa` does the arithmetic.
+
+A Cert's key file under `IAM_SIGNING_KEYS` (named for the Cert, delivered from KMS) is
+the private AKP JWK as JSON. The Cert row's `certificate`, when set, is the public AKP
+JWK; unset, the JWKS derives it from the mounted key. `iam keygen --out <file>` makes a
+key: the private JWK to `<file>` (0400, never overwritten), the public JWK and its
+fingerprint to stdout, the private half never printed.
+
+An ML-DSA-65 token is about 5.3 KB, so every server that reads one must accept request
+headers of 16 KiB (`server.ReadBufferSize`; fasthttp's default of 4 KiB answers 431).
+A browser drops a cookie over 4096 bytes, so an ML-DSA-65 access token cannot be held in
+one.
+
+There is no RS256, ES256 or other classical path here, on the issuing side or the
+verifying side: `acceptedAlgs` is `["ML-DSA-65"]`, discovery advertises only it, the JWKS
+publishes only `AKP` keys, and a Cert that is not ML-DSA-65 builds no Signer, is not
+published, and is not required at boot (a row still naming one is inert, and an
+application that names one stops the boot, so a rollout halts instead of 500ing).
+What arrives from OUTSIDE is read under the provider's own algorithms and is never
+re-issued: an upstream provider's id_token (`upstreamAlgs`), a cluster or CI assertion
+(`clusterAlgs`). The Docker registry token (`internal/registry`) is a credential written
+for upstream Docker Distribution, which verifies RS256 against libtrust RSA key ids; its
+key is `REGISTRY_SIGNING_KEY`, not an OIDC Cert.
+
 ## Tenant certs — an organization signs with its own key, under its own issuer
 
 An organization's application is not a platform application, so it never signs with
 a platform key. An org admin (or a SuperAdmin) creates a **tenant cert** for the org:
 `POST /v1/iam/certs` with `scope: "tenant"` (`schema.CertTenant`), a lowercase `name`
-and, optionally, `expireInYears` (default 10, at most 20). IAM generates the RS256
-2048 key pair, stores the PRIVATE half in the host's `keyring.Vault` and the public
-half (a self-signed certificate) on the row. A caller can never supply key material,
+and, optionally, `expireInYears` (default 10, at most 20). IAM generates an ML-DSA-65
+key pair, stores the PRIVATE half (an AKP JWK) in the host's `keyring.Vault` and the
+public half (the public AKP JWK) on the row. `cryptoAlgorithm` is `ML-DSA-65` or empty;
+anything else is refused. A caller can never supply key material,
 and no response carries the private half. A tenant cert is immutable but for its
 display name; deleting it forgets its key. The name is the org's `kid`, refused when
 any platform cert holds it (case folded) and when it is not `[a-z0-9._-]`, 64 at most.

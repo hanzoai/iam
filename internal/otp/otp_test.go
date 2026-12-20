@@ -26,7 +26,7 @@ func openDB(t *testing.T) orm.DB {
 	t.Helper()
 	db := openKeyless(t)
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-test", "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-test", schema.AlgMLDSA65
 	c.SetId("admin/cert-test")
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

@@ -26,9 +26,11 @@ import (
 //
 // The Docker Registry v2 token authentication specification and github.com/docker/libtrust
 // mandate RS256 signatures and libtrust RSA public-key IDs (SHA-256 of PKIX DER,
-// base32-encoded in colon quads). This package is therefore explicitly scoped as
-// an external-protocol-mandated RS256 adapter and is completely isolated from
-// IAM's post-quantum ML-DSA-65 (FIPS 204) OIDC signing and verification surface.
+// base32-encoded in colon quads). The verifier is upstream Docker Distribution, a
+// third party that reads no ML-DSA. This token is therefore a credential written for
+// that verifier — never an IAM access token, never in the JWKS, never verified by any
+// Hanzo service — and its key is not one of the OIDC signing Certs. It ends when the
+// registry's own verifier does.
 //
 // The registry-token signing key: ONE RSA key per process, its libtrust key id,
 // and the two operations the endpoint performs with it — mint a Docker token and

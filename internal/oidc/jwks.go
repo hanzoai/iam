@@ -23,19 +23,16 @@ import (
 
 // The JSON Web Key Set: the public half of every active signing Cert, so relying
 // parties verify the tokens iam issues. This is the load-bearing interop
-// surface — the live hanzo.id JWKS publishes one RSA (RS256) key per Cert, keyed
-// by `kid` = the Cert name, and every existing verifier reads it. Keys are
+// surface — the JWKS publishes one ML-DSA-65 AKP key per Cert, keyed by
+// `kid` = the Cert name, and every verifier reads it. Keys are
 // deduplicated by kid and ordered stably; the response carries a strong ETag and
 // a 60s cache, matching live.
 
-// signingAlgs is the set of JOSE algorithms iam publishes signing keys for.
-// A Cert whose CryptoAlgorithm is outside this set (e.g. an ACME/SSL TLS cert)
-// is not a token-signing key and is excluded from the JWKS.
-var signingAlgs = map[string]bool{
-	"RS256": true, "RS512": true,
-	"ES256": true, "ES384": true, "ES512": true,
-	"MLDSA65": true,
-}
+// isSigningAlg reports whether a Cert's declared CryptoAlgorithm names a token
+// signing algorithm; a Cert whose algorithm is not ML-DSA-65 (an ACME/SSL TLS cert,
+// a row left from before the cutover) is not a token-signing key and is excluded from
+// the JWKS. The name is an identifier with one spelling, matched exactly.
+func isSigningAlg(alg string) bool { return alg == algMLDSA65 }
 
 // jwksSource holds the published key set once and serves it at every address the set
 // is mounted on, so the aliases of one document cannot disagree about which keys exist.
@@ -193,5 +190,5 @@ func isSigningCert(cert *schema.Cert) bool {
 	if cert.Tenant() {
 		return false
 	}
-	return isAllowedSigningAlg(cert)
+	return isSigningAlg(cert.CryptoAlgorithm)
 }

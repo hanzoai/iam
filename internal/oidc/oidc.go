@@ -9,8 +9,8 @@
 // The surface is the canonical hanzo.id contract, unchanged across the v1→v2
 // backend swap: discovery + JWKS under .well-known, the oauth/{authorize,token,
 // userinfo,logout} endpoints, and the native {get-app-login, auth/methods,
-// login} the hosted UI calls. Tokens are signed JWTs (RS256 interop, ES/ML-DSA
-// behind the same JWKS); every value is verified, never trusted.
+// login} the hosted UI calls. Tokens are signed JWTs (ML-DSA-65)
+// verified against the one JWKS; every value is verified, never trusted.
 package oidc
 
 import (
@@ -262,7 +262,7 @@ func discoveryDoc(base, issuer, jwks string) map[string]any {
 		// document advertises only what is implemented.
 		"prompt_values_supported":               promptValues,
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": acceptedAlgs(),
+		"id_token_signing_alg_values_supported": []string{algMLDSA65},
 		"scopes_supported":                      []string{"openid", "email", "profile", "address", "phone", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":      []string{"S256"},

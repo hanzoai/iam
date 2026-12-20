@@ -15,7 +15,7 @@ import (
 func putTenantCert(t *testing.T, db orm.DB, owner, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm, c.Scope = owner, name, "RS256", schema.CertTenant
+	c.Owner, c.Name, c.CryptoAlgorithm, c.Scope = owner, name, schema.AlgMLDSA65, schema.CertTenant
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed tenant cert %s/%s: %v", owner, name, err)
