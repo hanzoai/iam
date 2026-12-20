@@ -9,11 +9,44 @@ import (
 	"fmt"
 	"strings"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
+
+// ErrPinUnmounted and ErrPinDisagrees are why CheckPin refuses a public key.
+var (
+	ErrPinUnmounted = errors.New("this process holds no key for that cert, so there is nothing to check the public key against: mount the key first")
+	ErrPinDisagrees = errors.New("that public key is not the one of the key mounted for the cert")
+)
+
+// CheckPin says whether public may be written as the published key of the platform signing cert
+// row cert: it must be the public half of the key this process holds for it. A key written
+// otherwise is one every pod refuses to start over (a row and a mount that disagree) and that
+// verifiers trust while the signer uses another, and there is no way back to a row that every
+// pod refuses to load. Every writer of a platform cert's public key asks it: the seed, the cert
+// API. A TLS certificate, and a cert of an owner that is not a platform signing owner, has no
+// mount to check against and passes; so does a cert of the first spelling, which goes with the
+// classical ones.
+func CheckPin(cert *schema.Cert, public string) error {
+	if cert == nil || strings.TrimSpace(public) == "" || cert.CryptoAlgorithm != policy.AlgMLDSA65 ||
+		!policy.IsSigningOwner(cert.Owner) {
+		return nil
+	}
+	held := *cert
+	held.Certificate, held.PrivateKey = public, ""
+	keyring.Fill(&held)
+	if held.PrivateKey == "" {
+		return ErrPinUnmounted
+	}
+	if agree, err := SigningHalvesAgree(&held); err != nil || !agree {
+		return ErrPinDisagrees
+	}
+	return nil
+}
 
 // Signs says why app could not mint a token under the cert it names, or nil when it
 // could. It is the question the token endpoint asks (signerFor), asked of the process

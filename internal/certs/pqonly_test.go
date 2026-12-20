@@ -33,3 +33,26 @@ func TestCreate_OnlyMLDSA65Signs(t *testing.T) {
 		t.Fatalf("a TLS cert: %v", err)
 	}
 }
+
+// A PUT does not turn a signing cert into another algorithm: the row would stay in the key set
+// and sign nothing.
+func TestUpdate_AnAlgorithmDoesNotChange(t *testing.T) {
+	h := handler(t)
+	ctx := context.Background()
+	if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-zoo-pq"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, alg := range []string{"RS256", "ES256", "EdDSA", "MLDSA65"} {
+		if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-zoo-pq", CryptoAlgorithm: alg}); err == nil {
+			t.Errorf("a PUT moved a signing cert to %q", alg)
+		} else if got := status(t, err); got != 400 {
+			t.Errorf("%q: status %d, want 400", alg, got)
+		}
+	}
+	if got := raw(t, h, "admin", "cert-zoo-pq"); got.CryptoAlgorithm != schema.AlgMLDSA65 {
+		t.Fatalf("algorithm is now %q", got.CryptoAlgorithm)
+	}
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-zoo-pq", CryptoAlgorithm: schema.AlgMLDSA65, DisplayName: "Zoo"}); err != nil {
+		t.Fatalf("the same algorithm: %v", err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/testkey"
 	"hanzo.ai/iam/pkg/schema"
@@ -42,12 +43,18 @@ func raw(t *testing.T, h *Handler, owner, name string) *schema.Cert {
 	return c
 }
 
-// publicJWK returns a real ML-DSA-65 public AKP JWK — one the JWKS can actually
+// mountedJWK returns a real ML-DSA-65 public AKP JWK — one the JWKS can actually
 // parse, so oidc.Publishes is a true test of "the JWKS serves this cert" rather
 // than a check that a string field is non-empty.
-func publicJWK(t *testing.T) string {
+//
+// The key is mounted under name as a deployment would, because the API pins only the
+// key this process holds.
+func mountedJWK(t *testing.T, name string) string {
 	t.Helper()
-	return testkey.Public(testkey.New(t))
+	k := testkey.New(t)
+	keyring.Set(name, testkey.Private(k))
+	t.Cleanup(func() { keyring.Forget(name) })
+	return testkey.Public(k)
 }
 
 // A METADATA PUT KEEPS THE CERT IN THE JWKS. The property under test is
@@ -63,7 +70,7 @@ func TestUpdate_MetadataPUTKeepsTheCertPublishable(t *testing.T) {
 	const secret = "acme-dns-token"
 	created, err := h.Create(ctx, &schema.Cert{
 		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
-		DisplayName: "Hanzo signing", Certificate: publicJWK(t), AccessSecret: secret,
+		DisplayName: "Hanzo signing", Certificate: mountedJWK(t, "cert-hanzo"), AccessSecret: secret,
 		Provider: "letsencrypt", Account: "ops@hanzo.ai", ExpireTime: "2030-01-01T00:00:00Z",
 	})
 	if err != nil {
@@ -107,11 +114,11 @@ func TestUpdate_ExplicitCertificateReplaces(t *testing.T) {
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
 		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
-		Certificate: `{"kty":"AKP","alg":"ML-DSA-65","pub":"OLD"}`,
+		Certificate: mountedJWK(t, "cert-hanzo"),
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	next := publicJWK(t)
+	next := mountedJWK(t, "cert-hanzo")
 	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", Certificate: next}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -142,7 +149,7 @@ func TestGet_Masks(t *testing.T) {
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
 		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
-		Certificate: publicJWK(t), AccessSecret: "acme-dns-token",
+		Certificate: mountedJWK(t, "cert-hanzo"), AccessSecret: "acme-dns-token",
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -171,7 +178,7 @@ func TestGet_FindsASigningCertUnderTheOtherReservedOwner(t *testing.T) {
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
 		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
-		Certificate: publicJWK(t),
+		Certificate: mountedJWK(t, "cert-hanzo"),
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -194,7 +201,7 @@ func TestGet_DoesNotWidenForATenant(t *testing.T) {
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
 		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
-		Certificate: publicJWK(t),
+		Certificate: mountedJWK(t, "cert-hanzo"),
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
