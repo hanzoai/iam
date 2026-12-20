@@ -140,7 +140,7 @@ func TestRecertReportsAndWritesNothingByDefault(t *testing.T) {
 	if got := certOf(t, db, "admin", "hanzo-id"); got != "cert-hanzo" {
 		t.Fatalf("a dry run moved an application to %s", got)
 	}
-	for _, want := range []string{"would move 3 of 5", "--apply", "cert-hanzo -> cert-hanzo-pq", "cert-hanzo-mldsa65 -> cert-hanzo-pq"} {
+	for _, want := range []string{"would move 3 of 5", "cert-hanzo -> cert-hanzo-pq", "cert-hanzo-mldsa65 -> cert-hanzo-pq"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}

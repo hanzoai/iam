@@ -169,7 +169,7 @@ func Run(ctx context.Context, db orm.DB, out io.Writer, apply, reverse bool) err
 		return fmt.Errorf("recert: %d applications cannot sign ML-DSA-65, %d updates failed", stranded, failed)
 	}
 	if !apply && changed > 0 && !reverse {
-		return fmt.Errorf("recert: %d applications would move; run with apply to write", changed)
+		return fmt.Errorf("recert: %d applications would move; re-run with --apply to write", changed)
 	}
 	return nil
 }
