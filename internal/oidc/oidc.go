@@ -258,7 +258,7 @@ func discoveryDoc(base, issuer, jwks string) map[string]any {
 		// document advertises only what is implemented.
 		"prompt_values_supported":               promptValues,
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256", "RS512", "ES256", "ES384", "ES512", "MLDSA65"},
+		"id_token_signing_alg_values_supported": acceptedAlgs(),
 		"scopes_supported":                      []string{"openid", "email", "profile", "address", "phone", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":      []string{"S256"},

@@ -400,7 +400,7 @@ func TestIntrospect_storeErrorReturns503(t *testing.T) {
 	}
 	fdb := &faultKindDB{DB: realDB, broken: brokenDB}
 
-	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true, ReadBufferSize: 16 * 1024})
 	Route(app.Group(""), fdb)
 
 	seedApp(t, realDB, appOpts{clientID: cloudID, secret: cloudSecret, grants: []string{"client_credentials"}})

@@ -16,7 +16,7 @@ import (
 
 func seedSheroesTestApp(t *testing.T, db orm.DB, owner, clientID, org, orgChoice string, shared, signup, codeSignin bool) {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+clientID)
+	seedMLDSACert(t, db, "cert-"+clientID)
 	a := orm.New[schema.Application](db)
 	a.Owner, a.Name, a.ClientId = owner, clientID, clientID
 	a.Organization, a.OrgChoiceMode = org, orgChoice

@@ -4,12 +4,11 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
+
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -80,7 +81,7 @@ type tenant struct {
 func newTenant(t *testing.T) *tenant {
 	t.Helper()
 	db := openTestDB(t)
-	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true, ReadBufferSize: 16 * 1024})
 	Route(app.Group(""), db)
 	certs.Route(app.Group(""), db)
 	tenantSets.Lock()
@@ -150,18 +151,18 @@ func (tn *tenant) get(t *testing.T, host, path string) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// keyOf builds the RSA public key of a JWK.
-func keyOf(t *testing.T, jwk map[string]any) *rsa.PublicKey {
+// keyOf builds the ML-DSA-65 public key of a JWK.
+func keyOf(t *testing.T, jwk map[string]any) *mldsa65.PublicKey {
 	t.Helper()
-	n, err := base64.RawURLEncoding.DecodeString(jwk["n"].(string))
+	raw, err := base64.RawURLEncoding.DecodeString(jwk["x"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := base64.RawURLEncoding.DecodeString(jwk["e"].(string))
-	if err != nil {
+	pk := new(mldsa65.PublicKey)
+	if err := pk.UnmarshalBinary(raw); err != nil {
 		t.Fatal(err)
 	}
-	return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+	return pk
 }
 
 // verifyAt verifies tok against the key set served at path, the way a relying party
@@ -196,7 +197,7 @@ func (tn *tenant) verifyAt(t *testing.T, path, tok, iss string) error {
 			}
 		}
 		return nil, jwt.ErrTokenUnverifiable
-	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(iss), jwt.WithTimeFunc(nowFunc))
+	}, jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithIssuer(iss), jwt.WithTimeFunc(nowFunc))
 	return err
 }
 
@@ -368,16 +369,16 @@ func TestTenant_DiscoveryAndKeySetUnderTheIssuer(t *testing.T) {
 // certificate set, not one under a reserved owner, not one named like a platform kid.
 func TestTenant_PlatformKeySetNeverListsATenantCert(t *testing.T) {
 	tn := newTenant(t)
-	seedRSACert(t, tn.db, "cert-hanzo")
+	seedMLDSACert(t, tn.db, "cert-hanzo")
 	own, err := orm.Get[schema.Cert](tn.db, "acme/acme-signing")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The same cert refiled under a reserved owner, and one named like a platform kid.
 	for _, c := range []*schema.Cert{
-		{Owner: "admin", Name: "shadow", Scope: schema.CertTenant, CryptoAlgorithm: "RS256", Certificate: own.Certificate},
-		{Owner: "built-in", Name: "shadow2", Scope: schema.CertTenant, CryptoAlgorithm: "RS256", Certificate: own.Certificate},
-		{Owner: "acme", Name: "cert-hanzo", Scope: schema.CertTenant, CryptoAlgorithm: "RS256", Certificate: own.Certificate},
+		{Owner: "admin", Name: "shadow", Scope: schema.CertTenant, CryptoAlgorithm: schema.AlgMLDSA65, Certificate: own.Certificate},
+		{Owner: "built-in", Name: "shadow2", Scope: schema.CertTenant, CryptoAlgorithm: schema.AlgMLDSA65, Certificate: own.Certificate},
+		{Owner: "acme", Name: "cert-hanzo", Scope: schema.CertTenant, CryptoAlgorithm: schema.AlgMLDSA65, Certificate: own.Certificate},
 	} {
 		row := orm.New[schema.Cert](tn.db)
 		model := row.Model
@@ -396,13 +397,14 @@ func TestTenant_PlatformKeySetNeverListsATenantCert(t *testing.T) {
 	if err := json.Unmarshal(body, &set); err != nil || st != 200 {
 		t.Fatalf("platform key set: %d %s", st, body)
 	}
+	wantPub := sharedMLDSAKey(t).Public().(*mldsa65.PublicKey).Bytes()
 	for _, k := range set.Keys {
 		if k["kid"] == "acme-signing" || k["kid"] == "shadow" || k["kid"] == "shadow2" {
 			t.Fatalf("platform key set lists a tenant cert: %v", k["kid"])
 		}
 		if k["kid"] == "cert-hanzo" {
 			// the platform's own, whose key is the shared test key, not the tenant's
-			if keyOf(t, k).N.Cmp(sharedKey(t).N) != 0 {
+			if !bytes.Equal(keyOf(t, k).Bytes(), wantPub) {
 				t.Fatal("the platform kid cert-hanzo is not the platform's key")
 			}
 		}
@@ -422,7 +424,7 @@ func TestTenant_KidCollisionRefusesAndCrossVerifies(t *testing.T) {
 	tn := newTenant(t)
 	before := tn.signIn(t)["access_token"].(string)
 
-	seedRSACert(t, tn.db, "acme-signing") // SuperAdmin files a platform cert with the tenant cert's name
+	seedMLDSACert(t, tn.db, "acme-signing") // SuperAdmin files a platform cert with the tenant cert's name
 
 	// The application is refused, not moved onto the platform's key.
 	code, _, _ := loginForCode(t, tn.app, map[string]string{
@@ -450,10 +452,7 @@ func TestTenant_KidCollisionRefusesAndCrossVerifies(t *testing.T) {
 		t.Fatal("a tenant token verified at the platform path under a colliding kid")
 	}
 	// A token the PLATFORM key signs under that kid, claiming the org's issuer, is refused.
-	sg, err := NewRSASignerFromCert(&schema.Cert{Name: "acme-signing", PrivateKey: rsaKeyToPEM(t, sharedKey(t))}, "https://hanzo.ai/acme")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sg := NewMLDSASigner(sharedMLDSAKey(t), "acme-signing", "https://hanzo.ai/acme")
 	forged, err := sg.SignUserToken(Identity{Id: "x"}, "acme", tenantClient, tenantClient, "", time.Hour, nowFunc())
 	if err != nil {
 		t.Fatal(err)
@@ -743,7 +742,7 @@ func TestTenantSetsEvictTheOldest(t *testing.T) {
 // shares a name with a tenant cert row of its org; neither does a platform cert created later.
 func TestTenant_ATenantRowNeverFallsThroughToAPlatformCert(t *testing.T) {
 	tn := newTenant(t)
-	seedRSACert(t, tn.db, "acme-signing") // a platform cert under the tenant cert's name
+	seedMLDSACert(t, tn.db, "acme-signing") // a platform cert under the tenant cert's name
 	for name, mod := range map[string]func(*schema.Application){
 		"shared":    func(a *schema.Application) { a.IsShared = true },
 		"platform":  func(a *schema.Application) { a.Platform = true },

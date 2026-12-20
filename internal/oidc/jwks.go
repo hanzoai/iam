@@ -193,5 +193,5 @@ func isSigningCert(cert *schema.Cert) bool {
 	if cert.Tenant() {
 		return false
 	}
-	return signingAlgs[strings.ToUpper(strings.ReplaceAll(cert.CryptoAlgorithm, "-", ""))]
+	return isAllowedSigningAlg(cert)
 }

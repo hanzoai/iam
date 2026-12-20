@@ -8,8 +8,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -25,6 +23,7 @@ import (
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 	luxcrypto "lux.network/geth/crypto"
 	"zap-proto.io/zip"
 
@@ -95,7 +94,7 @@ func newServer(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	db := openTestDB(t)
 	lastDB = db
-	app := zip.New(zip.Config{AppName: "iam-wallet-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-wallet-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	Route(app.Group(""), db)
 	// The Guard is mounted the way routes.Route mounts it — on a group that holds
 	// the routes it gates — and that group is given a route, so the Guard is live
@@ -437,23 +436,22 @@ func challenges(t *testing.T, db orm.DB) []*schema.Challenge {
 
 // seedCert seeds the platform signing cert — what signs a token and keys a
 // session — and returns its key.
-func seedCert(t *testing.T, db orm.DB) *rsa.PrivateKey {
+func seedCert(t *testing.T, db orm.DB) *mldsa65.PrivateKey {
 	t.Helper()
 	// Once per store: a code is digested under this cert, so sending one seeds it,
 	// and a test that seeds it too finds it there.
 	if k, ok := certKeys.Load(db); ok {
-		return k.(*rsa.PrivateKey)
+		return k.(*mldsa65.PrivateKey)
 	}
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, k, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("rsa: %v", err)
+		t.Fatalf("mldsa65: %v", err)
 	}
-	der := x509.MarshalPKCS1PrivateKey(k)
 	c := orm.New[schema.Cert](db)
 	c.Owner = "admin" // a reserved signing-cert owner — the trust boundary
 	c.Name = "cert-wallet"
-	c.CryptoAlgorithm = "RS256"
-	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: der})))
+	c.CryptoAlgorithm = schema.AlgMLDSA65
+	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes()})))
 	c.SetId("admin/cert-wallet")
 	if err := c.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed cert: %v", err)
@@ -480,7 +478,7 @@ func bearer(t *testing.T, db orm.DB, a *schema.Application, org, name string) (*
 		t.Fatalf("seed user: %v", err)
 	}
 
-	tok, err := oidc.NewRSASigner(k, "cert-wallet", "https://"+host).
+	tok, err := oidc.NewMLDSASigner(k, "cert-wallet", "https://"+host).
 		// The identity travels as one named value, so "openid" can only be the SCOPE.
 		// It once sat in the username slot — six adjacent strings, and a scope became
 		// a username silently. That is the whole reason Identity exists.

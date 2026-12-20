@@ -34,7 +34,7 @@ func proofDB(t *testing.T) orm.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	// A code is digested under the platform signing cert's key, so a store with none issues none.
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-test", "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-test", schema.AlgMLDSA65
 	c.SetId("admin/cert-test")
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatal(err)

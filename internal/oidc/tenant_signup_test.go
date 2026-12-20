@@ -27,7 +27,7 @@ func TestTenant_ASignupAtTheOrgsOwnApplicationFilesThePersonInTheOrg(t *testing.
 	const pw = "correct horse battery staple"
 	sent := &fakeSender{}
 	bindSender(t, sent)
-	seedRSACert(t, tn.db, "cert-platform") // a code is digested under the platform's own key
+	seedMLDSACert(t, tn.db, "cert-platform") // a code is digested under the platform's own key
 	// The org's own application sends the code that proves its person's address.
 	if st, env := sendCode(t, tn.app, map[string]string{
 		"dest": "bob@acme.example", "type": "email", "applicationId": "acme/portal",

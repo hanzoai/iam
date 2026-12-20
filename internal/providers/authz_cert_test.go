@@ -16,8 +16,6 @@ package providers_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/pem"
 	"net/http"
 	"path/filepath"
@@ -26,6 +24,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -33,6 +32,7 @@ import (
 
 	"hanzo.ai/iam/internal/authz"
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/providers"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -44,7 +44,7 @@ const certKid = "cert-hanzo"
 
 type certEnv struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
@@ -63,12 +63,12 @@ func certHarness(t *testing.T) *certEnv {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
 	keyring.Set(certKid, string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
 	})))
 	seedCert(t, db, "admin", certKid)
 	// A cert the tenant's own org owns — nameable by that tenant, and not signing
@@ -77,7 +77,7 @@ func certHarness(t *testing.T) *certEnv {
 	seedUser(t, db, "admin", "root", true)
 	seedUser(t, db, "hanzo", "boss", true)
 
-	app := zip.New(zip.Config{AppName: "c", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "c", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	authed := app.Group("")
 	authed.Use(authz.Guard(db))
 	authed.Authorize(authz.Authorize)
@@ -91,7 +91,7 @@ func certHarness(t *testing.T) *certEnv {
 func seedCert(t *testing.T, db orm.DB, owner, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, schema.AlgMLDSA65
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert %s/%s: %v", owner, name, err)
@@ -110,7 +110,7 @@ func seedUser(t *testing.T, db orm.DB, owner, name string, admin bool) {
 
 func (e *certEnv) token(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub,
 		"iat": time.Now().Add(-time.Minute).Unix(),

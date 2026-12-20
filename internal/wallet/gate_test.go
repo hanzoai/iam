@@ -6,8 +6,6 @@ package wallet
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -17,6 +15,7 @@ import (
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
@@ -33,14 +32,14 @@ import (
 // derived from. Without one there is no key, so no session can be issued at all.
 func signingCert(t *testing.T, db orm.DB) {
 	t.Helper()
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, k, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("rsa: %v", err)
+		t.Fatalf("mldsa65: %v", err)
 	}
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-session", "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-session", schema.AlgMLDSA65
 	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
 	})))
 	c.SetId("admin/cert-session")
 	if err := c.CreateCtx(tctx()); err != nil {

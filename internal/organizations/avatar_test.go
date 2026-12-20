@@ -13,8 +13,6 @@ package organizations_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -25,6 +23,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -32,6 +31,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -45,14 +45,14 @@ const (
 
 type harness struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("rsa: %v", err)
 	}
@@ -77,7 +77,7 @@ func newHarness(t *testing.T) *harness {
 	seedOrg(t, db, "hanzo")
 	seedOrg(t, db, "orgb")
 
-	app := zip.New(zip.Config{AppName: "organizations-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "organizations-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)
@@ -114,7 +114,7 @@ func (h *harness) stored(t *testing.T, name string) *schema.Organization {
 
 func (h *harness) token(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub,
 		"iat": time.Now().Add(-time.Minute).Unix(),
@@ -352,7 +352,7 @@ func seedCert(t *testing.T, db orm.DB, owner, name, privPEM string) {
 	}
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = owner, name
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)
@@ -385,9 +385,9 @@ func seedOrg(t *testing.T, db orm.DB, name string) {
 	}
 }
 
-func pemOf(t *testing.T, k *rsa.PrivateKey) string {
+func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
 	t.Helper()
 	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
 	}))
 }

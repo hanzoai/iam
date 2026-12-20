@@ -47,7 +47,7 @@ func seedCertRow(t *testing.T, db orm.DB, owner, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = owner, name
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert %s/%s: %v", owner, name, err)
@@ -118,7 +118,7 @@ func TestSelfRead_StillRefusesEverythingElse(t *testing.T) {
 	// A second signing cert this app does NOT reference.
 	c := orm.New[schema.Cert](h.db)
 	c.Owner, c.Name = "admin", "cert-lux"
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	c.SetId("admin/cert-lux")
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

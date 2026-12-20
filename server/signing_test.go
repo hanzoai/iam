@@ -6,15 +6,13 @@ package server_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -29,7 +27,7 @@ import (
 // material stands in for what a deployment mounts. Its bytes never have to parse
 // here: these tests ask whether the process HOLDS a key for a name, which is the
 // question the boot check asks.
-const material = "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----"
+const material = "-----BEGIN MLDSA65 PRIVATE KEY-----\nx\n-----END MLDSA65 PRIVATE KEY-----"
 
 // cert files a certificate row under (owner, name). Key material never travels
 // this way — the row is identity only — so the ring is what decides whether the
@@ -37,22 +35,23 @@ const material = "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY--
 func cert(t *testing.T, db orm.DB, owner, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, schema.AlgMLDSA65
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("create cert %s/%s: %v", owner, name, err)
 	}
 }
 
-// published files a certificate row carrying a real x509 public half and no key —
-// the shape a deployment leaves behind when it mounts a subset: the JWKS serves a
-// `kid` for it and nothing can sign under that `kid`. It returns the PEM of the
-// key that MATCHES the published half, so a test can mount the consistent key.
+// published files a certificate row carrying a real ML-DSA-65 public half and
+// no key — the shape a deployment leaves behind when it mounts a subset: the
+// JWKS serves a `kid` for it and nothing can sign under that `kid`. It returns
+// the PEM of the key that MATCHES the published half, so a test can mount the
+// consistent key.
 func published(t *testing.T, db orm.DB, owner, name string) (keyPEM string) {
 	t.Helper()
 	certPEM, keyPEM := keypair(t, name)
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = owner, name, schema.AlgMLDSA65
 	c.Certificate = certPEM
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -270,7 +269,7 @@ func TestRequireSigningAdmitsAStagedRotation(t *testing.T) {
 	cert(t, db, "admin", "cert-next") // staged: identity only
 
 	junk := orm.New[schema.Cert](db)
-	junk.Owner, junk.Name, junk.CryptoAlgorithm = "admin", "cert-junk", "RS256"
+	junk.Owner, junk.Name, junk.CryptoAlgorithm = "admin", "cert-junk", schema.AlgMLDSA65
 	junk.Certificate = "not a certificate"
 	junk.SetId("admin/cert-junk")
 	if err := junk.CreateCtx(ctx); err != nil {
@@ -282,24 +281,17 @@ func TestRequireSigningAdmitsAStagedRotation(t *testing.T) {
 	}
 }
 
-// keypair returns a self-signed certificate PEM and the PEM of the very key that
-// signed it — a matching published/private pair. Composing two calls yields a
-// MISMATCH: one call's certificate against another call's key.
-func keypair(t *testing.T, cn string) (certPEM, keyPEM string) {
+// keypair returns an ML-DSA-65 public key PEM and the private key PEM that
+// matches it — a matching published/private pair. Composing two calls yields a
+// MISMATCH: one call's public half against another call's private half.
+func keypair(t *testing.T, _ string) (certPEM, keyPEM string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificate(rand.Reader,
-		&x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}},
-		&x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn}},
-		&key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()}))
+	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: sk.Bytes()}))
 	return certPEM, keyPEM
 }
 
@@ -391,7 +383,7 @@ func TestRequireSigningRefusesAMismatchedPair(t *testing.T) {
 	_, keyB := keypair(t, "B")
 
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-hanzo", "RS256"
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", "cert-hanzo", schema.AlgMLDSA65
 	c.Certificate = certA // the JWKS will publish A's public half
 	c.SetId("admin/cert-hanzo")
 	if err := c.CreateCtx(ctx); err != nil {
@@ -436,8 +428,8 @@ func TestSeedFailsWhenAnEmbeddedHostCannotSignWhatItPublishes(t *testing.T) {
 	    {"owner":"admin","name":"zoo-console","cert":"cert-zoo"}
 	  ],
 	  "certs": [
-	    {"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"RS256"},
-	    {"owner":"admin","name":"cert-zoo","cryptoAlgorithm":"RS256"}
+	    {"owner":"admin","name":"cert-hanzo","cryptoAlgorithm":"MLDSA65"},
+	    {"owner":"admin","name":"cert-zoo","cryptoAlgorithm":"MLDSA65"}
 	  ]
 	}`
 	if err := os.WriteFile(initData, []byte(doc), 0o600); err != nil {
@@ -512,7 +504,7 @@ func TestRequireSigning_delegationKey(t *testing.T) {
 	}
 	delegation := func(t *testing.T, db orm.DB) {
 		c := orm.New[schema.Cert](db)
-		c.Owner, c.Name, c.Scope, c.CryptoAlgorithm = "admin", "cert-delegation", schema.CertDelegation, "RS256"
+		c.Owner, c.Name, c.Scope, c.CryptoAlgorithm = "admin", "cert-delegation", schema.CertDelegation, schema.AlgMLDSA65
 		c.SetId("admin/cert-delegation")
 		if err := c.CreateCtx(context.Background()); err != nil {
 			t.Fatalf("create delegation cert: %v", err)

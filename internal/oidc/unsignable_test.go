@@ -103,7 +103,7 @@ func TestToken_unsignableReasons(t *testing.T) {
 		"names the delegation key": {
 			cert: "cert-deleg",
 			seed: func(t *testing.T, db orm.DB) {
-				seedRSACert(t, db, "cert-deleg")
+				seedMLDSACert(t, db, "cert-deleg")
 				c, err := orm.Get[schema.Cert](db, "admin/cert-deleg")
 				if err != nil {
 					t.Fatal(err)

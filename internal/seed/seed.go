@@ -184,6 +184,9 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		// cert arrives from init_data without key material because secrets cannot
 		// ride a ConfigMap, and it stays that way: the key is mounted by the
 		// deployment and filled in on load (internal/keyring).
+		if !strings.EqualFold(c.Type, "SSL") && strings.TrimSpace(c.CryptoAlgorithm) == "" {
+			c.CryptoAlgorithm = schema.AlgMLDSA65
+		}
 		if err := upsert[schema.Cert](ctx, db, c.Owner, c.Name, c, s, "certs"); err != nil {
 			return s, err
 		}

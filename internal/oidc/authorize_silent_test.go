@@ -98,7 +98,7 @@ func TestAuthorize_SilentAtSigninOriginFailsClosed(t *testing.T) {
 // platform: what a customer registers through the console.
 func seedTenantApp(t *testing.T, db orm.DB, owner, clientID, redirect string) {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+clientID)
+	seedMLDSACert(t, db, "cert-"+clientID)
 	a := orm.New[schema.Application](db)
 	a.Owner = owner
 	a.Name = clientID

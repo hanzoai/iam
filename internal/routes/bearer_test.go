@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"hanzo.ai/iam/internal/oidc"
 )
 
 // signed signs claims under the trusted cert, the way IAM signs every token.
@@ -15,7 +17,7 @@ func (h *harness) signed(t *testing.T, claims jwt.MapClaims) string {
 	t.Helper()
 	claims["iat"] = time.Now().Add(-time.Minute).Unix()
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, claims)
 	tok.Header["kid"] = signingKid
 	s, err := tok.SignedString(h.key)
 	if err != nil {

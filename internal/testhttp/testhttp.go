@@ -33,6 +33,10 @@ import (
 // assertion depends on it — only a deadlock guard.
 const timeout = 2 * time.Minute
 
+// ReadBufferSize is the HTTP request-header read buffer size needed for
+// post-quantum ML-DSA-65 (FIPS 204) Authorization bearer JWTs (~4.7+ KiB).
+const ReadBufferSize = 16 * 1024
+
 // Do issues req against app's registered router in process and returns the
 // response. The caller closes the body.
 func Do(app *zip.App, req *http.Request) (*http.Response, error) {

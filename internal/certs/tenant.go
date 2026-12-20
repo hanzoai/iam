@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"lux.network/crypto/pq/mldsa/mldsa65"
+
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -24,9 +26,10 @@ import (
 	"hanzo.ai/iam/pkg/store"
 )
 
-// tenantBits is the RSA size of an organization's signing key: RS256, the
-// algorithm every relying party reads.
-const tenantBits = 2048
+// tenantRSABits is the RSA modulus size when a tenant explicitly opts into a
+// legacy RS256 signing cert (LegacyInterop: true). Default tenant certs use
+// post-quantum ML-DSA-65 (FIPS 204).
+const tenantRSABits = 2048
 
 // maxTenantCerts is how many tenant certs one organization holds. Creating one costs a
 // key generation and a Vault write, so the cap is checked before either.
@@ -56,8 +59,18 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	if in.Certificate != "" || in.AccessKey != "" || in.AccessSecret != "" || in.Provider != "" {
 		return nil, zip.ErrBadRequest("a tenant cert's key is generated here and cannot be supplied")
 	}
-	if alg := strings.ToUpper(in.CryptoAlgorithm); alg != "" && alg != "RS256" {
-		return nil, zip.ErrBadRequest("a tenant cert signs RS256")
+	alg := schema.NormalizeCryptoAlgorithm(in.CryptoAlgorithm)
+	switch alg {
+	case "", schema.AlgMLDSA65:
+		alg = schema.AlgMLDSA65
+	case "RS256":
+		if !in.LegacyInterop {
+			return nil, zip.ErrBadRequest(
+				"legacy classical signing algorithm RS256 requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
+			)
+		}
+	default:
+		return nil, zip.ErrBadRequest("a tenant cert signs MLDSA65 (default) or legacy RS256 with legacyInterop: true")
 	}
 	taken, err := store.PlatformKidTaken(ctx, h.db, in.Name)
 	if err != nil {
@@ -86,7 +99,22 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	if years > 20 {
 		return nil, zip.ErrBadRequest("a tenant cert lasts at most 20 years")
 	}
-	priv, certPEM, expires, err := generateTenantKey(in.Name, years)
+	var (
+		priv, pubMaterial string
+		expires           time.Time
+		certType          string
+		bitSize           int
+		legacyInterop     bool
+	)
+	if alg == schema.AlgMLDSA65 {
+		priv, pubMaterial, expires, err = generateTenantMLDSA65Key(years)
+		certType = schema.AlgMLDSA65
+	} else {
+		priv, pubMaterial, expires, err = generateTenantRSAKey(in.Name, years)
+		certType = "x509"
+		bitSize = tenantRSABits
+		legacyInterop = true
+	}
 	if err != nil {
 		return nil, zip.ErrInternal("generate the key")
 	}
@@ -108,12 +136,13 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 		CreatedTime:     time.Now().UTC().Format(time.RFC3339),
 		DisplayName:     in.DisplayName,
 		Scope:           schema.CertTenant,
-		Type:            "x509",
-		CryptoAlgorithm: "RS256",
-		BitSize:         tenantBits,
+		Type:            certType,
+		CryptoAlgorithm: alg,
+		LegacyInterop:   legacyInterop,
+		BitSize:         bitSize,
 		ExpireInYears:   years,
 		ExpireTime:      expires.Format(time.RFC3339),
-		Certificate:     certPEM,
+		Certificate:     pubMaterial,
 	}
 	cert.SetId(key(in.Owner, in.Name))
 	if err := cert.CreateCtx(ctx); err != nil {
@@ -129,11 +158,25 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	return cert, nil
 }
 
-// generateTenantKey makes an RSA key and a self-signed certificate over its public
-// half, returning the private PEM, the certificate PEM and its expiry. The
-// certificate carries no identity: the JWKS publishes the key under the row's name.
-func generateTenantKey(name string, years int) (privPEM, certPEM string, expires time.Time, err error) {
-	key, err := rsa.GenerateKey(rand.Reader, tenantBits)
+// generateTenantMLDSA65Key creates a post-quantum ML-DSA-65 (FIPS 204) key pair
+// for an organization's own signing cert, returning PEM-encoded private and
+// public key material and its expiry.
+func generateTenantMLDSA65Key(years int) (privPEM, pubPEM string, expires time.Time, err error) {
+	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	expires = time.Now().UTC().AddDate(years, 0, 0)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: sk.Bytes()})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()})),
+		expires, nil
+}
+
+// generateTenantRSAKey makes a legacy RSA key and a self-signed certificate
+// over its public half, used only when a tenant explicitly sets
+// LegacyInterop: true with CryptoAlgorithm: "RS256".
+func generateTenantRSAKey(name string, years int) (privPEM, certPEM string, expires time.Time, err error) {
+	key, err := rsa.GenerateKey(rand.Reader, tenantRSABits)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}

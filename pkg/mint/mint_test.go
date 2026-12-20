@@ -6,12 +6,12 @@ package mint
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
+	"encoding/base64"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -89,28 +89,18 @@ func TestForFailsClosedOnADuplicatedSubject(t *testing.T) {
 	}
 }
 
-// rsaPEM encodes an RSA private key as the PKCS#1 PEM a Cert's key material is
-// held as — deployment-supplied and kept in the keyring, never in the row.
-func rsaPEM(t *testing.T, k *rsa.PrivateKey) string {
-	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(k),
-	}))
-}
-
-// seedApp registers an application under org with an RS256 signing cert — the two
-// rows plus the in-memory key that let the mint actually sign. name is both the
-// Name For resolves and the ClientId the token is issued to.
+// seedApp registers an application under org with an MLDSA65 signing cert — the
+// two rows plus the in-memory key that let the mint actually sign. name is both
+// the Name For resolves and the ClientId the token is issued to.
 func seedApp(t *testing.T, db orm.DB, org, name string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	cert := orm.New[schema.Cert](db)
-	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", "cert-"+name, "RS256"
-	keyring.Set(cert.Name, rsaPEM(t, key)) // deployment-supplied; the row never carries it
+	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", "cert-"+name, schema.AlgMLDSA65
+	keyring.Set(cert.Name, base64.StdEncoding.EncodeToString(key.Bytes())) // deployment-supplied; the row never carries it
 	cert.SetId("admin/" + cert.Name)
 	if err := cert.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

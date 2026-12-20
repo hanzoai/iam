@@ -15,21 +15,20 @@ import (
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// ML-DSA-65 (FIPS 204, NIST security level 3) as a first-class JWT signing
-// method. This is the post-quantum half of the hybrid signing story: RS256
-// (jwt.go) is the classical interop path every existing verifier already reads
-// from the JWKS, and MLDSA65 is the forward path, active only for a Cert whose
-// CryptoAlgorithm is ML-DSA. The two share the same Signer / JWKS seam, so a
-// deployment migrates one Cert at a time without touching the token core.
+// ML-DSA-65 (FIPS 204, NIST security level 3) is the canonical post-quantum
+// JWT signing method and the default across IAM for both signing and
+// verification. Legacy classical algorithms (RS256/RS512/ES256/ES384/ES512)
+// remain behind explicit opt-in (schema.Cert.LegacyInterop and
+// CryptoPolicy.AllowLegacyClassicalCrypto).
 //
 // The signature scheme is pure ML-DSA-65 over the JWS signing input (no context,
 // deterministic), which is exactly what the ML-DSA-65 Verify checks — so a token
-// this method signs round-trips through the same package's verify path, and a
-// PQ-aware relying party reads the raw public key published in the JWKS.
+// this method signs round-trips through the same package's verify path, and
+// relying parties read the raw public key published in the JWKS.
 
 // algMLDSA65 is the JOSE `alg` value for ML-DSA-65 — the identifier carried in
 // the JWT header and advertised in discovery + JWKS.
-const algMLDSA65 = "MLDSA65"
+const algMLDSA65 = schema.AlgMLDSA65
 
 // signingMethodMLDSA65 implements jwt.SigningMethod for ML-DSA-65.
 type signingMethodMLDSA65 struct{}

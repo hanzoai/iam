@@ -3,7 +3,43 @@
 
 package schema
 
-import "hanzo.ai/orm"
+import (
+	"strings"
+
+	"hanzo.ai/orm"
+)
+
+// AlgMLDSA65 is the canonical post-quantum JWT signing algorithm (FIPS 204,
+// NIST security level 3). It is the default signing and verification algorithm
+// across IAM.
+const AlgMLDSA65 = "MLDSA65"
+
+// NormalizeCryptoAlgorithm canonicalizes a signing algorithm identifier
+// (trimmed, uppercased, hyphens stripped — e.g. "ml-dsa-65" -> "MLDSA65").
+func NormalizeCryptoAlgorithm(alg string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(alg), "-", ""))
+}
+
+// IsPostQuantumAlgorithm reports whether alg names a supported post-quantum
+// signing algorithm (MLDSA65).
+func IsPostQuantumAlgorithm(alg string) bool {
+	return NormalizeCryptoAlgorithm(alg) == AlgMLDSA65
+}
+
+// IsLegacyClassicalAlgorithm reports whether alg names a legacy classical
+// signing algorithm (RSA or ECDSA: RS256, RS384, RS512, PS256, PS384, PS512,
+// ES256, ES384, ES512, RSA, ECDSA). Classical algorithms are refused unless
+// explicitly opted into via Cert.LegacyInterop (for cert creation/signing) and
+// CryptoPolicy.AllowLegacyClassicalCrypto (for token verification).
+func IsLegacyClassicalAlgorithm(alg string) bool {
+	switch NormalizeCryptoAlgorithm(alg) {
+	case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+		"ES256", "ES384", "ES512", "RSA", "ECDSA":
+		return true
+	default:
+		return false
+	}
+}
 
 // Cert is a signing / TLS certificate together with its key material (v1
 // the legacy surface `cert`, v2 kind "certs"). IAM signs the OIDC tokens it issues with a
@@ -33,8 +69,16 @@ type Cert struct {
 	Scope           string `json:"scope" url:"-"`
 	Type            string `json:"type" url:"-"`
 	CryptoAlgorithm string `json:"cryptoAlgorithm" url:"-"`
-	BitSize         int    `json:"bitSize" url:"-"`
-	ExpireInYears   int    `json:"expireInYears" url:"-"`
+	// LegacyInterop explicitly opts a signing Cert into a legacy classical
+	// algorithm (RS256, RS512, ES256, ES384, ES512).
+	//
+	// WARNING: Enabling legacy classical cryptography exposes tokens signed by
+	// this Cert to quantum-vulnerable algorithms (Shor's algorithm against
+	// RSA/ECDSA). Omit this field (default false) to enforce native
+	// post-quantum ML-DSA-65 (FIPS 204).
+	LegacyInterop bool `json:"legacyInterop,omitempty" url:"-"`
+	BitSize       int  `json:"bitSize" url:"-"`
+	ExpireInYears int  `json:"expireInYears" url:"-"`
 
 	ExpireTime       string `json:"expireTime" url:"-"`
 	DomainExpireTime string `json:"domainExpireTime" url:"-"`

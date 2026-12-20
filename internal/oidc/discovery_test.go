@@ -40,9 +40,12 @@ func TestDiscovery_ShapeAtBothPaths(t *testing.T) {
 		if containsStr(d["code_challenge_methods_supported"], "plain") {
 			t.Errorf("%s: plain must never be advertised", path)
 		}
-		for _, alg := range []string{"RS256", "ES256", "MLDSA65"} {
-			if !containsStr(d["id_token_signing_alg_values_supported"], alg) {
-				t.Errorf("%s: signing alg %s not advertised", path, alg)
+		if !containsStr(d["id_token_signing_alg_values_supported"], algMLDSA65) {
+			t.Errorf("%s: signing alg %s not advertised", path, algMLDSA65)
+		}
+		for _, legacy := range []string{"RS256", "RS512", "ES256", "ES384", "ES512"} {
+			if containsStr(d["id_token_signing_alg_values_supported"], legacy) {
+				t.Errorf("%s: legacy classical alg %s must not be advertised by default", path, legacy)
 			}
 		}
 		for _, gt := range []string{"authorization_code", "refresh_token", "client_credentials"} {

@@ -41,7 +41,7 @@ func seedUser(t *testing.T, db orm.DB, name, email, password string) {
 // redeems into a signed JWT. Proves login→code→token end to end.
 func TestLoginToTokenFlow(t *testing.T) {
 	db := openTestDB(t)
-	key := mustGenRSA(t)
+	key := sharedMLDSAKey(t)
 	app := seedAppWithCert(t, db, key)
 	seedUser(t, db, "alice", "alice@hanzo.ai", "correct horse battery staple")
 	ctx := context.Background()

@@ -97,7 +97,7 @@ func TestWalletAccountAddsAPhoneAndSignsInByIt(t *testing.T) {
 	t.Cleanup(func() { otp.BindSender(nil) })
 
 	db := openTestDB(t)
-	app := zip.New(zip.Config{AppName: "iam-wallet-address-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-wallet-address-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	oidc.Route(app.Group(""), db)
 	Route(app.Group(""), db)
 	seedCert(t, db)

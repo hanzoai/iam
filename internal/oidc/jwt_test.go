@@ -111,7 +111,7 @@ func TestParseRSAPrivateKeyPEM_RejectsGarbage(t *testing.T) {
 func TestNewRSASignerFromCert_PEMRoundTrip(t *testing.T) {
 	key := testKey(t)
 	pemText := rsaKeyToPEM(t, key)
-	cert := &schema.Cert{PrivateKey: pemText}
+	cert := &schema.Cert{PrivateKey: pemText, LegacyInterop: true}
 	cert.Name = "cert-hanzo"
 	s, err := NewRSASignerFromCert(cert, "https://iam.hanzo.ai")
 	if err != nil {

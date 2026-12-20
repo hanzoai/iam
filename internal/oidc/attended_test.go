@@ -19,7 +19,7 @@ import (
 
 func seedReservedApp(t *testing.T, db orm.DB, clientID, secret string, redirects []string, enableSession bool) *schema.Application {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+clientID)
+	seedMLDSACert(t, db, "cert-"+clientID)
 	a := orm.New[schema.Application](db)
 	a.Owner, a.Name, a.ClientId = "admin", clientID, clientID
 	a.ClientSecret = secret

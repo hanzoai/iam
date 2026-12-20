@@ -16,8 +16,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -29,12 +27,14 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -44,35 +44,33 @@ import (
 
 const signingKid = "cert-hanzo" // the seeded admin signing cert's name = JWKS kid
 
-// Two RSA keys, generated once for the whole suite: the trust-anchor key the
-// signing cert holds, and a distinct "other" key for the wrong-key bearer test.
-// Keygen is the slow part and the crypto under test is identical whichever key
-// it is, so caching them keeps the suite (and -race) fast.
+// Two ML-DSA-65 keys, generated once for the whole suite: the trust-anchor key
+// the signing cert holds, and a distinct "other" key for the wrong-key bearer test.
 var (
 	anchorKeyOnce, otherKeyOnce sync.Once
-	anchorKey, otherKey         *rsa.PrivateKey
+	anchorKey, otherKey         *mldsa65.PrivateKey
 )
 
-func trustKey() *rsa.PrivateKey {
-	anchorKeyOnce.Do(func() { anchorKey = mustRSA() })
+func trustKey() *mldsa65.PrivateKey {
+	anchorKeyOnce.Do(func() { anchorKey = mustMLDSA() })
 	return anchorKey
 }
 
-func mustRSA() *rsa.PrivateKey {
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+func mustMLDSA() *mldsa65.PrivateKey {
+	_, k, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		panic(err)
 	}
 	return k
 }
 
-// harness holds the registered app, the RSA key the signing cert holds (so a test
+// harness holds the registered app, the ML-DSA-65 key the signing cert holds (so a test
 // can mint a token any principal would carry), and the store (so a test can
 // assert that a refused write persisted NOTHING — the real security property, not
 // just a status code).
 type harness struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
@@ -139,7 +137,7 @@ func newHarness(t *testing.T) *harness {
 	seedUser(t, db, "hanzo", "ghost", true, true, false)   // forbidden — revoked
 	seedUser(t, db, "built-in", "svc", true, false, false) // built-in org, NOT SuperAdmin
 
-	app := zip.New(zip.Config{AppName: "authz-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "authz-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	// Install the deferred framework projections (/mcp, /openapi) for real, so the
 	// control-route tests drive the ACTUAL routes — the same surface a served app
@@ -264,7 +262,7 @@ func seedCert(t *testing.T, db orm.DB, owner, name, privPEM string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = owner, name
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	keyring.Set(name, privPEM) // the deployment supplies key material; the row never carries it
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -283,16 +281,16 @@ func seedUser(t *testing.T, db orm.DB, owner, name string, admin, forbidden, del
 	}
 }
 
-func rsaKeyToPEM(t *testing.T, k *rsa.PrivateKey) string {
+func rsaKeyToPEM(t *testing.T, k *mldsa65.PrivateKey) string {
 	t.Helper()
 	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
 	}))
 }
 
-func signRS256(t *testing.T, key *rsa.PrivateKey, kid string, claims jwt.MapClaims) string {
+func signRS256(t *testing.T, key *mldsa65.PrivateKey, kid string, claims jwt.MapClaims) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, claims)
 	tok.Header["kid"] = kid
 	s, err := tok.SignedString(key)
 	if err != nil {
@@ -303,17 +301,17 @@ func signRS256(t *testing.T, key *rsa.PrivateKey, kid string, claims jwt.MapClai
 
 func future() int64 { return time.Now().Add(time.Hour).Unix() }
 
-// mintKid signs an hour-long RS256 token for sub under an arbitrary key and kid,
+// mintKid signs an hour-long MLDSA65 token for sub under an arbitrary key and kid,
 // for the forged-kid and wrong-key bearer tests.
-func mintKid(t *testing.T, key *rsa.PrivateKey, kid, sub string) string {
+func mintKid(t *testing.T, key *mldsa65.PrivateKey, kid, sub string) string {
 	return signRS256(t, key, kid, jwt.MapClaims{"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test", "sub": sub, "exp": future()})
 }
 
 // genRSA returns the suite's cached "other" key — a valid key that is NOT the
 // trust anchor, for the wrong-signature bearer test.
-func genRSA(t *testing.T) *rsa.PrivateKey {
+func genRSA(t *testing.T) *mldsa65.PrivateKey {
 	t.Helper()
-	otherKeyOnce.Do(func() { otherKey = mustRSA() })
+	otherKeyOnce.Do(func() { otherKey = mustMLDSA() })
 	return otherKey
 }
 
@@ -346,7 +344,7 @@ func forgeNone(kid, sub string) string {
 
 // cert is a minimal signing-cert create/update/delete body.
 func cert(owner, name string) map[string]any {
-	return map[string]any{"owner": owner, "name": name, "cryptoAlgorithm": "RS256"}
+	return map[string]any{"owner": owner, "name": name, "cryptoAlgorithm": schema.AlgMLDSA65}
 }
 
 // user wraps a create/update user body ({user:{...}, password}).

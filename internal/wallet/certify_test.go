@@ -54,7 +54,7 @@ func newOIDCWalletServer(t *testing.T) (*zip.App, orm.DB) {
 	db := openTestDB(t)
 	lastDB = db
 	seedCert(t, db)
-	app := zip.New(zip.Config{AppName: "iam-wallet-certify", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-wallet-certify", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	oidc.Route(app.Group(""), db)
 	Route(app.Group(""), db)
 	return app, db
@@ -502,7 +502,7 @@ func TestCertify_SessionCookieLinksParkedWalletExceptOnSelectAccount(t *testing.
 
 	// Open a real `__Host-hanzo_session` cookie via a small helper route.
 	var sessionCookie string
-	probeApp := zip.New(zip.Config{DisableStartupMessage: true})
+	probeApp := zip.New(zip.Config{DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	probeApp.Raw(http.MethodPost, "/open-session", func(c *zip.Ctx) error {
 		if err := sessions.Open(c.Context(), c.Fiber(), db, "hanzo", "alice", a.Name, true); err != nil {
 			return c.String(500, err.Error())

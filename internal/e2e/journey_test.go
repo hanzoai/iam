@@ -14,8 +14,6 @@ package e2e_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -30,12 +28,14 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
@@ -50,16 +50,16 @@ const (
 
 type env struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
 func boot(t *testing.T) *env {
 	t.Helper()
 	_ = schema.Kinds()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("rsa: %v", err)
+		t.Fatalf("mldsa65: %v", err)
 	}
 	dir := t.TempDir()
 	db, err := orm.OpenSQLite(&ormdb.SQLiteDBConfig{
@@ -79,7 +79,7 @@ func boot(t *testing.T) *env {
 	seedUser(t, db, "hanzo", "alice", "alice@hanzo.ai", "pw", false)
 	seedUser(t, db, "admin", "root", "root@hanzo.ai", "pw", true) // SuperAdmin
 
-	app := zip.New(zip.Config{AppName: "iam-e2e", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-e2e", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)
@@ -323,12 +323,12 @@ func (e *env) getRaw(t *testing.T, path, bearer string) string {
 	return body
 }
 
-// mint signs an RS256 bearer for sub under the seeded cert — a valid principal the
+// mint signs an MLDSA65 bearer for sub under the seeded cert — a valid principal the
 // Guard admits (used for the SCIM admin calls, which need a verified bearer
 // but not a persisted grant row).
 func (e *env) mint(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub, "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 	})
@@ -342,11 +342,11 @@ func (e *env) mint(t *testing.T, sub string) string {
 
 // ---- seed helpers ----
 
-func seedCert(t *testing.T, db orm.DB, key *rsa.PrivateKey) {
+func seedCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm = "admin", kid, "RS256"
-	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
+	c.Owner, c.Name, c.CryptoAlgorithm = "admin", kid, schema.AlgMLDSA65
+	keyring.Set(c.Name, string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes()})))
 	c.SetId("admin/" + kid)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed cert: %v", err)

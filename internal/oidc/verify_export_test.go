@@ -14,7 +14,7 @@ import (
 // trusted signing cert verifies, and one whose kid resolves to no cert does not.
 func TestVerifyToken_Exported(t *testing.T) {
 	db := openTestDB(t)
-	cert := rsaCert(t, "cert-hanzo")
+	cert := mldsaCert(t, "cert-hanzo")
 	persistCert(t, db, cert)
 
 	s, err := NewSignerFromCert(cert, testApp(), "https://hanzo.id")

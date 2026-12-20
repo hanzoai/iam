@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"hanzo.ai/iam/internal/keyring"
 )
 
 // bootWith runs InitIssuerResolver under the given environment and restores the
@@ -308,8 +306,7 @@ func TestAcceptedIssuers_WorkloadAudiences(t *testing.T) {
 // `/<org>/.well-known/*`, and an accepted-only issuer is never advertised.
 func TestAcceptedIssuers_PlatformDiscoveryOnTheNewHost(t *testing.T) {
 	app, db := newServer(t)
-	seedRSACert(t, db, "cert-hanzo")
-	keyring.Set("cert-hanzo", rsaKeyToPEM(t, sharedKey(t)))
+	seedMLDSACert(t, db, "cert-hanzo")
 	if err := bootWith(t, "https://hanzo.id", `{"hanzo.ai":"https://hanzo.ai","www.hanzo.ai":"https://hanzo.ai"}`, "https://hanzo.ai", "https://hanzo.id"); err != nil {
 		t.Fatal(err)
 	}

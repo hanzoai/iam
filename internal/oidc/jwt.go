@@ -16,18 +16,18 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
+
 	policy "hanzo.ai/authz"
 
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// JWT token signing. The signing algorithm is a property of the signing Cert's
-// key, not a global: an RSA cert signs RS256 (the interoperable default that the
-// live hanzo.id JWKS serves), an EC cert signs ES256/384/512, and a post-quantum
-// ML-DSA-65 cert signs MLDSA65 (mldsa.go, behind the same jwt.SigningMethod
-// seam). The classical path is the load-bearing interop path — every existing
-// verifier reads the RS256 keys published in the JWKS; ML-DSA is additive and
-// inert until an ML-DSA Cert is configured.
+// JWT token signing. Native post-quantum ML-DSA-65 (FIPS 204) is the canonical
+// default for all signing Certs and verifiers. Legacy classical algorithms
+// (RSA RS256/RS512, ECDSA ES256/ES384/ES512) are gated behind explicit opt-in
+// (schema.Cert.LegacyInterop for cert creation/signing and
+// CryptoPolicy.AllowLegacyClassicalCrypto for process-level legacy rotation).
 //
 // A Signer's key arrives on the Cert the store hands it. The Cert ROW carries
 // only the key's identity — the `kid`, the algorithm; the private half is not
@@ -241,22 +241,27 @@ type Signer struct {
 }
 
 // NewSignerFromCert builds a Signer from a Cert, selecting the algorithm from
-// the cert's key type: RSA → RS256 (or RS512 when the app pins it), EC → ES256/
-// ES384/ES512 by curve, ML-DSA → MLDSA65. issuer is the canonical OIDC issuer
-// (https://<host>) that discovery advertises; it is pinned into every token so
-// id_token `iss` matches the discovery document. app may be nil (the method is
-// then chosen purely from the key type).
+// the cert's key type: ML-DSA → MLDSA65 (canonical default), and — ONLY when
+// explicitly opted in via cert.LegacyInterop or
+// CryptoPolicy.AllowLegacyClassicalCrypto — RSA → RS256 (or RS512 when the app
+// pins it) and EC → ES256/ES384/ES512 by curve. issuer is the canonical OIDC
+// issuer (https://<host>) that discovery advertises; it is pinned into every
+// token so id_token `iss` matches the discovery document. app may be nil (the
+// method is then chosen purely from the key type).
 func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string) (*Signer, error) {
 	if cert == nil {
 		return nil, errors.New("jwt: nil cert")
 	}
-	// Post-quantum ML-DSA-65 cert: raw key material, own signing method.
+	// Post-quantum ML-DSA-65 cert: raw key material, canonical default signing method.
 	if isMLDSACert(cert) {
 		key, err := parseMLDSA65PrivateKey(cert.PrivateKey)
 		if err != nil {
 			return nil, err
 		}
 		return &Signer{method: SigningMethodMLDSA65, key: key, kid: cert.Name, alg: algMLDSA65, issuer: issuer}, nil
+	}
+	if !classicalCertAllowed(cert) {
+		return nil, fmt.Errorf("%w: cert %q uses classical algorithm; set cert.LegacyInterop=true or CryptoPolicy.AllowLegacyClassicalCrypto=true", ErrLegacyClassicalDisabled, cert.Name)
 	}
 	if cert.PrivateKey == "" {
 		return nil, errors.New("jwt: cert has no private key")
@@ -272,12 +277,22 @@ func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string
 	return &Signer{method: method, key: key, kid: cert.Name, alg: alg, issuer: issuer}, nil
 }
 
-// NewRSASignerFromCert builds an RS256 Signer from a Cert whose PrivateKey is a
-// PEM RSA key. Retained as the explicit RSA constructor; NewSignerFromCert is
-// the general dispatch used by the token endpoint.
+// NewMLDSASigner builds a post-quantum MLDSA65 Signer directly from an
+// ML-DSA-65 private key (FIPS 204), for callers/tests that hold key material
+// directly rather than loading a Cert row.
+func NewMLDSASigner(key *mldsa65.PrivateKey, kid, issuer string) *Signer {
+	return &Signer{method: SigningMethodMLDSA65, key: key, kid: kid, alg: algMLDSA65, issuer: issuer}
+}
+
+// NewRSASignerFromCert builds a legacy RS256 Signer from a Cert whose
+// PrivateKey is a PEM RSA key. Refuses unless cert.LegacyInterop or
+// CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled.
 func NewRSASignerFromCert(cert *schema.Cert, issuer string) (*Signer, error) {
 	if cert == nil || cert.PrivateKey == "" {
 		return nil, errors.New("jwt: cert has no private key")
+	}
+	if !classicalCertAllowed(cert) {
+		return nil, fmt.Errorf("%w: cert %q uses RS256; set cert.LegacyInterop=true or CryptoPolicy.AllowLegacyClassicalCrypto=true", ErrLegacyClassicalDisabled, cert.Name)
 	}
 	key, err := parseRSAPrivateKeyPEM(cert.PrivateKey)
 	if err != nil {
@@ -286,8 +301,8 @@ func NewRSASignerFromCert(cert *schema.Cert, issuer string) (*Signer, error) {
 	return &Signer{method: jwt.SigningMethodRS256, key: key, kid: cert.Name, alg: "RS256", issuer: issuer}, nil
 }
 
-// NewRSASigner builds an RS256 Signer directly from an RSA key, for a test that
-// wants to sign with a key it holds rather than one a Cert names.
+// NewRSASigner builds a legacy RS256 Signer directly from an RSA key, retained
+// for tests specifically exercising legacy RSA interop. Prefer NewMLDSASigner.
 func NewRSASigner(key *rsa.PrivateKey, kid, issuer string) *Signer {
 	return &Signer{method: jwt.SigningMethodRS256, key: key, kid: kid, alg: "RS256", issuer: issuer}
 }
