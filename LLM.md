@@ -1285,9 +1285,8 @@ Order of the cutover:
    owner is neither `admin` nor `built-in` and whose cert, with `-pq` added, is not `cert-<owner>-pq`: the
    signer refuses it (`entitled`), and recert names it. PUT each to its own organization's twin, and only
    once that twin is pinned and its key mounted, or the application answers 500 until it is. The universe
-   declares two: `hanzo/hanzo-finance` to `cert-hanzo-pq` and `karma/karma-style` to `cert-karma-pq`;
-   the live store has a second, `karma/karma-cloud`, that only the query finds. An
-   organization's application is never moved under `admin` to get past this: an `admin` application is a
+   names the organization's own twin on the ones it declares, and the live store holds others that only
+   the query finds. An organization's application is never moved under `admin` to get past this: an `admin` application is a
    platform application, and its tokens pass the platform-only check (`oidc.PlatformBearer`). (ii) The
    applications document that names `-pq` certs. (iii) `iam recert --apply`, which finds what the document
    did not name. The document goes before recert: a document that still names the classical certs is
@@ -1306,7 +1305,9 @@ Order of the cutover:
    classical cert, and so does one that loads an `iam copy` taken before step 3.
 5. Wait the longest `expireInHours` of any live application (query it: the universe sets up to 168 h and
    a tenant sets its own, so a week at least) after the step 3 recert: an access token minted before it
-   is still RS256, and S2 verifiers and introspection refuse it. A refresh token is opaque, so its holder
+   is still signed in the first spelling (`MLDSA65`) or classically, and S2 verifiers and introspection
+   refuse it. A date is fixed by that recert: S2 no earlier than 168 h after it (a store whose longest
+   `expireInHours` is 168), the classical certs deleted after S2. A refresh token is opaque, so its holder
    refreshes once and signs in again only if that has lapsed. Then the S2 image on every pod, then `iam
    recert` in the serving process again (exit zero), then the verifiers at S2, then the universe branch
    that removes the classical declarations.
