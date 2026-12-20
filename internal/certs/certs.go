@@ -21,15 +21,20 @@ import (
 	policy "hanzo.ai/authz"
 
 	"hanzo.ai/iam/internal/keyring"
-	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
+// Pin says whether public may be written as the published key of a platform signing cert: it
+// is the check the process makes against the key it holds (oidc.CheckPin), supplied by whoever
+// mounts the routes because that check lives above this package.
+type Pin func(cert *schema.Cert, public string) error
+
 // Handler binds the certs operations to one orm store.
 type Handler struct {
-	db orm.DB
+	db  orm.DB
+	pin Pin
 }
 
 //go:generate go run zap-proto.io/zip/cmd/zipdoc
@@ -40,8 +45,8 @@ type Handler struct {
 // body is the schema.Cert row itself — so the HTTP contract and the stored entity
 // never drift, and a body naming a different cert cannot move the write off the
 // one the URL named.
-func Route(app *zip.Group, db orm.DB) {
-	h := &Handler{db: db}
+func Route(app *zip.Group, db orm.DB, pin Pin) {
+	h := &Handler{db: db, pin: pin}
 	app.Get("/v1/iam/certs", h.List, zip.WithTags("certs"))
 	app.Post("/v1/iam/certs", h.Create, zip.WithTags("certs"))
 	app.Get("/v1/iam/certs/:owner/:name", h.Get, zip.WithTags("certs"))
@@ -220,7 +225,7 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		cert.CreatedTime = time.Now().UTC().Format(time.RFC3339)
 	}
 	cert.SetId(key(in.Owner, in.Name))
-	if err := pinRefused(cert, cert.Certificate); err != nil {
+	if err := h.pinRefused(cert, cert.Certificate); err != nil {
 		return nil, err
 	}
 
@@ -231,17 +236,17 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 }
 
 // pinRefused answers a write of a platform cert's public key that is not the key this process
-// holds for it (oidc.CheckPin). It is the same check the seed makes, so the API cannot write a
-// pin the seed would refuse.
-func pinRefused(cert *schema.Cert, public string) error {
-	switch err := oidc.CheckPin(cert, public); {
-	case err == nil:
-		return nil
-	case errors.Is(err, oidc.ErrPinUnmounted):
-		return zip.ErrConflict(err.Error())
-	default:
-		return zip.ErrBadRequest(err.Error())
+// holds for it. It is the same check the seed makes, so the API cannot write a pin the seed
+// would refuse. A key that is not mounted here is as refused as one that disagrees: nothing
+// would stop a pod that holds another from refusing to start over it.
+func (h *Handler) pinRefused(cert *schema.Cert, public string) error {
+	if h.pin == nil {
+		return zip.ErrInternal("this handler has no way to check a cert's public key")
 	}
+	if err := h.pin(cert, public); err != nil {
+		return zip.ErrConflict(err.Error())
+	}
+	return nil
 }
 
 // Update changes a signing certificate's settings. What it is called does not
@@ -306,7 +311,7 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		return nil, zip.ErrBadRequest("a cert's type is set when it is created")
 	}
 	if in.Certificate != "" && in.Certificate != cert.Certificate {
-		if err := pinRefused(cert, in.Certificate); err != nil {
+		if err := h.pinRefused(cert, in.Certificate); err != nil {
 			return nil, err
 		}
 	}
