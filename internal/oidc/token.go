@@ -958,10 +958,9 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 // organization's application may sign with the platform's ML-DSA-65 cert named for that
 // organization (`cert-<org>-pq`) and no other. A cert name an application states is checked
 // when it is written, but only against the rows that exist then, so a name that a row takes
-// later (the twins) is checked here, at the one place it is used. The classical and first-spelling
-// certs were gated when they were named and are left as they are.
+// later (the twins) is checked here, at the one place it is used.
 func entitled(app *schema.Application, cert *schema.Cert) bool {
-	if !cert.JOSE() || policy.IsSigningOwner(app.Owner) {
+	if policy.IsSigningOwner(app.Owner) {
 		return true
 	}
 	return app.Owner == strings.TrimSuffix(strings.TrimPrefix(cert.Name, "cert-"), "-pq")

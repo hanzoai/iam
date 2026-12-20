@@ -18,7 +18,7 @@ import (
 // asks again: the platform signs with its twin for its own organization and nobody else's.
 func TestAPlatformTwinSignsOnlyForItsOwnOrganizationAndThePlatform(t *testing.T) {
 	db := openTestDB(t)
-	twin, _ := joseCert(t, "cert-hanzo-pq")
+	twin := mldsaCert(t, "cert-hanzo-pq")
 	persistCert(t, db, twin)
 	t.Cleanup(func() { keyring.Forget("cert-hanzo-pq") })
 	for _, tc := range []struct {
