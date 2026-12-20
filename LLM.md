@@ -1238,13 +1238,16 @@ replayed here); inside its window (`exp` required, `nbf` honoured); `sub` is
                             {"jwks_uri":   "https://10.0.0.19:6443/openid/v1/jwks",
                              "ca_file":    "/etc/iam/cluster-ca.crt",
                              "bearer_file":"/var/run/secrets/kubernetes.io/serviceaccount/token"}}
-    IAM_WORKLOADS        {"hanzo:pkg":"hanzo","hanzo:chat":"hanzo"}
+    IAM_WORKLOADS        {"hanzo:pkg":{"org":"hanzo","issuer":"https://kubernetes.default.svc.cluster.local"}}
 
-IAM_WORKLOADS names each ServiceAccount that speaks, as `<namespace>:<name>`, and
-the org it speaks in. An account's name is chosen by whoever may write its
-namespace, so the same name elsewhere is another account and mints nothing. A key
-that is not `<namespace>:<name>` (a bare namespace above all) or an entry with no
-org refuses the whole map with `server_error`.
+IAM_WORKLOADS names each ServiceAccount that speaks, as `<namespace>:<name>`, the
+org it speaks in and the cluster issuer it lives in. An account's name is chosen
+by whoever may write its namespace, so the same name elsewhere is another account
+and mints nothing — and so is the same name on another trusted cluster: a token
+validly signed by a different issuer than the entry's is refused with 403. A key
+that is not `<namespace>:<name>` (a bare namespace above all), an entry with no
+org, one with no issuer or one IAM_CLUSTER_ISSUERS does not trust (the GitHub
+issuer included) refuses the whole map with `server_error`.
 
 Both absent → the grant answers `unsupported_grant_type` and discovery does not
 advertise it. Present but unreadable is a DIFFERENT answer (`server_error` naming
