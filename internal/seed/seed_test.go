@@ -732,6 +732,45 @@ func TestSeed_AnUnpinnedCertTakesTheKeyTheDocumentDeclaresWhenItIsTheMountedOne(
 	}
 }
 
+func TestSeed_ACertTheSeedCreatesIsPinnedOnlyToTheMountedKey(t *testing.T) {
+	ctx := context.Background()
+	const name = "cert-hanzo-pq"
+	mine, other := jwkPair(t, name), jwkPair(t, name)
+	cases := []struct {
+		label    string
+		mounted  bool
+		declared string
+		want     string
+	}{
+		{"nothing mounted, a key declared", false, mine.public, ""},
+		{"the mounted key declared", true, mine.public, mine.public},
+		{"another key declared over the mounted one", true, other.public, ""},
+		{"garbage declared over the mounted one", true, "garbage", ""},
+		{"nothing declared", true, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.label, func(t *testing.T) {
+			if c.mounted {
+				keyring.Set(name, mine.private)
+				t.Cleanup(func() { keyring.Forget(name) })
+			}
+			db := openDB(t)
+			if _, err := Apply(ctx, db, &initData{Certs: []*schema.Cert{
+				{Owner: "admin", Name: name, Type: "jwk", CryptoAlgorithm: "ML-DSA-65", Certificate: c.declared},
+			}}); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			row, err := orm.Get[schema.Cert](db, "admin/"+name)
+			if err != nil || row == nil {
+				t.Fatalf("no row: %v", err)
+			}
+			if row.Certificate != c.want {
+				t.Fatalf("created holding %q, want %q", row.Certificate, c.want)
+			}
+		})
+	}
+}
+
 type jwkKeys struct{ public, private string }
 
 // jwkPair is an ML-DSA-65 key as the AKP JWKs the deployment mounts and the rows pin.

@@ -190,7 +190,17 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		if !strings.EqualFold(c.Type, "SSL") && strings.TrimSpace(c.CryptoAlgorithm) == "" {
 			c.CryptoAlgorithm = schema.AlgMLDSA65
 		}
-		if err := upsert[schema.Cert](ctx, db, c.Owner, c.Name, c, s, "certs"); err != nil {
+		// A signing row is created with no public key and takes the declared one through
+		// pinCert, the one place it is checked against the key this process holds: a row
+		// created holding a key nothing mounts, or a different one, would be refused or, worse,
+		// published beside the key that signs.
+		born := c
+		if !strings.EqualFold(c.Type, "SSL") {
+			bare := *c
+			bare.Certificate = ""
+			born = &bare
+		}
+		if err := upsert[schema.Cert](ctx, db, c.Owner, c.Name, born, s, "certs"); err != nil {
 			return s, err
 		}
 		if err := pinCert(ctx, db, c); err != nil {
