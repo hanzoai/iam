@@ -136,12 +136,22 @@ func (c *fakeCluster) trust(t *testing.T, workloads map[string]string) {
 	if err != nil {
 		t.Fatalf("marshal cluster config: %v", err)
 	}
-	orgs, err := json.Marshal(workloads)
+	t.Setenv(envClusters, string(issuers))
+	t.Setenv(envWorkloads, workloadsOf(t, c.iss, workloads))
+}
+
+// workloadsOf writes IAM_WORKLOADS binding each account to one cluster.
+func workloadsOf(t *testing.T, iss string, orgs map[string]string) string {
+	t.Helper()
+	doc := map[string]map[string]string{}
+	for sa, org := range orgs {
+		doc[sa] = map[string]string{"org": org, "issuer": iss}
+	}
+	b, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatalf("marshal workload config: %v", err)
 	}
-	t.Setenv(envClusters, string(issuers))
-	t.Setenv(envWorkloads, string(orgs))
+	return string(b)
 }
 
 // assertion signs a ServiceAccount token the way a kubelet projects one.
@@ -653,7 +663,7 @@ func TestWorkload_refusesWhenTheKeySetIsUnreadable(t *testing.T) {
 
 func TestWorkload_refusesMalformedConfig(t *testing.T) {
 	t.Setenv(envClusters, "{not json")
-	t.Setenv(envWorkloads, `{"hanzo:pkg":"hanzo"}`)
+	t.Setenv(envWorkloads, `{"hanzo:pkg":{"org":"hanzo","issuer":"https://kubernetes.default.svc.cluster.local"}}`)
 	app, _ := newServer(t)
 
 	// Unreadable is not the same answer as unconfigured: one bad character must not
@@ -1143,4 +1153,70 @@ func TestWorkload_gitHubOIDCDiagnosticsAndClockSkew(t *testing.T) {
 			t.Errorf("log leaked raw JWT assertion")
 		}
 	})
+}
+
+// A ServiceAccount is named by its cluster as well as its namespace. A token
+// that is correctly signed by another trusted cluster, with a subject that
+// spells a configured account, is not that account: it reaches nothing.
+func TestWorkload_accountOfAnotherClusterReachesNothing(t *testing.T) {
+	home := newCluster(t, "home-key")
+	other := newCluster(t, "other-key")
+	other.iss = "https://other.cluster.example"
+
+	issuers, err := json.Marshal(map[string]any{
+		home.iss:  map[string]string{"jwks_uri": home.jwks, "ca_file": home.ca},
+		other.iss: map[string]string{"jwks_uri": other.jwks, "ca_file": other.ca},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envClusters, string(issuers))
+	t.Setenv(envWorkloads, workloadsOf(t, home.iss, map[string]string{"lux-devnet:luxd": "hanzo"}))
+	app, db := newServer(t)
+	serviceApp(t, db, "hanzo-luxd")
+
+	const sub = "system:serviceaccount:lux-devnet:luxd"
+	status, tok := present(t, app, home.assertion(t, "home-key", sub, audience(), time.Hour), nil)
+	if status != 200 {
+		t.Fatalf("the account on its own cluster: status=%d body=%v", status, tok)
+	}
+
+	status, tok = present(t, app, other.assertion(t, "other-key", sub, audience(), time.Hour), nil)
+	if status != 403 || tok["error"] != "unauthorized_client" {
+		t.Fatalf("the same account on another trusted cluster: status/error = %d/%v, want 403 unauthorized_client", status, tok["error"])
+	}
+	if tok["access_token"] != nil {
+		t.Fatalf("a token was minted for another cluster's account: %v", tok)
+	}
+}
+
+// An entry that cannot match, or that is in the old shape, refuses the whole map
+// and names itself, rather than reading as a workload that quietly never works.
+func TestWorkload_entryMustNameATrustedCluster(t *testing.T) {
+	c := newCluster(t, "cluster-key-1")
+	issuers, _ := json.Marshal(map[string]any{
+		c.iss: map[string]string{"jwks_uri": c.jwks, "ca_file": c.ca},
+	})
+	t.Setenv(envClusters, string(issuers))
+
+	for name, raw := range map[string]string{
+		"org only":              `{"hanzo:pkg":"hanzo"}`,
+		"no issuer":             `{"hanzo:pkg":{"org":"hanzo"}}`,
+		"no org":                `{"hanzo:pkg":{"issuer":"` + c.iss + `"}}`,
+		"untrusted issuer":      `{"hanzo:pkg":{"org":"hanzo","issuer":"https://elsewhere.example"}}`,
+		"github is by repo":     `{"hanzo:pkg":{"org":"hanzo","issuer":"` + githubIssuer + `"}}`,
+		"bare namespace":        `{"hanzo":{"org":"hanzo","issuer":"` + c.iss + `"}}`,
+		"namespace and account": `{"hanzo:pkg:x":{"org":"hanzo","issuer":"` + c.iss + `"}}`,
+	} {
+		t.Setenv(envWorkloads, raw)
+		if _, err := workloads(); err == nil {
+			t.Errorf("%s: accepted %s", name, raw)
+		}
+	}
+
+	t.Setenv(envWorkloads, workloadsOf(t, c.iss+"/", map[string]string{"hanzo:pkg": "hanzo"}))
+	got, err := workloads()
+	if err != nil || got["hanzo:pkg"].Issuer != normalizeIssuer(c.iss) {
+		t.Fatalf("a trailing slash on the issuer must normalize like the assertion's: %v %v", got, err)
+	}
 }

@@ -53,12 +53,15 @@ import (
 //
 // What is CONFIGURED, not proved: which cluster issuers are trusted at all
 // (IAM_CLUSTER_ISSUERS) and which ServiceAccounts speak, each named
-// `<namespace>:<name>` with the org it speaks in (IAM_WORKLOADS). Both are exact
-// — no globs, and never a whole namespace — because a ServiceAccount's name is
-// chosen by whoever may write its namespace. A namespace-wide entry would let any
-// account created there spell any app of that org; naming the account means
-// minting an app's token takes that one account, which is the pod the app's own
-// chart runs.
+// `<namespace>:<name>` with the org it speaks in and the cluster it lives in
+// (IAM_WORKLOADS). Both are exact — no globs, and never a whole namespace —
+// because a ServiceAccount's name is chosen by whoever may write its namespace.
+// A namespace-wide entry would let any account created there spell any app of
+// that org; naming the account means minting an app's token takes that one
+// account, which is the pod the app's own chart runs. The cluster is part of the
+// name: `lux-devnet:luxd` on a cluster that is trusted for other things is another
+// account, and reaches nothing, exactly as the same name in another namespace
+// does.
 //
 // The application is DECLARED, never created here, and it declares THIS grant:
 // provision.yaml lists urn:ietf:params:oauth:grant-type:jwt-bearer on exactly the
@@ -225,10 +228,18 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 		if namespace == "" {
 			return tokenError(c, 400, "invalid_grant", "the assertion does not name a service account")
 		}
-		org = orgs[namespace+":"+account]
-		if org == "" {
+		w, ok := orgs[namespace+":"+account]
+		if !ok {
 			return tokenError(c, 403, "unauthorized_client", "no organization is configured for the service account "+namespace+":"+account)
 		}
+		// The signature proves the cluster that issued this assertion; the
+		// entry says which cluster the account belongs to. A token from any other
+		// trusted cluster, however validly signed, names an account that is not
+		// this one.
+		if normalizeIssuer(claims.Issuer) != w.Issuer {
+			return tokenError(c, 403, "unauthorized_client", "the service account "+namespace+":"+account+" is not configured for this cluster")
+		}
+		org = w.Org
 		clientID = org + "-" + account
 	}
 	app, err := store.GetApplicationByClientId(ctx, db, clientID)
@@ -775,30 +786,57 @@ func reader(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: transport, Timeout: readTimeout}, nil
 }
 
-// workloads reads IAM_WORKLOADS — {"hanzo:pkg":"hanzo","hanzo:chat":"hanzo"} —
-// the exact ServiceAccount→org map. Parsed per request rather than held, because
-// unlike the cluster set it anchors no cache and a map this size costs less to
-// read than to keep in step.
+// workload is one IAM_WORKLOADS entry: the org a ServiceAccount speaks in and
+// the cluster issuer it lives in, normalized as the issuer of its assertions is.
+type workload struct {
+	Org    string `json:"org"`
+	Issuer string `json:"issuer"`
+}
+
+// workloads reads IAM_WORKLOADS —
+//
+//	{"hanzo:pkg":     {"org":"hanzo","issuer":"https://kubernetes.default.svc.cluster.local"},
+//	 "lux-devnet:luxd":{"org":"lux",  "issuer":"https://kubernetes.default.svc.cluster.local"}}
+//
+// the exact ServiceAccount→{org, cluster} map. Parsed per request rather than
+// held, because unlike the cluster set it anchors no cache and a map this size
+// costs less to read than to keep in step.
 //
 // Every key must name ONE account the way a subject does, and every entry an
-// org, or the whole map is refused. A bare namespace reads as "every account in
-// it", which is exactly what this map exists not to say; matching nothing instead
-// would make that mistake look like a deployment where no workload speaks.
-func workloads() (map[string]string, error) {
+// org and an issuer that IAM_CLUSTER_ISSUERS trusts, or the whole map is
+// refused. A bare namespace reads as "every account in it", which is exactly what
+// this map exists not to say; matching nothing instead would make that mistake
+// look like a deployment where no workload speaks. An entry that names no
+// cluster, or one this deployment does not trust, would never match and would
+// look like a workload that fails for no reason; refusing it names the entry.
+func workloads() (map[string]workload, error) {
 	raw := strings.TrimSpace(os.Getenv(envWorkloads))
 	if raw == "" {
 		return nil, nil
 	}
-	var orgs map[string]string
-	if err := json.Unmarshal([]byte(raw), &orgs); err != nil {
+	var doc map[string]workload
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return nil, fmt.Errorf("%s: invalid JSON: %w", envWorkloads, err)
 	}
-	for sa, org := range orgs {
-		if ns, _ := serviceAccount(saSubject + sa); ns == "" || org == "" {
-			return nil, fmt.Errorf("%s: %q must map one service account, named <namespace>:<name>, to an org", envWorkloads, sa)
-		}
+	set, err := clusters()
+	if err != nil {
+		return nil, err
 	}
-	return orgs, nil
+	out := make(map[string]workload, len(doc))
+	for sa, w := range doc {
+		if ns, _ := serviceAccount(saSubject + sa); ns == "" || w.Org == "" {
+			return nil, fmt.Errorf("%s: %q must map one service account, named <namespace>:<name>, to {org, issuer}", envWorkloads, sa)
+		}
+		w.Issuer = normalizeIssuer(w.Issuer)
+		if w.Issuer == githubIssuer {
+			return nil, fmt.Errorf("%s: %q names the GitHub issuer, which speaks by repository (%s), not by service account", envWorkloads, sa, envRepositories)
+		}
+		if _, trusted := set[w.Issuer]; !trusted {
+			return nil, fmt.Errorf("%s: %q names issuer %q, which %s does not trust", envWorkloads, sa, w.Issuer, envClusters)
+		}
+		out[sa] = w
+	}
+	return out, nil
 }
 
 // repository is one IAM_REPOSITORIES entry: the CI application a repository's
