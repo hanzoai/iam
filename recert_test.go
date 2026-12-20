@@ -56,7 +56,8 @@ func recertRun(t *testing.T, db orm.DB, apply, reverse bool) string {
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := recertApplications(context.Background(), cmd, db, apply, reverse); err != nil {
+	// cert-lux has no twin in the fixture, so every forward run ends naming it.
+	if err := recertApplications(context.Background(), cmd, db, apply, reverse); err != nil && (reverse || !strings.Contains(err.Error(), "no ML-DSA-65 twin")) {
 		t.Fatalf("recert(apply=%v reverse=%v): %v", apply, reverse, err)
 	}
 	return out.String()
@@ -128,5 +129,27 @@ func TestRecertReverseRestoresTheClassicalCert(t *testing.T) {
 		if got := certOf(t, db, c.owner, c.name); got != c.want {
 			t.Errorf("after reverse %s/%s signs with %s, want %s", c.owner, c.name, got, c.want)
 		}
+	}
+}
+
+// A run that leaves an application on a classical cert with no twin fails, and says which.
+func TestRecertFailsWhileAnApplicationHasNowhereToMove(t *testing.T) {
+	db := recertFixture(t)
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := recertApplications(context.Background(), cmd, db, true, false)
+	if err == nil || !strings.Contains(err.Error(), "1 applications") {
+		t.Fatalf("err = %v, want one stranded application", err)
+	}
+	if !strings.Contains(out.String(), "admin/lux-id  cert cert-lux has no ML-DSA-65 twin") {
+		t.Errorf("the report does not name the stranded application:\n%s", out.String())
+	}
+	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
+	if err := recertApplications(context.Background(), cmd, db, true, false); err != nil {
+		t.Fatalf("with the twin present the run must succeed: %v", err)
+	}
+	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux-pq" {
+		t.Fatalf("lux-id signs with %s", got)
 	}
 }

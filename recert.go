@@ -70,12 +70,15 @@ func twinOf(name string) string { return strings.TrimSuffix(name, "-mldsa65") + 
 // Forward: every cert that is not ML-DSA-65 (JOSE) whose twin is a platform
 // ML-DSA-65 cert. Reverse: each twin back to the classical cert it replaced, taken
 // to be the one that is not the first spelling's.
-func recertMoves(ctx context.Context, db orm.DB, reverse bool) (map[string]string, error) {
+//
+// The second result is every platform cert that is not ML-DSA-65, which the report
+// uses to name the applications that have nowhere to move.
+func recertMoves(ctx context.Context, db orm.DB, reverse bool) (moves map[string]string, classical map[string]bool, err error) {
 	platform := map[string]*schema.Cert{}
 	for _, owner := range policy.SigningOwners() {
 		rows, err := orm.TypedQuery[schema.Cert](db).Filter("Owner=", owner).GetAll(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("read certs of %s: %w", owner, err)
+			return nil, nil, fmt.Errorf("read certs of %s: %w", owner, err)
 		}
 		for _, c := range rows {
 			if c != nil && !c.Tenant() && !c.Delegates() && platform[c.Name] == nil {
@@ -83,11 +86,13 @@ func recertMoves(ctx context.Context, db orm.DB, reverse bool) (map[string]strin
 			}
 		}
 	}
-	moves := map[string]string{}
+	moves = map[string]string{}
+	classical = map[string]bool{}
 	for name, c := range platform {
 		if c.JOSE() {
 			continue
 		}
+		classical[name] = true
 		twin := platform[twinOf(name)]
 		if twin == nil || !twin.JOSE() {
 			continue
@@ -100,11 +105,11 @@ func recertMoves(ctx context.Context, db orm.DB, reverse bool) (map[string]strin
 		}
 		moves[name] = twin.Name
 	}
-	return moves, nil
+	return moves, classical, nil
 }
 
 func recertApplications(ctx context.Context, cmd *cobra.Command, db orm.DB, apply, reverse bool) error {
-	moves, err := recertMoves(ctx, db, reverse)
+	moves, classical, err := recertMoves(ctx, db, reverse)
 	if err != nil {
 		return err
 	}
@@ -126,13 +131,17 @@ func recertApplications(ctx context.Context, cmd *cobra.Command, db orm.DB, appl
 
 	out := cmd.OutOrStdout()
 	counts := map[string]int{}
-	changed := 0
+	changed, stranded := 0, 0
 	for _, a := range apps {
-		if a == nil {
+		if a == nil || tenant[a.Owner+"/"+a.Cert] {
 			continue
 		}
 		to, ok := moves[a.Cert]
-		if !ok || tenant[a.Owner+"/"+a.Cert] {
+		if !ok {
+			if !reverse && classical[a.Cert] {
+				stranded++
+				fmt.Fprintf(out, "  %s/%s  cert %s has no ML-DSA-65 twin\n", a.Owner, a.Name, a.Cert)
+			}
 			continue
 		}
 		fmt.Fprintf(out, "  %s/%s  cert %s -> %s\n", a.Owner, a.Name, a.Cert, to)
@@ -162,6 +171,11 @@ func recertApplications(ctx context.Context, cmd *cobra.Command, db orm.DB, appl
 	fmt.Fprintf(out, "recert: %s %d of %d applications\n", verb, changed, len(apps))
 	if !apply && changed > 0 {
 		fmt.Fprintln(out, "recert: re-run with --apply to write")
+	}
+	// An application left on a classical cert answers 500 at the token endpoint the day
+	// that cert is deleted, so a run that leaves one is a failed run, and the exit says so.
+	if stranded > 0 {
+		return fmt.Errorf("recert: %d applications sign with a classical cert that has no ML-DSA-65 twin", stranded)
 	}
 	return nil
 }
