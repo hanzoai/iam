@@ -1231,6 +1231,25 @@ each org, `[iam] CLIENTS` `<client>@<org>` (the token's `owner` is the org), `OR
 `<org>:<its forge org>` and `OWNERS` `<org>:<its forge org>:<the mint's subject>` (the UUID);
 it makes and links no account for an organization's runner.
 
+## Signing certs — ML-DSA-65 as registered JOSE, and the move from the classical ones
+
+A signing Cert whose `type` is `jwk` and `cryptoAlgorithm` is `ML-DSA-65` holds an AKP JWK
+(draft-ietf-cose-dilithium): the mount file is the private JWK (32-byte seed in `priv`), the row's
+`certificate` is the public JWK, and the JWKS publishes `{kty: AKP, alg: ML-DSA-65, use: sig, kid, pub}`.
+Tokens carry header `alg: ML-DSA-65`. The first spelling (`MLDSA65`, kty `MLDSA`, key in `x`) is still
+signed and published for the certs that carry it, and goes with the classical certs. `iam keygen --out
+<file>` makes the key: private JWK to the file (0400, never overwritten), public JWK and fingerprint to
+stdout; the private half is never printed.
+
+An application names the cert it signs with (`cert`), and nothing re-reads that name once the row
+exists: the seed creates missing rows and reconciles only policy fields, `iam provision` upserts the
+applications it declares, a registered client keeps the default of its day. `iam recert` is the one
+place the name moves: every application naming a platform cert that is not ML-DSA-65 (`cert-hanzo`,
+`cert-hanzo-mldsa65`) moves to its twin (`cert-hanzo-pq`), in every org. It reports by default,
+`--apply` writes one row at a time, a second run reports zero, `--reverse` moves back while the
+classical cert still exists. An application naming its own organization's tenant cert is left alone. A
+new tenant cert is an ML-DSA-65 AKP JWK held in the Vault; one made before is still the first spelling.
+
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 
 `POST /v1/iam/oauth/register` (`internal/oidc/register.go`). Claude.ai, ChatGPT, Codex,
