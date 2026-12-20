@@ -84,7 +84,7 @@ func newTenant(t *testing.T) *tenant {
 	db := openTestDB(t)
 	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true, ReadBufferSize: 16 * 1024})
 	Route(app.Group(""), db)
-	certs.Route(app.Group(""), db)
+	certs.Route(app.Group(""), db, CheckPin)
 	tenantSets.Lock()
 	tenantSets.m, tenantSets.order = map[string]*keySet{}, nil
 	tenantSets.Unlock()

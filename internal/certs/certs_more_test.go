@@ -13,6 +13,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -45,7 +46,7 @@ func closedHandler(t *testing.T) *Handler {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close sqlite: %v", err)
 	}
-	return &Handler{db: db}
+	return &Handler{db: db, pin: oidc.CheckPin}
 }
 
 // op names one handler by the (owner, name) it addresses, so the validation and

@@ -29,7 +29,7 @@ func handler(t *testing.T) *Handler {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return &Handler{db: db}
+	return &Handler{db: db, pin: oidc.CheckPin}
 }
 
 // raw reads the persisted row directly, bypassing Mask, so a test sees what

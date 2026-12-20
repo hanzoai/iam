@@ -56,16 +56,16 @@ func TestAPIPinsOnlyTheMountedKey(t *testing.T) {
 	}
 	keyring.Set(name, mine.private)
 	t.Cleanup(func() { keyring.Forget(name) })
-	if _, err := h.Create(ctx, base(other.public)); status(t, err) != 400 {
+	if _, err := h.Create(ctx, base(other.public)); status(t, err) != 409 {
 		t.Fatalf("another key was pinned on create: %v", err)
 	}
-	if _, err := h.Create(ctx, base("garbage")); status(t, err) != 400 {
+	if _, err := h.Create(ctx, base("garbage")); status(t, err) != 409 {
 		t.Fatalf("garbage was pinned on create: %v", err)
 	}
 	if _, err := h.Create(ctx, base("")); err != nil {
 		t.Fatalf("create with no key: %v", err)
 	}
-	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: name, Certificate: other.public}); status(t, err) != 400 {
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: name, Certificate: other.public}); status(t, err) != 409 {
 		t.Fatalf("another key was pinned on update: %v", err)
 	}
 	if got := pinned(t, h, name); got != "" {
@@ -80,7 +80,7 @@ func TestAPIPinsOnlyTheMountedKey(t *testing.T) {
 	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: name, Certificate: mine.public, DisplayName: "x"}); err != nil {
 		t.Fatalf("a read written back: %v", err)
 	}
-	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: name, Certificate: other.public}); status(t, err) != 400 {
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: name, Certificate: other.public}); status(t, err) != 409 {
 		t.Fatalf("a pinned key was replaced by another: %v", err)
 	}
 }
@@ -93,7 +93,7 @@ func TestAPIDoesNotChangeWhatACertIs(t *testing.T) {
 	if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "jwk", CryptoAlgorithm: policy.AlgMLDSA65}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "SSL"}); status(t, err) != 400 {
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "SSL"}); status(t, err) != 409 {
 		t.Fatalf("a signing cert was made a TLS cert: %v", err)
 	}
 	if got := raw(t, h, "admin", "cert-lux-pq"); got.Type != "jwk" {

@@ -202,7 +202,7 @@ func Route(app *zip.App, db orm.DB) {
 	projects.Route(authed, db)
 	workspaces.Route(authed, db)
 	permission.Route(authed, db)
-	certs.Route(authed, db)
+	certs.Route(authed, db, oidc.CheckPin)
 	keys.Route(authed, db)
 	webauthn.Route(authed, db)
 	sessions.Route(authed, db)
