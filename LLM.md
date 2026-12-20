@@ -1279,7 +1279,8 @@ Order of the cutover:
 1. The keys are made by IAM (`POST /v1/iam/certs` as SuperAdmin, one per `-pq` row: ten with `cert-karma-pq`;
    the Vault stores each private JWK in KMS `/iam`, and the operator projects `/iam` to the mount; `iam keygen`
    is for a dev box) before the universe rows are merged, because a row that exists answers 409; and mounted,
-   and their public JWKs, read back from the API, written into the
+   once the secrets exist the operator's `/iam` projection names them (a projection of a name that does not
+   exist fails every key in it), and their public JWKs, read back from the API, are written into the
    `certificate` of the universe rows (the CI gate `iam_certs_test.py` stays red until every `-pq` row
    carries one). The seed creates a signing row with no key and gives it the declared one only on a pod
    that holds the matching mounted key (`pinCert`), so the order of merge and mount does not matter: a row
