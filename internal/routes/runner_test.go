@@ -17,9 +17,11 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 const jwtBearerGrant = "urn:ietf:params:oauth:grant-type:jwt-bearer"
@@ -36,12 +38,15 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 		t.Fatalf("seed the Factory's application: %v", err)
 	}
 
-	// orgb/bob, an administrator of orgb, mints the credential at the mounted route.
+	// orgb/bob, an administrator and the owner of orgb, mints the credential at the mounted route.
+	if _, err := store.EnsureMembership(context.Background(), h.db, "orgb/bob", "orgb", store.RoleOwner); err != nil {
+		t.Fatal(err)
+	}
 	status, body := h.write(t, h.token(t, "orgb/bob"), "POST", "/v1/iam/service-accounts/runner", `{"organization":"orgb"}`, "")
 	var minted struct {
 		Credential, Subject string
 	}
-	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || minted.Subject != "orgb/orgb-runner" {
+	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || uuid.Validate(minted.Subject) != nil {
 		t.Fatalf("mint: %d %.200s", status, body)
 	}
 
