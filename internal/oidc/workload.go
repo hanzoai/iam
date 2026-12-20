@@ -140,11 +140,15 @@ type assertionClaims struct {
 	WorkflowSHA       string `json:"workflow_sha"`
 }
 
-// clusterAlgs is the closed set of algorithms a cluster assertion may be signed
-// under — the asymmetric families kube-apiserver signs ServiceAccount tokens
-// with. alg:none and every HMAC family are absent, so a forged header cannot
-// select a verification path that trusts material the attacker supplied.
-var clusterAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+// clusterAlgs is the closed set of asymmetric JWS algorithms an inbound
+// external workload assertion may be signed under (external-protocol adapter
+// boundary). MLDSA65 is supported first for PQ-capable workload issuers, while
+// RS256..ES512 remain strictly for upstream external issuers (Kubernetes
+// kube-apiserver ServiceAccount tokens and GitHub Actions OIDC assertions)
+// which do not yet emit ML-DSA-65. Isolated from IAM's own PQ-default
+// CryptoPolicy: minted workload access tokens still follow CryptoPolicy
+// (strict MLDSA65 by default). alg:none and every HMAC family are absent.
+var clusterAlgs = []string{algMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
 
 // workloadGrant handles grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer.
 func workloadGrant(c *zip.Ctx, db orm.DB) error {

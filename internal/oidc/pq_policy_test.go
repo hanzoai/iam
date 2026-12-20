@@ -7,7 +7,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -229,5 +232,94 @@ func TestDiscovery_WidensOnlyWithExplicitLegacyOptIn(t *testing.T) {
 		if !containsStr(d["id_token_signing_alg_values_supported"], want) {
 			t.Errorf("legacy-enabled discovery missing %s", want)
 		}
+	}
+}
+
+func TestFederationAndWorkloadJWK_VerifyMLDSA65(t *testing.T) {
+	pub, priv, err := mldsa65.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("mldsa65.GenerateKey: %v", err)
+	}
+	jwksBody, err := json.Marshal(map[string]any{
+		"keys": []map[string]any{{
+			"kty": "MLDSA",
+			"alg": algMLDSA65,
+			"use": "sig",
+			"kid": "pq-cluster-1",
+			"x":   base64.RawURLEncoding.EncodeToString(pub.Bytes()),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+
+	// 1. parseKeys decodes MLDSA65 JWK and verifyAssertion verifies an MLDSA65 workload assertion.
+	keys, err := parseKeys(jwksBody)
+	if err != nil {
+		t.Fatalf("parseKeys(MLDSA65): %v", err)
+	}
+	now := nowFunc()
+	wlTok := jwt.NewWithClaims(SigningMethodMLDSA65, &assertionClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://pq-cluster.example",
+			Subject:   "system:serviceaccount:hanzo:worker",
+			Audience:  jwt.ClaimStrings{"https://hanzo.id"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+		},
+	})
+	wlTok.Header["kid"] = "pq-cluster-1"
+	wlSigned, err := wlTok.SignedString(priv)
+	if err != nil {
+		t.Fatalf("sign workload assertion: %v", err)
+	}
+	set := map[string]*cluster{
+		"https://pq-cluster.example": {
+			iss:   "https://pq-cluster.example",
+			keys:  keys,
+			until: now.Add(time.Hour),
+		},
+	}
+	wlClaims, err := verifyAssertion(wlSigned, []string{"https://hanzo.id"}, nil, set)
+	if err != nil {
+		t.Fatalf("verifyAssertion(MLDSA65): %v", err)
+	}
+	if wlClaims.Subject != "system:serviceaccount:hanzo:worker" {
+		t.Fatalf("workload subject = %q", wlClaims.Subject)
+	}
+
+	// 2. Federated OIDC id_token signed with MLDSA65 verifies against external JWKS.
+	ResetIdPCache()
+	t.Cleanup(ResetIdPCache)
+	prevClient := federationHTTPClient
+	federationHTTPClient = &http.Client{Timeout: 5 * time.Second}
+	t.Cleanup(func() { federationHTTPClient = prevClient })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwksBody)
+	}))
+	defer srv.Close()
+
+	idTok := jwt.NewWithClaims(SigningMethodMLDSA65, &idTokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://pq-idp.example",
+			Subject:   "pq-user-42",
+			Audience:  jwt.ClaimStrings{"hanzo-client"},
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+		},
+		Nonce: "nonce-pq",
+	})
+	idTok.Header["kid"] = "pq-cluster-1"
+	idSigned, err := idTok.SignedString(priv)
+	if err != nil {
+		t.Fatalf("sign id_token: %v", err)
+	}
+	fedClaims, err := verifyIDToken(context.Background(), idSigned, srv.URL, "https://pq-idp.example", "hanzo-client", "nonce-pq", now)
+	if err != nil {
+		t.Fatalf("verifyIDToken(MLDSA65): %v", err)
+	}
+	if fedClaims.Subject != "pq-user-42" {
+		t.Fatalf("federated subject = %q, want pq-user-42", fedClaims.Subject)
 	}
 }
