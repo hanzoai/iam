@@ -1271,7 +1271,7 @@ with; one made before is the first spelling or RS256 and the organization replac
 was on the first spelling before; it checks nothing, and is for the hour a rollback needs it.
 
 Order of the cutover:
-1. The keys are generated (`iam keygen`) into KMS and mounted, and their public JWKs written into the
+1. The keys are generated (`iam keygen`, one per `-pq` row: ten with `cert-karma-pq`) into KMS and mounted, and their public JWKs written into the
    `certificate` of the universe rows (the CI gate `iam_certs_test.py` stays red until every `-pq` row
    carries one). The seed creates a signing row with no key and gives it the declared one only on a pod
    that holds the matching mounted key (`pinCert`), so the order of merge and mount does not matter: a row
@@ -1280,26 +1280,29 @@ Order of the cutover:
 2. The image that reads the JWK form (S1b) is deployed everywhere hanzo.id and the issuer run, every pod
    on it. An image that cannot read the form refuses to boot over a row that carries one, so unmount
    the `-pq` keys before any rollback to an older image.
-3. The `-pq` rows are merged, then the applications document that names `-pq` certs, then `iam recert
-   --apply`, which finds what the document did not name. The document goes before recert: a document
-   that still names the classical certs is refused by the upsert for an application recert moved, but an
-   application it did not move takes it. Query the live store first (as SuperAdmin) for every application whose owner is neither `admin`
-   nor `built-in` and whose cert, with `-pq` added, is not `cert-<owner>-pq`: the signer refuses it
-   (`entitled`), and recert names it. Move each to the platform (owner `admin`, `organization` the
-   customer's) or to its own organization's twin, before recert. The universe declares two: `hanzo/hanzo-finance`
-   is set to `cert-hanzo-pq`, and `karma/karma-style` is declared as `admin/karma-style` (organization `karma`),
-   which the seed creates only after the live `karma/karma-style` is deleted, because a name held by another
-   owner is refused. Every portal session, one-time code and sign-out seal made before dies at this step, because
-   the session key is derived from the cert that signs for the admin application: one sign-in for every
-   person, once.
+3. The `-pq` rows are merged and IAM is restarted, because the seed runs only at boot (each pod that holds
+   a key pins it). Then, in this order: (i) query the live store as a SuperAdmin for every application whose
+   owner is neither `admin` nor `built-in` and whose cert, with `-pq` added, is not `cert-<owner>-pq`: the
+   signer refuses it (`entitled`), and recert names it. PUT each to its own organization's twin, and only
+   once that twin is pinned and its key mounted, or the application answers 500 until it is. The universe
+   declares two: `hanzo/hanzo-finance` to `cert-hanzo-pq` and `karma/karma-style` to `cert-karma-pq`. An
+   organization's application is never moved under `admin` to get past this: an `admin` application is a
+   platform application, and its tokens pass the platform-only check (`oidc.PlatformBearer`). (ii) The
+   applications document that names `-pq` certs. (iii) `iam recert --apply`, which finds what the document
+   did not name. The document goes before recert: a document that still names the classical certs is
+   refused by the upsert for an application recert moved, but an application it did not move takes it.
+   Every portal session, one-time code and sign-out seal made before dies at this step, because the session
+   key is derived from the cert that signs for the admin application: one sign-in for every person, once.
 4. Wait for the caches (two minutes for an application, the JWKS cache of the slowest verifier, and an hour
    for those that hold it that long), then `iam recert` again: it must exit zero under S1b, immediately
    before the next step, because an S2 pod refuses to start while a platform application names a
    classical cert, and so does one that loads an `iam copy` taken before step 3.
-5. Wait the longest `expireInHours` of any application after the step 3 recert (an access token minted
-   before it is still RS256, and S2 verifiers and introspection refuse it; a refresh token is opaque, so
-   its holder refreshes once and signs in again only if that has lapsed). Then the S2 image on every pod, then `iam recert` in the serving process again (exit zero), then the
-   verifiers at S2, then the universe branch that removes the classical declarations.
+5. Wait the longest `expireInHours` of any live application (query it: the universe sets up to 168 h and
+   a tenant sets its own, so a week at least) after the step 3 recert: an access token minted before it
+   is still RS256, and S2 verifiers and introspection refuse it. A refresh token is opaque, so its holder
+   refreshes once and signs in again only if that has lapsed. Then the S2 image on every pod, then `iam
+   recert` in the serving process again (exit zero), then the verifiers at S2, then the universe branch
+   that removes the classical declarations.
 6. The classical certs are deleted, after a last `iam recert` exits zero: their keys out of KMS and the
    signing-key mount first, then `DELETE /v1/iam/certs/admin/<name>` as a SuperAdmin for each platform
    cert that is not ML-DSA-65 (`GET /v1/iam/certs` lists them: `cert-admin`, `cert-built-in`,

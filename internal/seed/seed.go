@@ -27,7 +27,6 @@ import (
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
-	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -482,13 +481,10 @@ func pinCert(ctx context.Context, db orm.DB, c *schema.Cert) error {
 	if err != nil || row == nil || row.Certificate != "" {
 		return nil
 	}
-	held := *row
-	held.Certificate = c.Certificate
-	keyring.Fill(&held)
-	if held.PrivateKey == "" {
+	switch err := oidc.CheckPin(row, c.Certificate); {
+	case errors.Is(err, oidc.ErrPinUnmounted):
 		return nil
-	}
-	if agree, err := oidc.SigningHalvesAgree(&held); err != nil || !agree {
+	case err != nil:
 		slog.Error("iam: seed: the key declared for a cert is not the key mounted for it, so it is not pinned",
 			"cert", owner+"/"+c.Name)
 		return nil

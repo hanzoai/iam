@@ -21,6 +21,7 @@ import (
 	policy "hanzo.ai/authz"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -219,11 +220,28 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		cert.CreatedTime = time.Now().UTC().Format(time.RFC3339)
 	}
 	cert.SetId(key(in.Owner, in.Name))
+	if err := pinRefused(cert, cert.Certificate); err != nil {
+		return nil, err
+	}
 
 	if err := cert.CreateCtx(ctx); err != nil {
 		return nil, zip.ErrInternal(err.Error())
 	}
 	return cert, nil
+}
+
+// pinRefused answers a write of a platform cert's public key that is not the key this process
+// holds for it (oidc.CheckPin). It is the same check the seed makes, so the API cannot write a
+// pin the seed would refuse.
+func pinRefused(cert *schema.Cert, public string) error {
+	switch err := oidc.CheckPin(cert, public); {
+	case err == nil:
+		return nil
+	case errors.Is(err, oidc.ErrPinUnmounted):
+		return zip.ErrConflict(err.Error())
+	default:
+		return zip.ErrBadRequest(err.Error())
+	}
 }
 
 // Update changes a signing certificate's settings. What it is called does not
@@ -280,6 +298,16 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 				"legacy classical signing algorithm " + alg +
 					" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
 			)
+		}
+	}
+	// What a cert is does not change by a PUT: a signing cert turned into a TLS one leaves the key
+	// set while it still signs, and a rotation is a new cert.
+	if in.Type != "" && !strings.EqualFold(in.Type, cert.Type) {
+		return nil, zip.ErrBadRequest("a cert's type is set when it is created")
+	}
+	if in.Certificate != "" && in.Certificate != cert.Certificate {
+		if err := pinRefused(cert, in.Certificate); err != nil {
+			return nil, err
 		}
 	}
 	dst := reflect.ValueOf(cert).Elem()
