@@ -1245,10 +1245,18 @@ exists: the seed creates missing rows and reconciles only policy fields, `iam pr
 applications it declares, a registered client keeps the default of its day. `iam recert` is the one
 place the name moves: every application naming a platform cert that is not ML-DSA-65 (`cert-hanzo`,
 `cert-hanzo-mldsa65`) moves to its twin (`cert-hanzo-pq`), in every org. It reports by default,
-`--apply` writes one row at a time, a second run reports zero, `--reverse` moves back while the
-classical cert still exists. A run that leaves an application on a classical cert with no twin fails and
-names it. An application naming its own organization's tenant cert is left alone. A
-tenant cert is an ML-DSA-65 AKP JWK held in the Vault.
+`--apply` writes one row at a time, a second run reports zero, and there is no way back. Run it in the serving image with the signing keys mounted: a move is
+made only when the application would then sign ML-DSA-65 with a key this process holds, and every
+application, moved or not, is asked that question. A run fails, naming each, while any application
+cannot: no cert, an unknown cert, a classical cert with no twin, a twin with no mounted key, an
+organization's own cert that is not ML-DSA-65, or a move onto an organization's own cert of the
+twin's name. Applications are read a page at a time in key order. A serving pod reads an application
+from its cache for up to two minutes after a write. A new tenant cert is an ML-DSA-65 AKP JWK held in
+the Vault, and RS256 is no longer an algorithm a tenant cert can be created with; one made before is
+the first spelling or RS256 and the organization replaces it.
+
+Run it again before the classical certs are deleted: an application registered since the last run
+has the default of its day. The classical certs cannot sign, so nothing moves back.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 
