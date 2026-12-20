@@ -217,7 +217,7 @@ func loginHandler(db orm.DB) zip.Handler {
 							if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
 								return httpx.ErrCode(c, "two-factor authentication must be set up before signing in", CodeLoginRequired)
 							}
-							return resumeGrant(c, db, user, f, 0)
+							return resumeGrant(c, db, user, f)
 						}
 						return httpx.ErrCode(c, "please sign in first", CodeLoginRequired)
 					}
@@ -260,7 +260,7 @@ func loginHandler(db orm.DB) zip.Handler {
 						if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
 							return httpx.ErrCode(c, "two-factor authentication must be set up before signing in", CodeLoginRequired)
 						}
-						return resumeGrant(c, db, user, f, chosen.AuthTime)
+						return resumeGrant(c, db, user, f)
 					}
 					return httpx.ErrCode(c, "please sign in first", CodeLoginRequired)
 				}
@@ -452,19 +452,18 @@ func codeLogin(ctx context.Context, db orm.DB, f loginForm, user *schema.User) (
 // finish alike — so the checks between "this is the user" and "here is the grant"
 // are stated once and cannot be true of one path and false of another.
 func loginGrant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm) error {
-	return grant(c, db, user, f, true, nowFunc().Unix())
+	return grant(c, db, user, f, true)
 }
 
 // resumeGrant is loginGrant for a person who presented no credential and was
-// answered from the session they hold: the same mint, and the grant dates their
-// sign-in by authTime, the auth_time of the sign-in the session records.
-func resumeGrant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, authTime int64) error {
-	return grant(c, db, user, f, false, authTime)
+// answered from the session they hold: the same mint, and their session keeps the
+// auth_time of the sign-in it records.
+func resumeGrant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm) error {
+	return grant(c, db, user, f, false)
 }
 
-// grant is the one minting tail; proved says whether a credential was just shown, and
-// authTime is when the person last proved who they are (Mint.AuthTime).
-func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool, authTime int64) error {
+// grant is the one minting tail; proved says whether a credential was just shown.
+func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) error {
 	ctx := c.Context()
 
 	// An account an operator archived (isForbidden) or deleted gets no grant, and is
@@ -508,7 +507,6 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool, a
 	// S256-only PKCE and the public-client challenge requirement — is MintFor's.
 	m := f.mint()
 	m.Session = !proved
-	m.AuthTime = authTime
 	out, err := MintFor(ctx, db, app, user.Owner+"/"+user.Name, m)
 	if errors.Is(err, errAttended) {
 		return httpx.ErrCode(c, err.Error(), CodeLoginRequired)

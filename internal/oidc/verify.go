@@ -47,12 +47,6 @@ var errNotBearer = errors.New("verify: not an access token")
 // and IAM resolves authority from the row, so it would be their SuperAdmin too.
 var errConfined = errors.New("verify: a confined token is not a bearer here")
 
-// errRunnerBearer refuses a runner credential's access token as a bearer. It is the
-// Factory's, minted for its runner protocol, and held by a process that runs
-// strangers' jobs: read as the person it names it would be their whole account, and
-// IAM resolves authority from the row.
-var errRunnerBearer = errors.New("verify: a runner token is not a bearer here")
-
 // errStoreUnavailable marks a database/store failure while resolving a signing
 // key during token verification, so callers like introspection can return 503
 // instead of misreporting a valid token as inactive/revoked.
@@ -73,9 +67,6 @@ func verifyBearer(ctx context.Context, db orm.DB, tokenStr string) (*Claims, err
 	}
 	if schema.Confined(claims.Scope) {
 		return nil, errConfined
-	}
-	if claims.isRunner() {
-		return nil, errRunnerBearer
 	}
 	// A token its subject's account voided (schema.User.Voids) speaks for authority
 	// that account no longer holds: it was demoted or removed after the token was
@@ -126,15 +117,7 @@ func verifyToken(ctx context.Context, db orm.DB, tokenStr string) (*Claims, erro
 //
 // The signature is still mandatory, so nobody can invent a hint.
 func verifyHint(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error) {
-	claims, err := parseIssued(ctx, db, tokenStr, jwt.WithoutClaimsValidation())
-	if err != nil {
-		return nil, err
-	}
-	// A runner's token names a person and is the Factory's: it hints at no sign-in.
-	if claims.isRunner() {
-		return nil, errRunnerBearer
-	}
-	return claims, nil
+	return parseIssued(ctx, db, tokenStr, jwt.WithoutClaimsValidation())
 }
 
 // parseToken is the one verification path: trusted-kid key resolution, a closed
@@ -161,13 +144,6 @@ func parseToken(ctx context.Context, db orm.DB, tokenStr string, extra ...jwt.Pa
 		// under its kid was not minted by delegate.go.
 		if cert.Delegates() && !schema.Confined(claims.Scope) {
 			return nil, errors.New("verify: the delegation key signs confined tokens only")
-		}
-		// The runner key signs a runner's access token and nothing else, and a
-		// runner's access token verifies under it and under nothing else: a marker
-		// signed by any other key was not minted by the exchange, and the key signs
-		// nothing the marker does not describe.
-		if cert.Runs() != claims.isRunner() || (cert.Runs() && claims.runnerMisuse()) {
-			return nil, errors.New("verify: the runner key signs runner tokens only, and runner tokens verify under it only")
 		}
 		pub, _, _, err := certPublicKey(cert)
 		if err != nil {

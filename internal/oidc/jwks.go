@@ -188,11 +188,6 @@ func isSigningCert(cert *schema.Cert) bool {
 	if cert.Delegates() {
 		return false
 	}
-	// Nor is the runner key (schema.CertRunner): a runner's token is read at
-	// PathRunnerKeys by the one relying party that asks for its marker.
-	if cert.Runs() {
-		return false
-	}
 	// An organization's own cert is published in that organization's key set
 	// (tenant.go), never in this one, whatever owner its row sits under.
 	if cert.Tenant() {

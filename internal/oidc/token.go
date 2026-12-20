@@ -149,16 +149,12 @@ func tokenHandler(db orm.DB) zip.Handler {
 		case grantTypeTokenExchange:
 			return tokenExchangeGrant(c, db)
 		case grantTypeAssertion:
-			// Three issuers of a jwt-bearer assertion: IAM itself, for an agent it
-			// registered (agent.go) and for a runner credential it issued
-			// (runner_credential.go), and a cluster or CI that vouches for a workload.
-			// The assertion says which; anything that is not IAM's own is the workload
-			// grant's, exactly as before.
+			// Two issuers of a jwt-bearer assertion: IAM itself, for an agent it
+			// registered (agent.go), and a cluster or CI that vouches for a workload.
+			// The assertion says which; anything that is not IAM's own agent
+			// assertion is the workload grant's, exactly as before.
 			if agentAssertion(c) {
 				return agentAssertionGrant(c, db)
-			}
-			if runnerAssertion(c) {
-				return runnerAssertionGrant(c, db)
 			}
 			return workloadGrant(c, db)
 		case deviceGrant:
@@ -646,7 +642,6 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 		Organization: app.Organization,
 		User:         user.Owner + "/" + user.Name,
 		Scope:        forgeScoped(app, param(c, "scope")),
-		AuthTime:     now.Unix(),
 	}
 	resp, err := issueTokens(ctx, db, c, app, row, newFamilyID(row), now)
 	if err != nil {
@@ -865,7 +860,7 @@ func (e *unsignableError) describe() string {
 }
 
 // unsignable names why app.Cert resolved to nothing an application may sign with.
-// cert is what the trusted resolution returned: nil, or the delegation or runner key.
+// cert is what the trusted resolution returned: nil, or the delegation key.
 func unsignable(app *schema.Application, cert *schema.Cert) error {
 	e := &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert}
 	switch {
@@ -873,9 +868,6 @@ func unsignable(app *schema.Application, cert *schema.Cert) error {
 		e.why = "names no signing cert"
 	case cert != nil && cert.Delegates():
 		e.why = "names the delegation key " + descSafe(app.Cert) +
-			", which never signs an application's tokens"
-	case cert != nil && cert.Runs():
-		e.why = "names the runner key " + descSafe(app.Cert) +
 			", which never signs an application's tokens"
 	default:
 		e.why = "names the signing cert " + descSafe(app.Cert) +
@@ -939,11 +931,11 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	if err != nil {
 		return nil, err
 	}
-	// An application never signs with the delegation key or the runner key, whatever
-	// its row names: those keys are unpublished so that what they sign is refused
-	// everywhere a delegated or runner token is not understood, and an ordinary token
-	// signed by either would be a token nobody can verify.
-	if cert == nil || cert.Delegates() || cert.Runs() {
+	// An application never signs with the delegation key, whatever its row names:
+	// that key is unpublished so that what it signs is refused everywhere a
+	// delegated token is not understood, and an ordinary token signed by it would
+	// be a token nobody can verify.
+	if cert == nil || cert.Delegates() {
 		return nil, unsignable(app, cert)
 	}
 	s, err := NewSignerFromCert(cert, app, issuer)
@@ -990,9 +982,6 @@ func mintError(c *zip.Ctx, err error) error {
 	}
 	if errors.Is(err, errReservedScope) {
 		return tokenError(c, 400, "invalid_scope", "read:admin and write:admin are granted only to the platform's own applications")
-	}
-	if errors.Is(err, errReservedRunner) {
-		return tokenError(c, 400, "invalid_scope", "the runner scope is granted only by the exchange of a runner credential")
 	}
 	return tokenError(c, 500, "server_error", "")
 }

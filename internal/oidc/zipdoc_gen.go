@@ -7,9 +7,6 @@ import (
 )
 
 func init() {
-	zip.Describe("hanzo.ai/iam/internal/oidc DELETE /v1/iam/credentials/:id", zip.Doc{
-		Description: "Ends a runner credential: the person who issued it, an\nowner or administrator of the org it acts for, or a SuperAdmin may. The person who\nissued it ends it at any age of their sign-in; anyone else, on a sign-in of their own\nwithin ten minutes. It answers 204 whether the credential was live or already ended,\nand 404 for one that is unknown or not the caller's to end, so it names no credential\nto a stranger.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc DELETE /v1/iam/users/:owner/:name/keys", zip.Doc{
 		Description: "Clears the target user's key of the requested TYPE (immediate\nrevoke). Scoped by the same `?type` field mint takes, so revoking the browser key\nleaves the server key working. A secret key's stored value is the sk- in its\nschema.Key row.",
 	})
@@ -70,9 +67,6 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/consent", zip.Doc{
 		Description: "Returns the calling person's own privacy and communication\nchoices. Somebody who has never set them gets the defaults rather than\nnothing, so a consent screen always has something to show — insights on, and\ntraining UNANSWERED, which is the state that means the screen still has to ask.",
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/credentials", zip.Doc{
-		Description: "Lists the runner credentials the person whose own access token\nit is sent holds, and those of the orgs they own or administer (the rule that lets\nthem issue one for the org). Every live credential comes first, newest first, and none\nis ever left out; the ended ones (revoked or expired) follow, newest first and at most\nrunnerListMax, and `next` names the last of them when more remain, which `after` takes\nto read on (the ended ones only). It shows each credential's id, owner, label,\napplication, issuer, creation, expiry, last use and status, and never the credential.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/link", zip.Doc{
 		Description: "Continues a link in the browser of the person it is for: the browser\nopens the address POST /v1/iam/link answered, as a top-level navigation, signed\nin here as that person, and is sent on to the provider.\n\nThe address works once. The provider leg runs on a fresh transaction, bound to\nthis browser by a cookie set on this navigation, so that transaction and its\nbinding exist only here.",
 	})
@@ -97,9 +91,6 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/oauth/logout", zip.Doc{
 		Description: "Ends a sign-in and sends the browser somewhere sensible. Accepts\nGET or POST, so it works as a plain link.\n\nIt ACTUALLY signs you out — worth stating, because a logout that computes a\nredirect and answers {\"status\":\"ok\"} while ending no session and revoking no\ntoken is worse than none: the person on the shared machine believes it worked.\nFour things happen here, in this order:\n\n 1. The browser session dies — sid revoked server-side AND the cookie expired\n    (sessions.Clear), or, when `logout_hint` names one account, that account's\n    session alone (sessions.End), leaving everyone else signed in on the\n    browser. Server-side revocation is the load-bearing half: a copy of the\n    cookie taken before logout must not still resolve.\n 2. The relying party's tokens are revoked when an id_token_hint names it, so\n    the refresh token cannot mint a fresh access token after the human left.\n    Revocation state is authoritative — a JWT's `exp` still reads valid for\n    days, so expiry is necessary but never sufficient.\n 3. A navigating sign-out visits each of the issuer's other sign-in origins and\n    ends the same sessions there (nextSignout), because each holds its own.\n 4. Only then is a redirect considered, and only to a REGISTERED uri.\n\nThe open-redirect guard: a redirect happens only when a VERIFIED\nid_token_hint (or client_id) identifies the application and that application\nhas registered the target. Nobody can turn your logout link into a redirect to\na site of their choosing.\n\nA GET is the end-session navigation (OIDC RP-Initiated Logout 1.0 §2), so it\nalways ends on a page: the registered address when one was asked for, else\nthis issuer's sign-in page for the application being signed out of. A relying\nparty therefore needs no configuration to sign someone out. A POST is also how\na program signs out, so it keeps the JSON answer unless it asks for HTML.",
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/oauth/runner/keys", zip.Doc{
-		Description: "Serves the public half of every runner key as a JWKS, to anyone.\n\nA public key is no secret; what a published key endangers is the verifier that\ntrusts it, and the only one pointed here is the Factory, which also demands the\nmarker. It is a document of its own because the Factory fetches it as it fetches a\nJWKS, with a plain read, and its refusal to sit beside the keys every other verifier\ntrusts is the whole point. It is never cached: a key that is declared is read from\nhere the first time a reader asks, and signs only after runnerKeyAge.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/oauth/userinfo", zip.Doc{
 		Description: "Returns the profile claims for whoever the access token\nbelongs to — the standard OpenID Connect way to find out who is calling you\nwithout your application storing anything itself.\n\nThe token must still be live: revoke it and this stops answering.",
 	})
@@ -121,6 +112,9 @@ func init() {
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
+		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/auth/identifier", zip.Doc{
 		Description: "Answers whether an account holds an email address at an\napplication, and whether that account signs in with a password. Only an\napplication that registers strangers answers, since its signup says as much\nalready. The address is resolved exactly as sign-in resolves it, so the screen\nand the sign-in cannot disagree. A client asking faster than a person types is\nrefused with 429.",
 		Fields: map[string]string{
@@ -128,12 +122,6 @@ func init() {
 			"identifierBody.clientId":   "ClientId is the application's OAuth client id.",
 			"identifierBody.identifier": "Identifier is the email address the person typed.",
 		},
-	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
-		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
-	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/credentials", zip.Doc{
-		Description: "Issues a runner credential to the person whose own access\ntoken it is sent, for themselves or for an organization they own or administer.\n\nThe credential acts as that person for exactly one owner and carries exactly the\n`runner` scope, for the application named as the resource. It is an assertion to be\nexchanged at the token endpoint, never a bearer for anything of IAM's. Every\nissue is audited under the org it acts for. A person is held to so many an hour and\nso many at once, counted once the request is one that would be issued.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/impersonate", zip.Doc{
 		Description: "Lets a SuperAdmin open an application signed in as somebody\nelse, to see what they see.\n\nIt returns a one-time login_hint for that application, good for a few minutes\nand only in a browser where the operator is signed in here. The token the\napplication finally receives belongs to the person, names the operator in `act`,\ncarries `imp`, lasts at most fifteen minutes and cannot be refreshed. A reason\nis required and every attempt is recorded, refused or not.",
@@ -159,9 +147,6 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/login/factors", zip.Doc{
 		Description: "Sends a one-time code over the factor the person picked.\nThe request names a factor and never a destination: the address is the account's\nown, and only a factor this sign-in was held offering is served. A code asked for\nagain too soon answers with the one already out.",
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
-		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/agent/identity", zip.Doc{
 		Description: "Registers an agent that acts for the person whose email it\nnames. Nothing is granted here: the answer is a code for that person to approve,\nand a claim token the agent polls with until they do.\n\nIt asks for no credential, so it is bounded: per address and per person named,\nan hour at a time, and what is refused is never written.",
 	})
@@ -170,6 +155,9 @@ func init() {
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/callback", zip.Doc{
 		Description: "Completes the round-trip: it resolves and burns the\nsingle-use transaction (checking expiry + browser binding), exchanges and\nverifies the IdP response, links or provisions the local user, and mints the\niam authorization code the relying party expects — then redirects to the\noriginal redirect_uri with code + state. A redirect provider's reply is read\nfrom the query of its GET. A form_post provider's POST is answered with a 303\nto a GET of this address naming a single-use handoff that holds the reply, and\nthat GET finishes the sign-in.",
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
+		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/device", zip.Doc{
 		Description: "Starts a sign-in on a device with no browser and no keyboard —\na TV, a CLI, a headless box. It returns a short code to show the person and\nthe address to send them to on a phone or laptop.\n\nNothing is granted until a human approves it there; until then the code is\njust a pending request.",

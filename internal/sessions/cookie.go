@@ -112,12 +112,9 @@ func NewSID() string {
 
 // Issue serializes and signs a session cookie: base64url(payload).base64url(mac).
 // A caller that leaves SID empty gets a fresh one; Expiry ≤ 0 defaults to ttl
-// from now. AuthTime is carried exactly as given: zero means no credential was
-// checked for this session (it was opened from a code, or resumed) and every
-// reader treats it as not proved — Issue never stamps it, because the moment a
-// cookie is minted is not the moment anyone proved who they are. A caller moving
-// a session (a re-key, a code redeemed at /signin) passes the time it carried, so
-// moving a session never looks like a fresh sign-in to `max_age`.
+// from now, and AuthTime ≤ 0 to now — a cookie minted without one IS the moment
+// the credential was checked. A caller CARRYING one forward (a re-key) passes it
+// in, so moving a session never looks like a fresh sign-in to `max_age`.
 func Issue(c Cookie, key []byte, ttl time.Duration) string {
 	now := time.Now()
 	if c.SID == "" {
@@ -125,6 +122,9 @@ func Issue(c Cookie, key []byte, ttl time.Duration) string {
 	}
 	if c.Expiry <= 0 {
 		c.Expiry = now.Add(ttl).Unix()
+	}
+	if c.AuthTime <= 0 {
+		c.AuthTime = now.Unix()
 	}
 	payload, _ := json.Marshal(c)
 	return b64(payload) + "." + b64(mac(payload, key))

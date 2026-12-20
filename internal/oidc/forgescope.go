@@ -2,7 +2,6 @@ package oidc
 
 import (
 	"errors"
-	"slices"
 	"strings"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -41,8 +40,7 @@ func isForgeScope(s string) bool {
 // grantable is what an application may be granted of the scopes it declares: each
 // declared name that is one scope-token (schema.ScopeToken), in declared order
 // without repeats, less read:admin and write:admin unless the application is one
-// of the platform's own (schema.ReservedScope, Application.Platform), and less
-// `runner`, which no grant yields whoever declares it (runner.go). declares
+// of the platform's own (schema.ReservedScope, Application.Platform). declares
 // reports whether it declares any scope at all, one it may not be granted
 // included: such an application is held to its declaration, never read as one
 // that declares nothing.
@@ -60,7 +58,7 @@ func grantable(app *schema.Application) (held []string, declares bool) {
 			continue
 		}
 		declares = true
-		if seen[name] || name == runnerScope || !schema.ScopeToken(name) || (schema.ReservedScope(name) && !app.Platform) {
+		if seen[name] || !schema.ScopeToken(name) || (schema.ReservedScope(name) && !app.Platform) {
 			continue
 		}
 		seen[name] = true
@@ -93,13 +91,11 @@ func within(held, asked []string, pass func(string) bool) []string {
 }
 
 // forgeScoped is scope with every forge scope the application may not be granted
-// (grantable) taken out, in the order asked and without repeats, and the reserved
-// `runner` scope taken out whoever asks and whatever the application declares. A scope
-// outside the Factory's vocabulary is not IAM's to trim here.
+// (grantable) taken out, in the order asked and without repeats. A scope outside the
+// forge's vocabulary is not IAM's to trim here.
 func forgeScoped(app *schema.Application, scope string) string {
 	held, _ := grantable(app)
-	asked := slices.DeleteFunc(strings.Fields(scope), func(s string) bool { return s == runnerScope })
-	return strings.Join(within(held, asked, func(s string) bool { return !isForgeScope(s) }), " ")
+	return strings.Join(within(held, strings.Fields(scope), func(s string) bool { return !isForgeScope(s) }), " ")
 }
 
 // machineScope resolves the OAuth scope for a machine grant (client_credentials

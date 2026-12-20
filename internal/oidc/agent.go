@@ -631,17 +631,12 @@ func agentDead(c *zip.Ctx) error {
 }
 
 // agentAssertion reports whether a jwt-bearer request presents IAM's own agent
-// assertion for this issuer: see assertionOf.
-func agentAssertion(c *zip.Ctx) bool { return assertionOf(c, agentAssertionTyp) }
-
-// assertionOf reports whether a jwt-bearer request presents an assertion IAM signed
-// for this issuer under the JOSE `typ` typ: its `typ` is typ and its `iss` is the
-// issuer the request was asked of. Read unverified — it only chooses which grant
-// verifies it — so anything else, a malformed assertion included, goes to the
-// next grant exactly as it always did. The assertion is a credential, so it is read
-// from the form body and never from a URL, here as where it is verified.
-func assertionOf(c *zip.Ctx, typ string) bool {
-	raw := formOnly(c, "assertion")
+// assertion for this issuer: its JOSE `typ` is agentAssertionTyp and its `iss` is
+// the issuer the request was asked of. Read unverified — it only chooses which
+// grant verifies it — so anything else, a malformed assertion included, goes to
+// the workload grant exactly as it always did.
+func agentAssertion(c *zip.Ctx) bool {
+	raw := param(c, "assertion")
 	if raw == "" {
 		return false
 	}
@@ -650,7 +645,7 @@ func assertionOf(c *zip.Ctx, typ string) bool {
 	if err != nil {
 		return false
 	}
-	if got, _ := tok.Header["typ"].(string); !strings.EqualFold(got, typ) {
+	if typ, _ := tok.Header["typ"].(string); !strings.EqualFold(typ, agentAssertionTyp) {
 		return false
 	}
 	iss, err := tokenIssuer(c)
@@ -899,25 +894,18 @@ func registrationOf(row *schema.Token) string { return strings.TrimPrefix(row.Na
 var registrationAlphabet = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 // newRegistrationID is `reg_` and 128 random bits in registrationAlphabet.
-func newRegistrationID() (string, error) { return newPrefixedID(agentRegPrefix) }
-
-// validRegistrationID reports whether id is spelled as newRegistrationID spells
-// one, so nothing else is ever looked up as a registration.
-func validRegistrationID(id string) bool { return validPrefixedID(id, agentRegPrefix) }
-
-// newPrefixedID is prefix and 128 random bits in registrationAlphabet.
-func newPrefixedID(prefix string) (string, error) {
+func newRegistrationID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return prefix + registrationAlphabet.EncodeToString(b), nil
+	return agentRegPrefix + registrationAlphabet.EncodeToString(b), nil
 }
 
-// validPrefixedID reports whether id is spelled as newPrefixedID spells one under
-// prefix.
-func validPrefixedID(id, prefix string) bool {
-	rest, ok := strings.CutPrefix(id, prefix)
+// validRegistrationID reports whether id is spelled as newRegistrationID spells
+// one, so nothing else is ever looked up as a registration.
+func validRegistrationID(id string) bool {
+	rest, ok := strings.CutPrefix(id, agentRegPrefix)
 	if !ok || len(rest) != 26 {
 		return false
 	}

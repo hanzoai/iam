@@ -22,7 +22,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -185,15 +184,6 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		// cert arrives from init_data without key material because secrets cannot
 		// ride a ConfigMap, and it stays that way: the key is mounted by the
 		// deployment and filled in on load (internal/keyring).
-		//
-		// A cert is dated when it is created, as the admin API dates one: a runner key
-		// ages from its creation stamp before it signs (internal/oidc runnerKeyAge), and
-		// one with no stamp never signs. A stamp the declaration carries is kept, and a
-		// row that exists is never touched (upsert is new-only), so the stamp is the
-		// moment the row was first made.
-		if c.CreatedTime == "" {
-			c.CreatedTime = time.Now().UTC().Format(time.RFC3339)
-		}
 		if err := upsert[schema.Cert](ctx, db, c.Owner, c.Name, c, s, "certs"); err != nil {
 			return s, err
 		}

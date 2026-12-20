@@ -415,42 +415,6 @@ func TestRequireSigningRefusesAMismatchedPair(t *testing.T) {
 	}
 }
 
-// A RUNNER KEY SWAPPED IN PLACE FAILS CLOSED. A runner key is published from the certificate its
-// row holds, and its age counts from the row's creation, so a key mounted in place of the one the
-// row's certificate describes would be served as the old key and signed with as an aged one. The
-// boot guard that holds every cert to its published half holds a runner key to it too.
-func TestRequireSigningRefusesARunnerKeySwappedInPlace(t *testing.T) {
-	ctx := context.Background()
-	db := store(t)
-	t.Setenv(keyring.EnvDir, "")
-
-	cert(t, db, "admin", "cert-hanzo") // the platform's own key, which the process must hold to serve at all
-	keyring.Set("cert-hanzo", material)
-	t.Cleanup(func() { keyring.Forget("cert-hanzo") })
-	certA, keyA := keypair(t, "A")
-	_, keyB := keypair(t, "B")
-
-	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.CryptoAlgorithm, c.Scope = "admin", "cert-runner", "RS256", schema.CertRunner
-	c.Certificate = certA
-	c.SetId("admin/cert-runner")
-	if err := c.CreateCtx(ctx); err != nil {
-		t.Fatal(err)
-	}
-	keyring.Set("cert-runner", keyB)
-	t.Cleanup(func() { keyring.Forget("cert-runner") })
-
-	err := iamserver.RequireSigning(ctx, db)
-	if err == nil || !strings.Contains(err.Error(), "cert-runner") {
-		t.Fatalf("a runner key mounted in place of its row's certificate: %v, want a refusal naming cert-runner", err)
-	}
-
-	keyring.Set("cert-runner", keyA)
-	if err := iamserver.RequireSigning(ctx, db); err != nil {
-		t.Fatalf("the runner key its row's certificate describes was refused: %v", err)
-	}
-}
-
 // AN EMBEDDED HOST FAILS BOOT THROUGH ITS ONLY SEEDING ENTRY. internal/seed is
 // unimportable, so a host reaches the config only through server.Seed; folding
 // the signing assertion there is what gives an embedded host the same fail-closed

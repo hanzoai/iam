@@ -259,40 +259,18 @@ func actorProof(ctx context.Context, db orm.DB, c *zip.Ctx, client *schema.Appli
 // so a rotation adds a key before it signs and keeps it until what it signed has
 // expired.
 func delegationCerts(ctx context.Context, db orm.DB) ([]*schema.Cert, error) {
-	return unpublishedCerts(ctx, db, (*schema.Cert).Delegates)
-}
-
-// unpublishedCerts is every cert of one unpublished kind (delegation, runner) this
-// IAM holds the row for: platform owned, a signing algorithm, never TLS.
-func unpublishedCerts(ctx context.Context, db orm.DB, kind func(*schema.Cert) bool) ([]*schema.Cert, error) {
 	certs, err := store.ListCerts(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	var out []*schema.Cert
+	out := certs[:0]
 	for _, c := range certs {
-		if kind(c) && policy.IsSigningOwner(c.Owner) && !strings.EqualFold(c.Type, "SSL") &&
+		if c.Delegates() && policy.IsSigningOwner(c.Owner) && !strings.EqualFold(c.Type, "SSL") &&
 			signingAlgs[strings.ToUpper(strings.ReplaceAll(c.CryptoAlgorithm, "-", ""))] {
 			out = append(out, c)
 		}
 	}
 	return out, nil
-}
-
-// newestSigner signs with the newest of certs that holds a key. None is
-// ErrNoSigningCert: a token is refused rather than signed under a key the public
-// JWKS carries.
-func newestSigner(certs []*schema.Cert, issuer string) (*Signer, error) {
-	var newest *schema.Cert
-	for _, c := range certs {
-		if c.PrivateKey != "" && (newest == nil || c.CreatedTime > newest.CreatedTime) {
-			newest = c
-		}
-	}
-	if newest == nil {
-		return nil, ErrNoSigningCert
-	}
-	return NewSignerFromCert(newest, nil, issuer)
 }
 
 // delegationSigner signs with the newest delegation key the deployment mounted.
@@ -303,7 +281,16 @@ func delegationSigner(ctx context.Context, db orm.DB, issuer string) (*Signer, e
 	if err != nil {
 		return nil, err
 	}
-	return newestSigner(certs, issuer)
+	var newest *schema.Cert
+	for _, c := range certs {
+		if c.PrivateKey != "" && (newest == nil || c.CreatedTime > newest.CreatedTime) {
+			newest = c
+		}
+	}
+	if newest == nil {
+		return nil, ErrNoSigningCert
+	}
+	return NewSignerFromCert(newest, nil, issuer)
 }
 
 // keyNotMounted is what a delegation and the delegation key address answer while

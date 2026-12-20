@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -146,48 +145,6 @@ func TestSeed_StoresCertMetadataAndNoKeyMaterial(t *testing.T) {
 		}
 		if c.CryptoAlgorithm == "" {
 			t.Errorf("%s: metadata not seeded", id)
-		}
-	}
-}
-
-// A CERT THE SEED CREATES IS DATED WHEN IT IS CREATED, and one that exists keeps the stamp it has. A
-// runner key ages from its creation stamp before it signs, so a seeded one with no stamp would never sign.
-func TestSeed_DatesACertItCreates(t *testing.T) {
-	db := openDB(t)
-	ctx := context.Background()
-	before := time.Now().UTC().Truncate(time.Second)
-	if _, err := Apply(ctx, db, &initData{Certs: []*schema.Cert{
-		{Owner: "admin", Name: "cert-undated", Scope: schema.CertRunner, Type: "x509", CryptoAlgorithm: "RS256"},
-		{Owner: "admin", Name: "cert-dated", Type: "x509", CryptoAlgorithm: "RS256", CreatedTime: "2020-01-01T00:00:00Z"},
-	}}); err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	after := time.Now().UTC().Add(time.Second)
-
-	undated, err := orm.Get[schema.Cert](db, "admin/cert-undated")
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	at, err := time.Parse(time.RFC3339, undated.CreatedTime)
-	if err != nil || at.Before(before) || at.After(after) {
-		t.Errorf("an undated cert is stamped %q (%v), want a time in [%v, %v]", undated.CreatedTime, err, before, after)
-	}
-	dated, err := orm.Get[schema.Cert](db, "admin/cert-dated")
-	if err != nil || dated.CreatedTime != "2020-01-01T00:00:00Z" {
-		t.Errorf("a declared stamp is kept: %q (%v)", dated.CreatedTime, err)
-	}
-
-	// seeded again, whatever is declared, the row keeps the stamp it has
-	if _, err := Apply(ctx, db, &initData{Certs: []*schema.Cert{
-		{Owner: "admin", Name: "cert-undated", Type: "x509", CryptoAlgorithm: "RS256", CreatedTime: "1999-01-01T00:00:00Z"},
-		{Owner: "admin", Name: "cert-dated", Type: "x509", CryptoAlgorithm: "RS256"},
-	}}); err != nil {
-		t.Fatalf("apply again: %v", err)
-	}
-	for id, want := range map[string]string{"admin/cert-undated": undated.CreatedTime, "admin/cert-dated": "2020-01-01T00:00:00Z"} {
-		got, err := orm.Get[schema.Cert](db, id)
-		if err != nil || got.CreatedTime != want {
-			t.Errorf("%s after a second seed: %q (%v), want %q", id, got.CreatedTime, err, want)
 		}
 	}
 }

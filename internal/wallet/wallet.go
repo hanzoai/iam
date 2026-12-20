@@ -310,9 +310,6 @@ func check(db orm.DB, limit Cap) zip.Handler {
 			CodeChallenge:       f.CodeChallenge,
 			CodeChallengeMethod: f.CodeChallengeMethod,
 			Resource:            f.Resource,
-			// The signature over a fresh challenge was verified a moment ago: this
-			// is when the person proved who they are, as a password post's is.
-			AuthTime: time.Now().Unix(),
 		})
 		if err != nil {
 			return verifyFail(c, err)

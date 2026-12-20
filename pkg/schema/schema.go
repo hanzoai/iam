@@ -33,7 +33,7 @@ func Kinds() []string {
 		"webauthn_credentials", "sessions", "tokens", "audit_logs",
 		"invitations", "verifications", "projects", "workspaces",
 		"federation_states", "challenges", "wallets", "login_challenges",
-		"memberships", "teams", "tombstones", "sightings", "runner_credentials",
+		"memberships", "teams", "tombstones", "sightings",
 	}
 }
 
@@ -62,5 +62,4 @@ func init() {
 	orm.Register[Membership]("memberships")
 	orm.Register[Team]("teams")
 	orm.Register[Sighting]("sightings")
-	orm.Register[RunnerCredential]("runner_credentials")
 }

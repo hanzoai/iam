@@ -44,17 +44,15 @@ func keyFor(ctx context.Context, db orm.DB) ([]byte, error) {
 	return SessionKey(cert.PrivateKey), nil
 }
 
-// Set issues a signed session for (owner, name, application) whose auth_time is
-// authTime — the moment the person proved who they are, as the caller knows it:
-// the one a redeemed code recorded, or zero when nothing proved it. It is never
-// "now": a session opened from a code is only as fresh as the sign-in behind that
-// code. It registers the sid in the Session row for revocation and puts the
-// session first in the browser's cookie, replacing any session that person
-// already held there; everyone else signed in on the browser stays signed in.
-// This is what the code→session exchange calls, where a session MUST be issued
-// for the subject the redeemed code names.
-func Set(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application string, authTime int64) error {
-	return set(ctx, c, db, Cookie{Owner: owner, Name: name, Application: application, AuthTime: authTime})
+// Set issues a signed session for a FRESH sign-in of (owner, name, application)
+// — the credential was just checked, so auth_time is now. It registers the sid in
+// the Session row for revocation and puts the session first in the browser's
+// cookie, replacing any session that person already held there; everyone else
+// signed in on the browser stays signed in. This is what the code→session
+// exchange calls, where a session MUST be issued for the subject the redeemed
+// code names.
+func Set(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application string) error {
+	return set(ctx, c, db, Cookie{Owner: owner, Name: name, Application: application})
 }
 
 // Open is what an interactive SIGN-IN calls once it has proven who someone is:
@@ -95,11 +93,7 @@ func Open(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application 
 		front := append([]Cookie{sc}, list[:i]...)
 		return write(ctx, c, db, append(front, list[i+1:]...))
 	}
-	var authTime int64
-	if proved {
-		authTime = time.Now().Unix()
-	}
-	return Set(ctx, c, db, owner, name, application, authTime)
+	return Set(ctx, c, db, owner, name, application)
 }
 
 // set is the ONE place a session cookie reaches a browser: mint the sid, record

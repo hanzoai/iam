@@ -152,14 +152,6 @@ type Token struct {
 	RefreshConsumed bool   `json:"refreshConsumed,omitempty" url:"-"`
 	RefreshExpireIn int64  `json:"refreshExpireIn,omitempty" url:"-"`
 
-	// AuthTime is the unix second the person last proved who they are for this grant
-	// (the OIDC `auth_time`): when a credential was shown, or the sign-in the session
-	// that answered it records. A rotation carries it forward and never refreshes it, so
-	// it dates the sign-in and not the token. Zero when the grant records none (an
-	// impersonation, a device approval, a program's token), which no act that asks for a
-	// recent sign-in accepts.
-	AuthTime int64 `json:"authTime,omitempty" url:"-"`
-
 	// PublicGrant records that this grant was established WITHOUT client
 	// authentication — a PKCE code exchange from a client that presented no
 	// secret. Whether a client is confidential is a property of the GRANT, not

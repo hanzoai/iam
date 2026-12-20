@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,8 +63,7 @@ func newHarness(t *testing.T) *harness {
 		return report(c, Open(context.Background(), c.Fiber(), db, c.Query("owner"), c.Query("name"), c.Query("app"), c.Query("proved") == "1"))
 	})
 	app.Raw(http.MethodPost, "/set", func(c *zip.Ctx) error {
-		at, _ := strconv.ParseInt(c.Query("at"), 10, 64)
-		return report(c, Set(context.Background(), c.Fiber(), db, c.Query("owner"), c.Query("name"), c.Query("app"), at))
+		return report(c, Set(context.Background(), c.Fiber(), db, c.Query("owner"), c.Query("name"), c.Query("app")))
 	})
 	app.Raw(http.MethodGet, "/current", func(c *zip.Ctx) error {
 		sc, ok := Current(context.Background(), c.Fiber(), db)
@@ -189,53 +187,15 @@ func cookieOf(res *http.Response) *http.Cookie {
 	return nil
 }
 
-// mint drives one /set, as a sign-in made now, and returns the issued cookie value.
+// mint drives one /set and returns the issued cookie value.
 func (h *harness) mint(t *testing.T, owner, name, application string) string {
 	t.Helper()
-	return h.mintAt(t, owner, name, application, time.Now().Unix())
-}
-
-// mintAt drives one /set for a sign-in made at authTime (0: none was proved).
-func (h *harness) mintAt(t *testing.T, owner, name, application string, authTime int64) string {
-	t.Helper()
-	res := h.do(t, http.MethodPost, "/set?owner="+owner+"&name="+name+"&app="+application+"&at="+strconv.FormatInt(authTime, 10), "")
+	res := h.do(t, http.MethodPost, "/set?owner="+owner+"&name="+name+"&app="+application, "")
 	ck := cookieOf(res)
 	if ck == nil || ck.Value == "" {
 		t.Fatal("Set issued no session cookie")
 	}
 	return ck.Value
-}
-
-// A session opened from a code is as fresh as the sign-in behind the code and no
-// fresher: Set carries the time it is given, and a zero stays zero rather than
-// becoming the moment the cookie was minted.
-func TestSet_CarriesTheAuthTimeItIsGiven(t *testing.T) {
-	h := newHarness(t)
-	old := time.Now().Add(-3 * time.Hour).Unix()
-	if got := mustVerify(t, h.mintAt(t, "hanzo", "alice", "cloud", old)).AuthTime; got != old {
-		t.Fatalf("auth_time = %d, want the carried %d", got, old)
-	}
-	if got := mustVerify(t, h.mintAt(t, "hanzo", "bob", "cloud", 0)).AuthTime; got != 0 {
-		t.Fatalf("auth_time = %d, want 0: nothing proved this person, so the session proves nothing", got)
-	}
-}
-
-// A person the browser does not hold, resumed rather than proved, opens a session
-// that proves nothing; one who presented a credential opens a session that says so.
-func TestOpen_ASessionIsFreshOnlyWhenProved(t *testing.T) {
-	h := newHarness(t)
-	resumed := h.open(t, "hanzo", "alice", "")
-	if got := mustVerify(t, resumed).AuthTime; got != 0 {
-		t.Fatalf("a session opened without a credential has auth_time %d, want 0", got)
-	}
-	res := h.do(t, http.MethodPost, "/open?owner=hanzo&name=bob&app=cloud&proved=1", "")
-	ck := cookieOf(res)
-	if ck == nil {
-		t.Fatal("a proved sign-in opened no session")
-	}
-	if got := mustVerify(t, ck.Value).AuthTime; got < time.Now().Add(-time.Minute).Unix() {
-		t.Fatalf("a proved sign-in has auth_time %d, want now", got)
-	}
 }
 
 func TestSet_IssuesResolvableSession(t *testing.T) {
@@ -267,7 +227,7 @@ func TestSet_NoSigningCertErrors(t *testing.T) {
 	db := newDB(t) // deliberately NO cert seeded
 	app := zip.New(zip.Config{AppName: "sessions-nocert-test", DisableStartupMessage: true})
 	app.Raw(http.MethodPost, "/set", func(c *zip.Ctx) error {
-		return report(c, Set(context.Background(), c.Fiber(), db, "hanzo", "alice", "cloud", 0))
+		return report(c, Set(context.Background(), c.Fiber(), db, "hanzo", "alice", "cloud"))
 	})
 	res, err := app.Test(httptest.NewRequest(http.MethodPost, "/set", nil), zip.TestConfig{Timeout: 0, FailOnTimeout: false})
 	if err != nil {
@@ -487,7 +447,7 @@ func TestSet_OnlyFromTheIssuer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.app.Raw(http.MethodGet, "/set", func(c *zip.Ctx) error {
-				return report(c, Set(context.Background(), c.Fiber(), h.db, "hanzo", "mallory", "cloud", 0))
+				return report(c, Set(context.Background(), c.Fiber(), h.db, "hanzo", "mallory", "cloud"))
 			})
 			res := h.do(t, tc.method, "/set?owner=hanzo&name=mallory&app=cloud", "", tc.headers...)
 			if got := cookieOf(res) != nil; got != tc.writes {

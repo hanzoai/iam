@@ -305,7 +305,6 @@ var orgRows = []orgRow{
 	where[schema.Wallet]("wallets", "Owner"),
 	where[schema.WebauthnCredential]("passkeys", "Owner"),
 	where[schema.Token]("tokens", "Organization"),
-	where[schema.RunnerCredential]("runner credentials", "Org"),
 	where[schema.Team]("teams", "Owner"),
 	where[schema.Team]("teams", "Organization"),
 	kept(where[schema.AuditLog]("audit logs", "Owner")),
@@ -449,9 +448,8 @@ func BuryOrg(ctx context.Context, db orm.DB, org *schema.Organization) error {
 }
 
 // ForgetCredentials removes the credentials bound to one account by its name — its
-// wallets, passkeys, tokens and the runner credentials it issued — the companion
-// to deleting the account. Left behind, each would sign in as the next account
-// given that name.
+// wallets, passkeys and tokens — the companion to deleting the account. Left
+// behind, each would sign in as the next account given that name.
 func ForgetCredentials(ctx context.Context, db orm.DB, owner, name string) error {
 	id := owner + "/" + name
 	var rows []deletable
@@ -475,13 +473,6 @@ func ForgetCredentials(ctx context.Context, db orm.DB, owner, name string) error
 	}
 	for _, tk := range tokens {
 		rows = append(rows, tk)
-	}
-	runners, err := orm.TypedQuery[schema.RunnerCredential](db).Filter("User=", id).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return err
-	}
-	for _, rc := range runners {
-		rows = append(rows, rc)
 	}
 	for _, r := range rows {
 		if err := r.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {
