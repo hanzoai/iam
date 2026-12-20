@@ -121,17 +121,19 @@ func TestUpdate_GatesLegacyClassicalAlgorithmSwitch(t *testing.T) {
 		t.Fatalf("cert algorithm mutated to %q after refused update", got.CryptoAlgorithm)
 	}
 
-	// Explicit opt-in allows switching to RS256.
-	if _, err := h.Update(ctx, &schema.Cert{
+	// An opt-in does not change a cert's algorithm either: a cert is made with it or not at all,
+	// so a row that publishes an ML-DSA-65 key never becomes one that publishes another kind.
+	_, err := h.Update(ctx, &schema.Cert{
 		Owner:           "admin",
 		Name:            "cert-pq-switch",
 		CryptoAlgorithm: "RS256",
 		LegacyInterop:   true,
-	}); err != nil {
-		t.Fatalf("Update to RS256 with LegacyInterop=true failed: %v", err)
+	})
+	if got := status(t, err); got != 400 {
+		t.Fatalf("Update to RS256 with LegacyInterop=true status = %d, want 400", got)
 	}
 	got := raw(t, h, "admin", "cert-pq-switch")
-	if got.CryptoAlgorithm != "RS256" || !got.LegacyInterop {
+	if got.CryptoAlgorithm != schema.AlgJOSEMLDSA65 || got.LegacyInterop {
 		t.Fatalf("after opt-in update: alg=%q legacyInterop=%v", got.CryptoAlgorithm, got.LegacyInterop)
 	}
 }
