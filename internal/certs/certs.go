@@ -207,7 +207,13 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	*cert = *in
 	cert.Model = model
 	if !strings.EqualFold(cert.Type, "SSL") && strings.TrimSpace(cert.CryptoAlgorithm) == "" {
-		cert.CryptoAlgorithm = schema.AlgMLDSA65
+		// The registered form: an AKP JWK that signs `ML-DSA-65`. A row that states
+		// another type keeps the first spelling's name, which goes with the classical certs.
+		if cert.Type == "" || cert.Type == schema.CertTypeJWK {
+			cert.Type, cert.CryptoAlgorithm = schema.CertTypeJWK, schema.AlgJOSEMLDSA65
+		} else {
+			cert.CryptoAlgorithm = schema.AlgMLDSA65
+		}
 	}
 	if cert.CreatedTime == "" {
 		cert.CreatedTime = time.Now().UTC().Format(time.RFC3339)

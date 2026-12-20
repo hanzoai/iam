@@ -1,7 +1,7 @@
 // Copyright 2026 Hanzo AI, Inc.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-package main
+package recert
 
 import (
 	"bytes"
@@ -11,13 +11,44 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
+	"path/filepath"
+
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
+
+func newDB(t *testing.T) orm.DB {
+	t.Helper()
+	db, err := store.Open("sqlite", filepath.Join(t.TempDir(), "recert.db"), "")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func seedOrg(t *testing.T, db orm.DB, name string) {
+	t.Helper()
+	row := orm.New[schema.Organization](db)
+	model := row.Model
+	row.Owner, row.Name = policy.AdminOrg, name
+	row.Model = model
+	row.SetId(policy.AdminOrg + "/" + name)
+	if err := row.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed org %s: %v", name, err)
+	}
+}
+
+// run is Run with the output captured.
+func run(db orm.DB, apply, reverse bool) (string, error) {
+	var out bytes.Buffer
+	err := Run(context.Background(), db, &out, apply, reverse)
+	return out.String(), err
+}
 
 // mount puts an ML-DSA-65 private JWK in the ring under a cert name, as the mounted
 // signing-key directory does for a serving pod.
@@ -77,31 +108,29 @@ func certOf(t *testing.T, db orm.DB, owner, name string) string {
 
 func recertRun(t *testing.T, db orm.DB, apply, reverse bool) string {
 	t.Helper()
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	// cert-lux has no twin in the fixture, so every forward run ends naming it.
-	if err := recertApplications(context.Background(), cmd, db, apply, reverse); err != nil && (reverse || !strings.Contains(err.Error(), "cannot sign ML-DSA-65")) {
+	out, err := run(db, apply, reverse)
+	// cert-lux has no twin in the fixture, so every forward run ends naming it, and a
+	// report ends saying what would move.
+	if err != nil && !strings.Contains(err.Error(), "cannot sign ML-DSA-65") && !strings.Contains(err.Error(), "would move") {
 		t.Fatalf("recert(apply=%v reverse=%v): %v", apply, reverse, err)
 	}
-	return out.String()
+	return out
 }
 
 func recertFixture(t *testing.T) orm.DB {
-	db := backfillDB(t)
+	db := newDB(t)
+	seedOrg(t, db, "admin")
 	seedCert(t, db, "admin", "cert-hanzo", "x509", "RS256", "JWT")
 	seedCert(t, db, "admin", "cert-hanzo-mldsa65", "MLDSA", "MLDSA65", "JWT")
 	seedCert(t, db, "admin", "cert-hanzo-pq", "jwk", "ML-DSA-65", "JWT")
 	mount(t, "cert-hanzo-pq")
 	seedCert(t, db, "admin", "cert-lux", "x509", "RS256", "JWT")
 	// No twin yet: applications on cert-lux stay where they are.
-	seedCert(t, db, "acme", "cert-acme", "jwk", "ML-DSA-65", schema.CertTenant)
 	seedApp(t, db, "admin", "hanzo-id", "cert-hanzo")
 	seedApp(t, db, "admin", "hanzo-ci", "cert-hanzo-mldsa65")
 	seedApp(t, db, "admin", "hanzo-new", "cert-hanzo-pq")
 	seedApp(t, db, "admin", "lux-id", "cert-lux")
 	seedApp(t, db, "hanzo", "dcr-client", "cert-hanzo")
-	seedAppIn(t, db, "acme", "acme", "acme-app", "cert-acme")
 	return db
 }
 
@@ -111,7 +140,7 @@ func TestRecertReportsAndWritesNothingByDefault(t *testing.T) {
 	if got := certOf(t, db, "admin", "hanzo-id"); got != "cert-hanzo" {
 		t.Fatalf("a dry run moved an application to %s", got)
 	}
-	for _, want := range []string{"would move 3 of 6", "--apply", "cert-hanzo -> cert-hanzo-pq", "cert-hanzo-mldsa65 -> cert-hanzo-pq"} {
+	for _, want := range []string{"would move 3 of 5", "--apply", "cert-hanzo -> cert-hanzo-pq", "cert-hanzo-mldsa65 -> cert-hanzo-pq"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -127,13 +156,12 @@ func TestRecertMovesEveryOwnerAndLeavesTheRest(t *testing.T) {
 		{"hanzo", "dcr-client", "cert-hanzo-pq"},
 		{"admin", "hanzo-new", "cert-hanzo-pq"},
 		{"admin", "lux-id", "cert-lux"},    // its twin does not exist
-		{"acme", "acme-app", "cert-acme"}, // the organization's own cert
 	} {
 		if got := certOf(t, db, c.owner, c.name); got != c.want {
 			t.Errorf("%s/%s signs with %s, want %s", c.owner, c.name, got, c.want)
 		}
 	}
-	if out := recertRun(t, db, true, false); !strings.Contains(out, "moved 0 of 6") {
+	if out := recertRun(t, db, true, false); !strings.Contains(out, "moved 0 of 5") {
 		t.Errorf("a second run must change nothing:\n%s", out)
 	}
 }
@@ -148,7 +176,6 @@ func TestRecertReverseRestoresTheClassicalCert(t *testing.T) {
 		{"hanzo", "dcr-client", "cert-hanzo"},
 		{"admin", "hanzo-new", "cert-hanzo"},
 		{"admin", "hanzo-ci", "cert-hanzo"},
-		{"acme", "acme-app", "cert-acme"},
 	} {
 		if got := certOf(t, db, c.owner, c.name); got != c.want {
 			t.Errorf("after reverse %s/%s signs with %s, want %s", c.owner, c.name, got, c.want)
@@ -159,20 +186,17 @@ func TestRecertReverseRestoresTheClassicalCert(t *testing.T) {
 // A run that leaves an application on a classical cert with no twin fails, and says which.
 func TestRecertFailsWhileAnApplicationHasNowhereToMove(t *testing.T) {
 	db := recertFixture(t)
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	err := recertApplications(context.Background(), cmd, db, true, false)
+	out, err := run(db, true, false)
 	if err == nil || !strings.Contains(err.Error(), "1 applications cannot sign ML-DSA-65") {
 		t.Fatalf("err = %v, want one stranded application", err)
 	}
-	if !strings.Contains(out.String(), "admin/lux-id  cert cert-lux:") {
-		t.Errorf("the report does not name the stranded application:\n%s", out.String())
+	if !strings.Contains(out, "admin/lux-id  cert cert-lux:") {
+		t.Errorf("the report does not name the stranded application:\n%s", out)
 	}
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
 	mount(t, "cert-lux-pq")
-	if err := recertApplications(context.Background(), cmd, db, true, false); err != nil {
-		t.Fatalf("with the twin present the run must succeed: %v", err)
+	if out, err := run(db, true, false); err != nil {
+		t.Fatalf("with the twin present the run must succeed: %v\n%s", err, out)
 	}
 	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux-pq" {
 		t.Fatalf("lux-id signs with %s", got)
@@ -183,18 +207,15 @@ func TestRecertFailsWhileAnApplicationHasNowhereToMove(t *testing.T) {
 func TestRecertRefusesATwinThatCannotSign(t *testing.T) {
 	db := recertFixture(t)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT") // row, no mounted key
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	err := recertApplications(context.Background(), cmd, db, true, false)
+	out, err := run(db, true, false)
 	if err == nil || !strings.Contains(err.Error(), "cannot sign ML-DSA-65") {
 		t.Fatalf("err = %v, want the run to fail", err)
 	}
 	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux" {
 		t.Fatalf("lux-id moved to %s, a twin with no key", got)
 	}
-	if !strings.Contains(out.String(), "admin/lux-id  cert cert-lux -> cert-lux-pq refused") {
-		t.Errorf("the report does not say the move was refused:\n%s", out.String())
+	if !strings.Contains(out, "admin/lux-id  cert cert-lux -> cert-lux-pq refused") {
+		t.Errorf("the report does not say the move was refused:\n%s", out)
 	}
 }
 
@@ -207,21 +228,18 @@ func TestRecertReadsEveryPage(t *testing.T) {
 	for i := 0; i < n; i++ {
 		seedApp(t, db, "bulk", fmt.Sprintf("client-%05d", i), "cert-hanzo")
 	}
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	if err := recertApplications(context.Background(), cmd, db, true, false); err != nil {
-		t.Fatalf("recert: %v\n%s", err, out.String())
+	if out, err := run(db, true, false); err != nil {
+		t.Fatalf("recert: %v\n%s", err, out)
 	}
 	for _, i := range []int{0, recertPage - 1, recertPage, 2 * recertPage, n - 1} {
 		if got := certOf(t, db, "bulk", fmt.Sprintf("client-%05d", i)); got != "cert-hanzo-pq" {
 			t.Errorf("client %d signs with %s", i, got)
 		}
 	}
-	if want := fmt.Sprintf("moved %d of %d", n+4, n+6); !strings.Contains(out.String(), want) {
-		t.Errorf("report lacks %q:\n%s", want, out.String())
+	if want := fmt.Sprintf("moved %d of %d", n+4, n+5); !strings.Contains(out, want) {
+		t.Errorf("report lacks %q:\n%s", want, out)
 	}
-	if out := recertRun(t, db, true, false); !strings.Contains(out, fmt.Sprintf("moved 0 of %d", n+6)) {
+	if out := recertRun(t, db, true, false); !strings.Contains(out, fmt.Sprintf("moved 0 of %d", n+5)) {
 		t.Errorf("a second run must change nothing and still see every row:\n%s", out)
 	}
 }
@@ -238,16 +256,13 @@ func TestRecertGateNamesEveryApplicationThatCannotSign(t *testing.T) {
 	seedApp(t, db, "admin", "no-cert", "")
 	seedApp(t, db, "admin", "wrong-case", "Cert-Hanzo-PQ")
 	seedApp(t, db, "admin", "unknown", "cert-nowhere")
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	err := recertApplications(context.Background(), cmd, db, true, false)
+	out, err := run(db, true, false)
 	if err == nil || !strings.Contains(err.Error(), "5 applications cannot sign ML-DSA-65") {
 		t.Fatalf("err = %v, want five applications named", err)
 	}
 	for _, want := range []string{"orga/first-spelling", "orgb/rs", "admin/no-cert", "admin/wrong-case", "admin/unknown"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("report does not name %s:\n%s", want, out.String())
+		if !strings.Contains(out, want) {
+			t.Errorf("report does not name %s:\n%s", want, out)
 		}
 	}
 	for _, ok := range []string{"hanzo-id", "lux-id"} {
@@ -264,18 +279,15 @@ func TestRecertDoesNotMoveAnOrganizationOntoItsOwnCertOfTheTwinsName(t *testing.
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
 	mount(t, "cert-lux-pq")
 	seedApp(t, db, "evil", "app", "cert-lux")
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	err := recertApplications(context.Background(), cmd, db, true, false)
+	out, err := run(db, true, false)
 	if err == nil {
-		t.Fatalf("the squatted move must fail the run:\n%s", out.String())
+		t.Fatalf("the squatted move must fail the run:\n%s", out)
 	}
 	if got := certOf(t, db, "evil", "app"); got != "cert-lux" {
 		t.Fatalf("the application moved to %s", got)
 	}
-	if !strings.Contains(out.String(), "evil/app  cert cert-lux -> cert-lux-pq refused") {
-		t.Errorf("the report does not say why:\n%s", out.String())
+	if !strings.Contains(out, "evil/app  cert cert-lux -> cert-lux-pq refused") {
+		t.Errorf("the report does not say why:\n%s", out)
 	}
 }
 
@@ -301,16 +313,61 @@ func TestRecertRefusesATwinWhoseKeyIsNotTheOneItPublishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mount(t, "cert-lux-pq")
-	cmd := &cobra.Command{}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	if err := recertApplications(context.Background(), cmd, db, true, false); err == nil {
-		t.Fatalf("the run must fail:\n%s", out.String())
+	out, err := run(db, true, false)
+	if err == nil {
+		t.Fatalf("the run must fail:\n%s", out)
 	}
 	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux" {
 		t.Fatalf("lux-id moved to %s", got)
 	}
-	if !strings.Contains(out.String(), "is not the key the cert publishes") {
-		t.Errorf("the report does not say why:\n%s", out.String())
+	if !strings.Contains(out, "is not the key the cert publishes") {
+		t.Errorf("the report does not say why:\n%s", out)
+	}
+}
+
+// A pass over nothing reads as a pass, so a store with no admin organization or no
+// application is refused.
+func TestRecertRefusesAStoreThatIsNotTheIdentityStore(t *testing.T) {
+	empty := newDB(t)
+	if out, err := run(empty, false, false); err == nil || !strings.Contains(err.Error(), "no admin organization") {
+		t.Fatalf("an empty store: err = %v\n%s", err, out)
+	}
+	noApps := newDB(t)
+	seedOrg(t, noApps, "admin")
+	if out, err := run(noApps, false, false); err == nil || !strings.Contains(err.Error(), "no applications") {
+		t.Fatalf("a store with no application: err = %v\n%s", err, out)
+	}
+}
+
+// A report that has moves to make is not a pass: only a store with nothing left to do is.
+func TestRecertReportFailsWhileAnApplicationWouldMove(t *testing.T) {
+	db := recertFixture(t)
+	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
+	mount(t, "cert-lux-pq")
+	out, err := run(db, false, false)
+	if err == nil || !strings.Contains(err.Error(), "would move") {
+		t.Fatalf("a report with moves pending must fail: err = %v\n%s", err, out)
+	}
+	if out, err := run(db, true, false); err != nil {
+		t.Fatalf("apply: %v\n%s", err, out)
+	}
+	if out, err := run(db, false, false); err != nil {
+		t.Fatalf("with nothing left to move and everything signing the report passes: %v\n%s", err, out)
+	}
+}
+
+// An organization's own application is asked everything the token endpoint asks: its
+// cert row is not enough without the organization, the issuer and the vault key.
+func TestRecertAsksATenantApplicationWhatTheTokenEndpointAsks(t *testing.T) {
+	db := recertFixture(t)
+	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
+	mount(t, "cert-lux-pq")
+	// acme/acme-app names an ML-DSA-65 tenant cert, but this process has no vault,
+	// no organization row and no issuer for it.
+	seedCert(t, db, "acme", "cert-acme", "jwk", "ML-DSA-65", schema.CertTenant)
+	seedAppIn(t, db, "acme", "acme", "acme-app", "cert-acme")
+	out, err := run(db, false, false)
+	if err == nil || !strings.Contains(out, "acme/acme-app") {
+		t.Fatalf("a tenant application the process cannot sign for must be named: err = %v\n%s", err, out)
 	}
 }

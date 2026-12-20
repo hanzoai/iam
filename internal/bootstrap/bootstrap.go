@@ -36,6 +36,7 @@ import (
 
 	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/oidc"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -315,7 +316,10 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			if in.Scopes != nil {
 				existing.Scopes = scopeItems(*in.Scopes)
 			}
-			if in.Cert != "" {
+			if in.Cert != "" && in.Cert != existing.Cert {
+				if bad := certMove(ctx, db, existing, in.Cert); bad != nil {
+					return bad, nil
+				}
 				existing.Cert = in.Cert
 			}
 			if in.IsShared != nil {
@@ -685,6 +689,28 @@ func resolveSecret(public bool, requested string, hasExisting bool, existing str
 	default:
 		return randomSecret()
 	}
+}
+
+// certMove refuses the document that would change the cert of an application that signs
+// today to one it could not sign with, or to one that is not ML-DSA-65 when it signs
+// ML-DSA-65 now. A document is re-asserted on a schedule: it must not undo `iam recert`,
+// and it must not name a cert whose key this process does not hold, which would turn
+// every token of that application into a 500 and the next restart into a refusal to boot.
+// An application that does not sign now has nothing to protect and takes the document.
+func certMove(ctx context.Context, db orm.DB, app *schema.Application, to string) *reply {
+	planned := *app
+	planned.Cert = to
+	if oidc.Signs(ctx, db, app) == nil {
+		if err := oidc.Signs(ctx, db, &planned); err != nil {
+			return refuse(409, fmt.Sprintf("application %q signs under %q and would not under %q: %v", app.Name, app.Cert, to, err))
+		}
+	}
+	if oidc.SignsPQ(ctx, db, app) == nil {
+		if err := oidc.SignsPQ(ctx, db, &planned); err != nil {
+			return refuse(409, fmt.Sprintf("application %q signs ML-DSA-65 under %q and would not under %q: %v", app.Name, app.Cert, to, err))
+		}
+	}
+	return nil
 }
 
 // resolveCert decides the signing cert a NEW application is created with. Same

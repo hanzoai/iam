@@ -12,7 +12,7 @@ import (
 )
 
 // Creating a signing cert without specifying CryptoAlgorithm MUST default to
-// post-quantum MLDSA65 (FIPS 204).
+// post-quantum ML-DSA-65 (FIPS 204), as the registered JOSE form.
 func TestCreate_DefaultsToMLDSA65(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
@@ -24,12 +24,12 @@ func TestCreate_DefaultsToMLDSA65(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create with empty CryptoAlgorithm: %v", err)
 	}
-	if got.CryptoAlgorithm != schema.AlgMLDSA65 {
-		t.Fatalf("CryptoAlgorithm = %q, want %q", got.CryptoAlgorithm, schema.AlgMLDSA65)
+	if got.CryptoAlgorithm != schema.AlgJOSEMLDSA65 || got.Type != schema.CertTypeJWK {
+		t.Fatalf("CryptoAlgorithm = %q, Type = %q, want %q, %q", got.CryptoAlgorithm, got.Type, schema.AlgJOSEMLDSA65, schema.CertTypeJWK)
 	}
 	persisted := raw(t, h, "admin", "cert-default-pq")
-	if persisted.CryptoAlgorithm != schema.AlgMLDSA65 {
-		t.Fatalf("persisted CryptoAlgorithm = %q, want %q", persisted.CryptoAlgorithm, schema.AlgMLDSA65)
+	if persisted.CryptoAlgorithm != schema.AlgJOSEMLDSA65 || !persisted.JOSE() {
+		t.Fatalf("persisted CryptoAlgorithm = %q, want %q", persisted.CryptoAlgorithm, schema.AlgJOSEMLDSA65)
 	}
 	if persisted.LegacyInterop {
 		t.Fatal("default PQ cert must have LegacyInterop = false")
@@ -116,8 +116,8 @@ func TestUpdate_GatesLegacyClassicalAlgorithmSwitch(t *testing.T) {
 		}
 	}
 
-	// Cert remains MLDSA65 after refused updates.
-	if got := raw(t, h, "admin", "cert-pq-switch"); got.CryptoAlgorithm != schema.AlgMLDSA65 {
+	// Cert remains ML-DSA-65 after refused updates.
+	if got := raw(t, h, "admin", "cert-pq-switch"); got.CryptoAlgorithm != schema.AlgJOSEMLDSA65 {
 		t.Fatalf("cert algorithm mutated to %q after refused update", got.CryptoAlgorithm)
 	}
 

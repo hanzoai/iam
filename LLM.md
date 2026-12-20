@@ -1246,22 +1246,32 @@ applications it declares, a registered client keeps the default of its day. `iam
 place the name moves: every application naming a platform cert that is not ML-DSA-65 (`cert-hanzo`,
 `cert-hanzo-mldsa65`) moves to its twin (`cert-hanzo-pq`), in every org. It reports by default,
 `--apply` writes one row at a time, a second run reports zero, `--reverse` moves back while the
-classical cert still exists. Run it in the serving image with the signing keys mounted: a move is
-made only when the application would then sign ML-DSA-65 with a key this process holds, and every
-application, moved or not, is asked that question. A run fails, naming each, while any application
-cannot: no cert, an unknown cert, a classical cert with no twin, a twin with no mounted key, an
-organization's own cert that is not ML-DSA-65, or a move onto an organization's own cert of the
-twin's name. Applications are read a page at a time in key order. A serving pod reads an application
-from its cache for up to two minutes after a write. A new tenant cert is an ML-DSA-65 AKP JWK held in
-the Vault, and RS256 is no longer an algorithm a tenant cert can be created with; one made before is
-the first spelling or RS256 and the organization replaces it.
+classical cert still exists. `pkg/recert` is the whole of it, run by `iam recert` against a store that
+must exist and by a host that embeds IAM (cloud) in its own binary against the store it serves: where
+the signing keys, the tenant key vault and the issuer settings are. A move is made only when the
+application would then sign ML-DSA-65 with a key this process holds and the cert row publishes, and
+every application, moved or not, is asked what the token endpoint asks. A run fails, naming each, while
+any application cannot: no cert, an unknown cert, a classical cert with no twin, a twin with no mounted
+key or a key that is not the one the row publishes, an organization's cert that is not ML-DSA-65 or whose
+vault key, organization row or issuer is missing here, or a move onto an organization's own cert of
+the twin's name. A store with no admin organization or no application is refused. A report fails while
+any application would move: `iam recert` exiting zero means nothing is left to move and everything
+signs, which is the check before the classical certs are deleted. Applications are read a page at a
+time in key order. A serving pod reads an application from its cache for up to two minutes after a
+write. The provision upsert refuses a document that would take an application that signs onto a cert
+it cannot sign with, or off ML-DSA-65, so the hourly converge cannot undo recert. A new tenant cert is
+an ML-DSA-65 AKP JWK held in the Vault, and RS256 is no longer an algorithm a tenant cert can be created
+with; one made before is the first spelling or RS256 and the organization replaces it.
 
 Order of the cutover: the keys are generated into KMS and mounted; the image that reads the JWK form
-is deployed everywhere hanzo.id and the issuer run; then the `-pq` rows are merged (an image that
-cannot read the form refuses to boot over a row that carries one, so unmount the `-pq` keys before
-any rollback to an older image, and never roll back after `iam recert --apply`); then `iam recert`.
-Run it again before the classical certs are deleted: an application registered since has the default
-of its day.
+is deployed everywhere hanzo.id and the issuer run, every pod on it; then the `-pq` rows are merged
+(an image that cannot read the form refuses to boot over a row that carries one, so unmount the `-pq`
+keys before any rollback to an older image); then the applications document that names `-pq` certs;
+then `iam recert`, which finds what the document did not name. The document goes before recert: an
+applications document that still names the classical certs is refused by the upsert for an application
+recert moved, but an application it did not move takes it. Never roll back after `iam recert --apply`
+without reverting the applications document too. Run recert again before the classical certs are
+deleted: an application registered since the last run has the default of its day.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)
 
