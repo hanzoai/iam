@@ -47,5 +47,19 @@ func SignsPQ(ctx context.Context, db orm.DB, app *schema.Application) error {
 	if s.alg != algJOSE {
 		return fmt.Errorf("cert %s signs %s, not ML-DSA-65", descSafe(app.Cert), s.alg)
 	}
+	return halvesAgree(ctx, db, app)
+}
+
+// halvesAgree is the boot check for one application's cert: the key held for it is the
+// key its row publishes. A pod that restarts over a pair that disagrees refuses to boot,
+// and a pod that does not restart signs tokens no verifier can check.
+func halvesAgree(ctx context.Context, db orm.DB, app *schema.Application) error {
+	cert, err := store.GetSigningCert(ctx, db, app.Cert)
+	if err != nil || cert == nil {
+		return err
+	}
+	if agree, err := SigningHalvesAgree(cert); err != nil || !agree {
+		return fmt.Errorf("the key held for cert %s is not the key the cert publishes", descSafe(app.Cert))
+	}
 	return nil
 }
