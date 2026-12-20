@@ -1285,12 +1285,19 @@ Order of the cutover:
    owner is neither `admin` nor `built-in` and whose cert, with `-pq` added, is not `cert-<owner>-pq`: the
    signer refuses it (`entitled`), and recert names it. PUT each to its own organization's twin, and only
    once that twin is pinned and its key mounted, or the application answers 500 until it is. The universe
-   declares two: `hanzo/hanzo-finance` to `cert-hanzo-pq` and `karma/karma-style` to `cert-karma-pq`. An
+   declares two: `hanzo/hanzo-finance` to `cert-hanzo-pq` and `karma/karma-style` to `cert-karma-pq`;
+   the live store has a second, `karma/karma-cloud`, that only the query finds. An
    organization's application is never moved under `admin` to get past this: an `admin` application is a
    platform application, and its tokens pass the platform-only check (`oidc.PlatformBearer`). (ii) The
    applications document that names `-pq` certs. (iii) `iam recert --apply`, which finds what the document
    did not name. The document goes before recert: a document that still names the classical certs is
    refused by the upsert for an application recert moved, but an application it did not move takes it.
+   An organization's application that names the organization's own tenant cert (`scope` `tenant`)
+   is not moved by recert. If that cert is not ML-DSA-65 (a tenant cert made before IAM generated
+   them so), recert lists the application as unable to sign ML-DSA-65 and the gate stays red until the
+   organization creates a new tenant cert (the Create route generates an ML-DSA-65 pair, and a
+   tenant cert is immutable, so under a new name), points the application at it, and deletes the old
+   one.
    Every portal session, one-time code and sign-out seal made before dies at this step, because the session
    key is derived from the cert that signs for the admin application: one sign-in for every person, once.
 4. Wait for the caches (two minutes for an application, the JWKS cache of the slowest verifier, and an hour
@@ -1307,7 +1314,8 @@ Order of the cutover:
    signing-key mount first, then `DELETE /v1/iam/certs/admin/<name>` as a SuperAdmin for each platform
    cert that is not ML-DSA-65 (`GET /v1/iam/certs` lists them: `cert-admin`, `cert-built-in`,
    `cert-hanzo`, `cert-zoo`, `cert-lux`, `cert-pars`, `cert-adnexus`, `cert-bootnode`,
-   `cert-delegation`, and every `cert-*-mldsa65`, the first spelling). The delete is soft and any later
+   `cert-iam`, `cert-superuser`, `cert-delegation`, the `cert-hanzo` an organization named `hanzo`
+   owns, and every `cert-*-mldsa65`, the first spelling). The delete is soft and any later
    write to the row (a seed on a boot, a universe rolled back, `iam copy` from an older store) brings it
    back; a row with no key behind it signs nothing, which is why the keys go first. A delete is refused
    while an application names the cert, and it must not be done while any consumer of the Go SDK
