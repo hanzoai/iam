@@ -151,9 +151,12 @@ func addToken(db orm.DB) zip.TypedHandler[schema.Token, tokenResult] {
 		// UserCode answer the authorization-code redemption and the device approval
 		// (GetTokenByCode, GetTokenByUserCode), each an unscoped lookup by that one
 		// value. All four are derived from something this server minted — a chosen
-		// code is a chosen grant — so a create carries none of them.
+		// code is a chosen grant — so a create carries none of them. Nor does it carry
+		// a Minter: that names the owner whose runner credential a row is, and only the
+		// runner mint (internal/oidc runner.go) files one.
 		t.AccessTokenHash, t.RefreshTokenHash = "", ""
 		t.Code, t.UserCode = "", ""
+		t.Minter = ""
 		t.SetId(tokenId(in.Owner, in.Name))
 		if err := t.CreateCtx(ctx); err != nil {
 			return nil, zip.ErrInternal(err.Error())
@@ -192,14 +195,17 @@ func updateToken(db orm.DB) zip.TypedHandler[schema.Token, tokenMutation] {
 		// credential is resolved by is the server's, not the caller's: carry the
 		// stored values so an update can never set one — the two hashes a bearer or
 		// refresh resolves by, and the code an authorization-code redemption and a
-		// device approval resolve by.
+		// device approval resolve by. So is the Minter: the runner mint files it, and
+		// an update neither sets nor clears it.
 		storedAccessHash, storedRefreshHash := t.AccessTokenHash, t.RefreshTokenHash
 		storedCode, storedUserCode := t.Code, t.UserCode
+		storedMinter := t.Minter
 		model := t.Model
 		*t = *in
 		t.Model = model
 		t.AccessTokenHash, t.RefreshTokenHash = storedAccessHash, storedRefreshHash
 		t.Code, t.UserCode = storedCode, storedUserCode
+		t.Minter = storedMinter
 		if err := t.UpdateCtx(ctx); err != nil {
 			return nil, zip.ErrInternal(err.Error())
 		}

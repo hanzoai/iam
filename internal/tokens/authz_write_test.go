@@ -166,3 +166,58 @@ func TestUpdate_cannotSetTheCode(t *testing.T) {
 		t.Fatalf("update changed the codes to %q/%q, want the stored values", out.Token.Code, out.Token.UserCode)
 	}
 }
+
+// Minter names the owner whose runner credential a row is, and every exchange of
+// that credential asks it again (internal/oidc runner.go). Only the runner mint
+// files one, so a create carries none.
+func TestAdd_ignoresCallerSuppliedMinter(t *testing.T) {
+	db := openDB(t)
+	out, err := addToken(db)(hanzoAdmin(), &schema.Token{
+		Owner: "acme", Name: "grant", User: "acme/alice",
+		Minter: "acme/boss", Scope: "openid",
+	})
+	if err != nil {
+		t.Fatalf("recording an own-tenant token: %v", err)
+	}
+	if out.Token.Minter != "" {
+		t.Fatalf("caller minter survived: %q", out.Token.Minter)
+	}
+	stored, err := orm.Get[schema.Token](db, "acme/grant")
+	if err != nil {
+		t.Fatalf("load stored: %v", err)
+	}
+	if stored.Minter != "" {
+		t.Fatalf("stored row carries a caller minter: %q", stored.Minter)
+	}
+}
+
+// An update neither sets the stored minter to a chosen account nor clears the one
+// the runner mint filed.
+func TestUpdate_keepsTheStoredMinter(t *testing.T) {
+	db := openDB(t)
+	tok := orm.New[schema.Token](db)
+	tok.Owner, tok.Name, tok.User, tok.Minter = "acme", "runner", "acme/alice", "acme/boss"
+	tok.SetId(tokenId("acme", "runner"))
+	if err := tok.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, chosen := range []string{"acme/mallory", ""} {
+		out, err := updateToken(db)(hanzoAdmin(), &schema.Token{
+			Owner: "acme", Name: "runner", User: "acme/alice",
+			Minter: chosen, Scope: "openid",
+		})
+		if err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		if out.Token.Minter != "acme/boss" {
+			t.Fatalf("update with minter %q changed it to %q, want the stored acme/boss", chosen, out.Token.Minter)
+		}
+		stored, err := orm.Get[schema.Token](db, "acme/runner")
+		if err != nil {
+			t.Fatalf("load stored: %v", err)
+		}
+		if stored.Minter != "acme/boss" {
+			t.Fatalf("update with minter %q left %q stored, want acme/boss", chosen, stored.Minter)
+		}
+	}
+}

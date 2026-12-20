@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -710,9 +711,17 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	var ttl time.Duration
 	if runner {
 		scope = runnerScope
+		var owns bool
+		if owns, err = runnerMinterOwns(ctx, db, row, sa.Owner); err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		if !owns {
+			recordRunner(c, db, schema.ActionRunnerToken, cmp.Or(row.Minter, sa.Owner+"/"+sa.Name), sa, claims.Subject, http.StatusForbidden)
+			return tokenError(c, 400, "invalid_grant", "the credential is no longer valid")
+		}
 		access, ttl, err = runnerAccess(ctx, db, app, sa, claims.Subject, iss, originOf(c), now)
 		if err == nil {
-			recordRunner(c, db, schema.ActionRunnerToken, sa.Owner+"/"+sa.Name, sa, claims.Subject)
+			recordRunner(c, db, schema.ActionRunnerToken, sa.Owner+"/"+sa.Name, sa, claims.Subject, http.StatusOK)
 		}
 	} else {
 		access, ttl, err = agentAccess(ctx, db, app, sa, scope, iss, originOf(c), now)
