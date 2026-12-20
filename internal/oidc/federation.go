@@ -607,6 +607,7 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 // resume page has no destination to name and must not be given one.
 func federationChallenge(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *schema.User, p fedResumeParams, org *schema.Organization, strongOnly, hasPasskey bool, now time.Time) error {
 	allow := deliver(c, db, user, allowListFor(user, org, "", strongOnly, hasPasskey), now)
+	allow = appendEmailOption(user, org, allow)
 	if len(allow) == 0 && !recoveryOnly(user, errUnsent) {
 		return fedErrorRedirect(c, st, "access_denied", "your second factor could not be sent")
 	}

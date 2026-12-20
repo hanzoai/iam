@@ -426,6 +426,126 @@ func TestMandatory2FA_ROPCRefusedM2MAndRegularOrgsUnaffected(t *testing.T) {
 	}
 }
 
+// TestMandatory2FA_GoogleSocialOffersOnDemandEmailConfirmation verifies that:
+//   1. A hanzo user enrolled in mandatory 2FA (TOTP/SMS) signing in with Google
+//      (social) is offered their verified email as an on-demand 2FA option via
+//      GET /v1/iam/mfa/challenge without sending an unsolicited email up front,
+//      can request an email confirmation code via POST /v1/iam/mfa/send, and
+//      completes federated login with that code.
+//   2. Signing in via email link/code still strictly excludes email from NextMfa
+//      so email cannot serve as its own second factor.
+func TestMandatory2FA_GoogleSocialOffersOnDemandEmailConfirmation(t *testing.T) {
+	unsetEnv(t, factor.EnvRequire2FAOrgs)
+	app, db := newServer(t)
+	f := &fakeSender{}
+	bindSender(t, f)
+	seedApp(t, db, appOpts{clientID: "webapp", secret: "s3cret", redirectURIs: []string{testRedirect}, codeSignin: true})
+
+	// Enrolled TOTP user in mandatory-2FA org with verified email.
+	_ = enrolled(t, db, "antje", "pw")
+	u := userRow(t, db, "antje")
+	u.Email = "a@hanzo.ai"
+	u.EmailVerified = true
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newMockOIDC(t, fedGoogleCID)
+	m.email = "a@hanzo.ai"
+	seedOIDCProvider(t, db, "webapp", m)
+
+	// 1. Google login redirects to /login/mfa without sending unsolicited mail.
+	q, cookie := beginAuthorize(t, app, "webapp", fedProvGoogle)
+	m.mu.Lock()
+	m.nonce = q.Get("nonce")
+	m.mu.Unlock()
+
+	resp := callback(t, app, q.Get("state"), "idp-code-email-2fa", cookie)
+	if loc := resp.Header.Get("Location"); !strings.HasSuffix(loc, PathMfaVerify) {
+		t.Fatalf("Google login redirect = %q, want suffix %q", loc, PathMfaVerify)
+	}
+	if len(f.sent) != 0 {
+		t.Fatalf("expected 0 unsolicited messages for TOTP-preferred user, got %+v", f.sent)
+	}
+	cid := challengeOf(t, resp)
+
+	// 2. GET /v1/iam/mfa/challenge lists both app and email (email unsent).
+	chReq := jsonReq("GET", PathMfaChallenge, nil)
+	chReq.Header.Set("Cookie", challengeCookie+"="+cid)
+	_, chBody := do(t, app, chReq)
+	cm := decode(t, chBody)
+	if cm["status"] != "ok" {
+		t.Fatalf("GET %s failed: %#v", PathMfaChallenge, cm)
+	}
+	dataMap, _ := cm["data"].(map[string]any)
+	rawFactors, _ := dataMap["factors"].([]any)
+	sawApp, sawEmail := false, false
+	for _, rf := range rawFactors {
+		fm, _ := rf.(map[string]any)
+		switch fm["mfaType"] {
+		case factor.App:
+			sawApp = true
+		case factor.Email:
+			sawEmail = true
+			if fm["sent"] == true {
+				t.Fatalf("email factor should be on-demand (sent=false), got %#v", fm)
+			}
+		}
+	}
+	if !sawApp || !sawEmail {
+		t.Fatalf("expected both app and email offered after social login, got %#v", rawFactors)
+	}
+
+	// 3. POST /v1/iam/mfa/send {mfaType: "email"} delivers confirmation code to a@hanzo.ai.
+	sendReq := jsonReq("POST", PathMfaSend, map[string]string{"mfaType": factor.Email})
+	sendReq.Header.Set("Cookie", challengeCookie+"="+cid)
+	_, sendBody := do(t, app, sendReq)
+	if sm := decode(t, sendBody); sm["status"] != "ok" {
+		t.Fatalf("POST %s email failed: %#v", PathMfaSend, sm)
+	}
+	if len(f.sent) != 1 || f.sent[0].Channel != otp.Email || f.sent[0].To != "a@hanzo.ai" {
+		t.Fatalf("expected 1 confirmation email to a@hanzo.ai, got %+v", f.sent)
+	}
+	emailCode := codeIn(t, f.sent[0].Body)
+
+	// 4. Answering /v1/iam/oauth/federation/mfa with the email confirmation code succeeds!
+	finReq := jsonReq("POST", PathFederationMfa, map[string]string{
+		"mfaType": factor.Email, "passcode": emailCode,
+	})
+	finReq.Header.Set("Cookie", challengeCookie+"="+cid)
+	_, finBody := do(t, app, finReq)
+	fm := decode(t, finBody)
+	if fm["status"] != "ok" {
+		t.Fatalf("Google+email 2FA resume failed: %#v", fm)
+	}
+	rurl, _ := fm["data"].(string)
+	cb, _ := url.Parse(rurl)
+	if !strings.HasPrefix(rurl, testRedirect) || cb.Query().Get("code") == "" {
+		t.Fatalf("expected RP redirect with code, got %q", rurl)
+	}
+
+	// 5. Email-link/email-code sign-in MUST still exclude email from NextMfa.
+	age(t, db, time.Minute)
+	if err := otp.Issue(context.Background(), db, "hanzo", "a@hanzo.ai", "", userRow(t, db, "antje"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, elBody := do(t, app, jsonReq("POST", PathLogin, map[string]string{
+		"organization": "hanzo", "username": "a@hanzo.ai", "code": f.newest(t),
+		"type": "code", "clientId": "webapp", "redirectUri": testRedirect,
+	}))
+	elm := decode(t, elBody)
+	if elm["status"] != "ok" || elm["data"] != NextMfa {
+		t.Fatalf("email-link login = %#v, want NextMfa", elm)
+	}
+	if offered, ok := elm["data2"].([]any); ok {
+		for _, item := range offered {
+			if im, _ := item.(map[string]any); im["mfaType"] == factor.Email {
+				t.Fatalf("email-link login must never offer email as its own second factor: %#v", offered)
+			}
+		}
+	}
+}
+
 func mintTestSessionCookie(t *testing.T, db orm.DB, owner, name, appName string) string {
 	t.Helper()
 	// Use a temporary fiber app just to mint a real signed session cookie.

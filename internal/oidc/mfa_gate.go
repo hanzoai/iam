@@ -144,6 +144,9 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 	// leaving it to a client that would have to name a destination — is what makes the
 	// send key and the verify key the same value: both are factor.Destination.
 	allow = deliver(c, db, user, allow, now)
+	if verificationType != factor.Email {
+		allow = appendEmailOption(user, org, allow)
+	}
 	if len(allow) == 0 {
 		if recoveryOnly(user, errUnsent) {
 			return true, holdFor(c, db, user, verificationType, nil, false, now)
@@ -151,6 +154,41 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 		return true, httpx.Err(c, errUnsent.Error())
 	}
 	return true, holdFor(c, db, user, verificationType, allow, false, now)
+}
+
+// appendEmailOption adds the account's confirmed email as an on-demand second-factor
+// confirmation option when the sign-in has NOT already used email as its first factor
+// and at least one other factor is already on offer (so mandatory strong-2FA enrollment
+// is still enforced by RequiredFactors, and unsolicited emails are not sent unless the
+// user explicitly selects Email on the two-step verification screen).
+func appendEmailOption(user *schema.User, org *schema.Organization, allow []*schema.MfaProps) []*schema.MfaProps {
+	if user == nil || len(allow) == 0 || !otp.DeliveryConfigured() {
+		return allow
+	}
+	if !(user.EmailVerified || user.MfaEmailEnabled) {
+		return allow
+	}
+	dest := factor.Destination(user, factor.Email)
+	if dest == "" || factor.Hidden(org, user, factor.Email) {
+		return allow
+	}
+	for _, p := range allow {
+		if p.MfaType == factor.Email {
+			return allow
+		}
+	}
+	hours := 0
+	if org != nil {
+		hours = org.MfaRememberInHours
+	}
+	return append(allow, &schema.MfaProps{
+		MfaType:            factor.Email,
+		Enabled:            true,
+		IsPreferred:        false,
+		MfaRememberInHours: hours,
+		Sent:               false,
+		Destination:        mask(factor.Email, dest),
+	})
 }
 
 // holdFor parks a sign-in until one of allow answers it. enroll marks one that leads to
