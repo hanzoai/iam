@@ -93,6 +93,11 @@ const (
 	// The row names the service account that asked, so the trail reads the same
 	// whether a credential came from a stored secret or from the cluster.
 	ActionWorkloadToken = "workload-token"
+
+	// An organization's runner signing in to the Factory with its credential
+	// (internal/oidc runner.go): filed under the org, User the runner's account,
+	// Object its name, Response the registration, ClientIp where it came from.
+	ActionRunnerToken = "runner-token"
 	// Invitations: an email sent about one, an account joining an org through one,
 	// and the refused attempts to use one — by a signed-in account, and at signup.
 	// They are the ledger the send quotas and the attempt limits count, which is
@@ -156,7 +161,7 @@ func PlatformWritten(action string) bool {
 	switch action {
 	case ActionConsentTraining, ActionIssueUserToken, ActionMintUserKeys,
 		ActionRevokeUserKeys, ActionTokenExchange, ActionAs,
-		ActionAssumeOrg, ActionReleaseOrg, ActionListOrgs, ActionSuperAdmin, ActionSuperAdminToken, ActionWorkloadToken,
+		ActionAssumeOrg, ActionReleaseOrg, ActionListOrgs, ActionSuperAdmin, ActionSuperAdminToken, ActionWorkloadToken, ActionRunnerToken,
 		ActionInviteSend, ActionInviteAccept, ActionInviteRefused, ActionInviteSignupRefused,
 		ActionInviteCodeSent, ActionMembershipGrant, ActionMembershipRevoke, ActionImpersonate,
 		ActionDelegate, ActionAddress, ActionWalletSignup, ActionFederationLink, ActionRegisterClient,

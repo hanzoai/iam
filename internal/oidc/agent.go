@@ -711,6 +711,9 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if runner {
 		scope = runnerScope
 		access, ttl, err = runnerAccess(ctx, db, app, sa, claims.Subject, iss, originOf(c), now)
+		if err == nil {
+			recordRunner(c, db, schema.ActionRunnerToken, sa.Owner+"/"+sa.Name, sa, claims.Subject)
+		}
 	} else {
 		access, ttl, err = agentAccess(ctx, db, app, sa, scope, iss, originOf(c), now)
 	}

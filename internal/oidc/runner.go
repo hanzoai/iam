@@ -57,8 +57,16 @@ const (
 )
 
 // runnerClient is the application runner credentials are issued through
-// (IAM_RUNNER_CLIENT): the Factory's own client. Unset, none are.
-func runnerClient() string { return strings.TrimSpace(os.Getenv(envRunnerClient)) }
+// (IAM_RUNNER_CLIENT): the Factory's own client. Unset, none are; and none are where it
+// is the application agents register through (IAM_AGENT_CLIENT), which one application
+// cannot be: an agent's exchange would be taken for a runner's.
+func runnerClient() string {
+	client := strings.TrimSpace(os.Getenv(envRunnerClient))
+	if conf, _ := agentSettings(); conf.client == client {
+		return ""
+	}
+	return client
+}
 
 // runnerApp is that application, or nil when there is none that may issue them: the
 // platform registry owns it (policy.IsSigningOwner), it declares the jwt-bearer grant,
@@ -112,8 +120,8 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 		if _, err := schema.Username(handle); err != nil {
 			return tokenError(c, 400, "invalid_request", "organization is too long to hold a runner account")
 		}
-		if policy.IsReservedOrg(org) || !mayAdminister(caller, org) {
-			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of a tenant organization")
+		if policy.IsPlatformOrg(org) || caller.Owner != org || !caller.IsAdmin {
+			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of its own tenant organization")
 		}
 
 		app, err := runnerApp(ctx, db)
@@ -186,18 +194,7 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 		if created {
 			action = schema.ActionServiceAccountCreate
 		}
-		store.Record(ctx, db, &schema.AuditLog{
-			Owner:        org,
-			Organization: org,
-			User:         caller.Owner + "/" + caller.Name,
-			ClientIp:     httpx.ClientIP(c),
-			Action:       action,
-			Object:       sa.Name,
-			Response:     regID,
-			Method:       c.Method(),
-			RequestUri:   PathRunnerCredential,
-			StatusCode:   http.StatusOK,
-		})
+		recordRunner(c, db, action, caller.Owner+"/"+caller.Name, sa, regID)
 		return c.JSON(200, map[string]string{
 			"credential": assertion,
 			"expires":    until.UTC().Format(time.RFC3339),
@@ -211,7 +208,25 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 // `<org>-runner` of a tenant. An agent's account is never one, whichever application
 // its registration names.
 func isRunnerAccount(sa *schema.User) bool {
-	return sa.Name == sa.Owner+"-"+runnerAccount && !policy.IsReservedOrg(sa.Owner)
+	return sa.Name == sa.Owner+"-"+runnerAccount && !policy.IsPlatformOrg(sa.Owner)
+}
+
+// recordRunner files what was done to a runner credential under its organization: user
+// the administrator who minted it, or the account itself when it signed in; the
+// registration the credential is.
+func recordRunner(c *zip.Ctx, db orm.DB, action, user string, sa *schema.User, regID string) {
+	store.Record(c.Context(), db, &schema.AuditLog{
+		Owner:        sa.Owner,
+		Organization: sa.Owner,
+		User:         user,
+		ClientIp:     httpx.ClientIP(c),
+		Action:       action,
+		Object:       sa.Name,
+		Response:     regID,
+		Method:       c.Method(),
+		RequestUri:   c.Path(),
+		StatusCode:   http.StatusOK,
+	})
 }
 
 // runnerAccess mints the access token the exchange of registration regID yields: the

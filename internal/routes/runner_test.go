@@ -36,12 +36,12 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 		t.Fatalf("seed the Factory's application: %v", err)
 	}
 
-	// hanzo/boss, an administrator of hanzo, mints the credential at the mounted route.
-	status, body := h.write(t, h.token(t, "hanzo/boss"), "POST", "/v1/iam/service-accounts/runner", `{"organization":"hanzo"}`, "")
+	// orgb/bob, an administrator of orgb, mints the credential at the mounted route.
+	status, body := h.write(t, h.token(t, "orgb/bob"), "POST", "/v1/iam/service-accounts/runner", `{"organization":"orgb"}`, "")
 	var minted struct {
 		Credential, Subject string
 	}
-	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || minted.Subject != "hanzo/hanzo-runner" {
+	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || minted.Subject != "orgb/orgb-runner" {
 		t.Fatalf("mint: %d %.200s", status, body)
 	}
 
@@ -59,41 +59,41 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 	}
 	runner := tok.AccessToken
 
-	// Every route an administrator of hanzo reaches refuses it: the Guard answers 401
+	// Every route an administrator of orgb reaches refuses it: the Guard answers 401
 	// before any handler reads who it is, and the mint answers 401 to it too.
 	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/v1/iam/users?owner=hanzo", ""},
-		{"POST", "/v1/iam/service-accounts", `{"organization":"hanzo","name":"mole"}`},
-		{"POST", "/v1/iam/service-accounts/hanzo-runner/keys", `{"organization":"hanzo"}`},
-		{"DELETE", "/v1/iam/service-accounts/hanzo-runner", `{"organization":"hanzo"}`},
-		{"POST", "/v1/iam/memberships", `{"user":"hanzo/alice","org":"hanzo","role":"admin"}`},
-		{"POST", "/v1/iam/service-accounts/runner", `{"organization":"hanzo"}`},
+		{"GET", "/v1/iam/users?owner=orgb", ""},
+		{"POST", "/v1/iam/service-accounts", `{"organization":"orgb","name":"mole"}`},
+		{"POST", "/v1/iam/service-accounts/orgb-runner/keys", `{"organization":"orgb"}`},
+		{"DELETE", "/v1/iam/service-accounts/orgb-runner", `{"organization":"orgb"}`},
+		{"POST", "/v1/iam/memberships", `{"user":"orgb/bob","org":"orgb","role":"admin"}`},
+		{"POST", "/v1/iam/service-accounts/runner", `{"organization":"orgb"}`},
 	} {
 		if status, body := h.write(t, runner, c.method, c.path, c.body, ""); status != 401 {
 			t.Errorf("the runner's token at %s %s: %d %.120s, want 401", c.method, c.path, status, body)
 		}
 	}
-	if u := h.stored(t, "hanzo", "hanzo-mole"); u != nil {
+	if u := h.stored(t, "orgb", "orgb-mole"); u != nil {
 		t.Errorf("the runner's token made %s", u.Name)
 	}
 
 	// The marker is what refuses it: the same administrator's token without it is
 	// admitted, and with it is not, whatever the subject holds.
 	claims := func(marked bool) jwt.MapClaims {
-		c := jwt.MapClaims{"sub": "hanzo/boss", "tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-git", "scope": "runner"}
+		c := jwt.MapClaims{"sub": "orgb/bob", "tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-git", "scope": "runner"}
 		if marked {
-			c["hanzo_runner"] = map[string]string{"for": "hanzo", "kind": "org", "id": "reg_x"}
+			c["hanzo_runner"] = map[string]string{"for": "orgb", "kind": "org", "id": "reg_x"}
 		}
 		return c
 	}
-	if status, body := h.get(t, "/v1/iam/users?owner=hanzo", h.signed(t, claims(false))); status != 200 {
+	if status, body := h.get(t, "/v1/iam/users?owner=orgb", h.signed(t, claims(false))); status != 200 {
 		t.Errorf("control: the administrator's token without the marker: %d %.120s", status, body)
 	}
-	if status, body := h.get(t, "/v1/iam/users?owner=hanzo", h.signed(t, claims(true))); status != 401 {
+	if status, body := h.get(t, "/v1/iam/users?owner=orgb", h.signed(t, claims(true))); status != 401 {
 		t.Errorf("the administrator's token with the marker: %d %.120s, want 401", status, body)
 	}
 	// And the account's own ordinary token is a member's: refused at an admin route.
-	if status, body := h.write(t, h.token(t, "hanzo/hanzo-runner"), "POST", "/v1/iam/service-accounts", `{"organization":"hanzo","name":"mole"}`, ""); status == 200 && !strings.Contains(body, `"status":"error"`) {
+	if status, body := h.write(t, h.token(t, "orgb/orgb-runner"), "POST", "/v1/iam/service-accounts", `{"organization":"orgb","name":"mole"}`, ""); status == 200 && !strings.Contains(body, `"status":"error"`) {
 		t.Errorf("the runner account's own token created an account: %d %.120s", status, body)
 	}
 }

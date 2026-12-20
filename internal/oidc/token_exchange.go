@@ -83,8 +83,9 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_grant", "subject_token carries no subject")
 	}
 	// A confined token is exchanged for nothing: the exchange would hand back the
-	// person's whole authority for a credential that was given model calls only.
-	if schema.Confined(claims.Scope) {
+	// person's whole authority for a credential that was given model calls only. Nor
+	// is a runner's: it is the Factory's credential and a bearer here nowhere.
+	if schema.Confined(claims.Scope) || claims.Runner != nil {
 		return tokenError(c, 400, "invalid_grant", "a confined token is not exchanged")
 	}
 	// Resolve the acted-for user from the subject_token's `sub` — which is now the

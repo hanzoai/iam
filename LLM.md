@@ -1170,13 +1170,16 @@ runner on.
     POST /v1/iam/oauth/token  grant_type=jwt-bearer  assertion=<credential>
       → access_token (10 minutes, scope `runner`); the request's scope and resource are not read
 
-**Who mints**: `serviceaccounts.MayAdminister` on the org, with the administrator's OWN
-sign-in (`bearerAccount`: no `act`, no impersonation, not a machine, and never a runner's
-token). The admin org and the other reserved orgs are refused, SuperAdmin included. The
-account is `serviceaccounts.Enroll`ed, or found if `<org>-runner` is already a service
-account. A mint again writes a new registration, points the account's Tag at it (the one
-`agentAccount` honours) and deletes the rows before it: one credential is live. Audited as
-service-account create (first) or update. Deleting the account ends the credential.
+**Who mints**: the administrator of that organization, with their OWN sign-in
+(`bearerAccount`: no `act`, no impersonation, not a machine, and never a runner's token). The
+org must be a tenant: the admin org, the reserved orgs, the platform's orgs and the
+directories (`policy.IsPlatformOrg`) are refused, and so is a SuperAdmin minting for a
+tenant. The account is `serviceaccounts.Enroll`ed, or found if `<org>-runner` is already a
+service account. A mint again writes a new registration, points the account's Tag at it (the
+one `agentAccount` honours) and deletes the rows before it: one credential is live. Audited as
+service-account create (first) or update; every exchange is audited as `runner-token` under
+the org (User the account, Response the registration, ClientIp). Deleting the account ends
+the credential.
 
 **The token**: signed under the application's own key (`SignRunner`). `azp` and `aud` =
 `IAM_RUNNER_CLIENT`, `owner` = the org, `scope` = `runner`, no `act`, and no `type`: the
@@ -1184,15 +1187,19 @@ Factory reads `type: program` as an application's, so the account's class is cle
 is the account's own (`<org>/<org>-runner`), `orgs` is the one org with role `admin`, and
 `hanzo_runner` = `{for: <org>, kind: "org", id: <registration id>}`. Only `SignRunner` writes
 the marker. The exchange refuses any account that is not `<org>-runner` of a tenant, so an
-agent's registration never yields it even when one application is named for both.
+agent's registration never yields it. When `IAM_RUNNER_CLIENT` is also `IAM_AGENT_CLIENT` no
+runner credential is minted (503) and agents exchange as agents.
 
 **The admin role is the token's word and nowhere else.** The account stays a plain member
 (`IsAdmin` false), and IAM resolves authority from the account, never from `orgs`. IAM's bearer
 check does not compare `aud`, so what keeps this token from acting here is the marker: both
-bearer verifiers (`verifyBearer`, `verifyIssuedBearer`) refuse a token that carries it.
-Elsewhere, a resource server that trusts IAM's JWKS and does not check `aud` or `scope` would
-read an administrator of the org for 10 minutes; it holds no key, no user and no
-membership in IAM.
+bearer verifiers (`verifyBearer`, `verifyIssuedBearer`) refuse a token that carries it, and
+so does the token-exchange grant. That holds for `PlatformBearer` too: the Factory's
+application is a Platform application and its runner's token is still no platform bearer.
+Elsewhere, a resource server that trusts IAM's JWKS and does not check `aud` reads it with
+`hanzo.ai/authz` (v1.10.51 and later: `Claims.Runner`), where it is a machine — `OrgAdmin`,
+`Sudo` and `Principal().Admin` are false — holding no key, no user and no membership in IAM.
+A reader on an earlier authz reads it as an administrator of the org for 10 minutes.
 
     IAM_RUNNER_CLIENT   hanzo-git    the application runner credentials are issued through
 
