@@ -13,8 +13,6 @@ package certs_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -24,12 +22,14 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -39,16 +39,16 @@ const signingKid = "cert-hanzo"
 
 type harness struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("rsa: %v", err)
+		t.Fatalf("mldsa65: %v", err)
 	}
 	db, err := orm.OpenSQLite(&ormdb.SQLiteDBConfig{
 		Path:   filepath.Join(t.TempDir(), "certs.db"),
@@ -68,11 +68,11 @@ func newHarness(t *testing.T) *harness {
 	// Listable rows: two under hanzo (one carrying an ACME secret, to prove the
 	// listing masks it), one under a second tenant that a hanzo request must never
 	// see.
-	seedCertRow(t, db, &schema.Cert{Owner: "hanzo", Name: "cert-a", CryptoAlgorithm: "RS256", AccessSecret: "acme-dns-token"})
-	seedCertRow(t, db, &schema.Cert{Owner: "hanzo", Name: "cert-b", CryptoAlgorithm: "RS256"})
-	seedCertRow(t, db, &schema.Cert{Owner: "orgb", Name: "cert-c", CryptoAlgorithm: "RS256"})
+	seedCertRow(t, db, &schema.Cert{Owner: "hanzo", Name: "cert-a", CryptoAlgorithm: schema.AlgMLDSA65, AccessSecret: "acme-dns-token"})
+	seedCertRow(t, db, &schema.Cert{Owner: "hanzo", Name: "cert-b", CryptoAlgorithm: schema.AlgMLDSA65})
+	seedCertRow(t, db, &schema.Cert{Owner: "orgb", Name: "cert-c", CryptoAlgorithm: schema.AlgMLDSA65})
 
-	app := zip.New(zip.Config{AppName: "certs-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "certs-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)
@@ -82,7 +82,7 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) token(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub,
 		"iat": time.Now().Add(-time.Minute).Unix(),
@@ -216,11 +216,11 @@ func TestList_RegularMemberRefused(t *testing.T) {
 
 // ---- seed helpers ----
 
-func seedSigningCert(t *testing.T, db orm.DB, key *rsa.PrivateKey) {
+func seedSigningCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) {
 	t.Helper()
-	priv := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	priv := string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes()}))
 	keyring.Set(signingKid, priv) // the deployment supplies key material; the row never carries it
-	seedCertRow(t, db, &schema.Cert{Owner: "admin", Name: signingKid, CryptoAlgorithm: "RS256"})
+	seedCertRow(t, db, &schema.Cert{Owner: "admin", Name: signingKid, CryptoAlgorithm: schema.AlgMLDSA65})
 }
 
 func seedCertRow(t *testing.T, db orm.DB, in *schema.Cert) {

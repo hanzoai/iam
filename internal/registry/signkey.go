@@ -22,6 +22,14 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// External-protocol adapter (Docker Registry v2 / OCI Distribution):
+//
+// The Docker Registry v2 token authentication specification and github.com/docker/libtrust
+// mandate RS256 signatures and libtrust RSA public-key IDs (SHA-256 of PKIX DER,
+// base32-encoded in colon quads). This package is therefore explicitly scoped as
+// an external-protocol-mandated RS256 adapter and is completely isolated from
+// IAM's post-quantum ML-DSA-65 (FIPS 204) OIDC signing and verification surface.
+//
 // The registry-token signing key: ONE RSA key per process, its libtrust key id,
 // and the two operations the endpoint performs with it — mint a Docker token and
 // publish the verifying JWKS.

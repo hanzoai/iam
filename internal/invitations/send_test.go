@@ -117,7 +117,7 @@ func seedPinned(t *testing.T, db orm.DB, name, email string) {
 // access signs an access token for sub, issued by iss to the client azp.
 func (h *harness) access(t *testing.T, sub, azp, iss, kind string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"sub": sub, "azp": azp, "aud": azp, "iss": iss, "tokenType": kind,
 		"iat": time.Now().Add(-time.Minute).Unix(),
 		"exp": time.Now().Add(time.Hour).Unix(),

@@ -714,7 +714,7 @@ func TestDevice_ReservedOrgAppIssuesNoCode(t *testing.T) {
 		t.Run(org, func(t *testing.T) {
 			app, db := newServer(t)
 			clientID := org + "-cli"
-			seedRSACert(t, db, "cert-"+clientID)
+			seedMLDSACert(t, db, "cert-"+clientID)
 			a := orm.New[schema.Application](db)
 			a.Owner, a.Name, a.ClientId = "admin", clientID, clientID
 			a.Organization, a.Cert = org, "cert-"+clientID

@@ -4,7 +4,6 @@
 package oidc
 
 import (
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"math/big"
@@ -12,32 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"lux.network/crypto/pq/mldsa/mldsa65"
-
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 )
-
-// seedMLDSACert creates an ML-DSA-65 signing cert (raw base64 private key).
-func seedMLDSACert(t *testing.T, db orm.DB, name string) {
-	t.Helper()
-	_, sk, err := mldsa65.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("mldsa keygen: %v", err)
-	}
-	c := orm.New[schema.Cert](db)
-	c.Owner = "admin"
-	c.Name = name
-	c.CryptoAlgorithm = "MLDSA65"
-	keyring.Set(name, base64.StdEncoding.EncodeToString(sk.Bytes()))
-	c.SetId("admin/" + name)
-	if err := c.CreateCtx(tctx()); err != nil {
-		t.Fatalf("seed mldsa cert: %v", err)
-	}
-}
 
 // A fresh server with no signing certs still serves a well-formed, empty key set
 // — the guard against the earlier bug where JWKS was empty yet discovery
@@ -183,8 +162,8 @@ func TestJWKS_DedupesByKid(t *testing.T) {
 		c := orm.New[schema.Cert](db)
 		c.Owner = owner
 		c.Name = "cert-shared"
-		c.CryptoAlgorithm = "RS256"
-		keyring.Set(c.Name, rsaKeyToPEM(t, sharedKey(t)))
+		c.CryptoAlgorithm = schema.AlgMLDSA65
+		keyring.Set(c.Name, base64.StdEncoding.EncodeToString(sharedMLDSAKey(t).Bytes()))
 		c.SetId(owner + "/cert-shared")
 		if err := c.CreateCtx(tctx()); err != nil {
 			t.Fatal(err)

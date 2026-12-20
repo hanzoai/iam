@@ -6,7 +6,6 @@ package oidc
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -135,19 +134,17 @@ func tenantSigner(ctx context.Context, db orm.DB, app *schema.Application) (*Sig
 	return NewSignerFromCert(&c, app, iss)
 }
 
-// keyMatchesCert reports whether the private key in pem is the one whose public half the
-// cert row carries. A key is only ever used for the cert it belongs to.
-func keyMatchesCert(pem string, cert *schema.Cert) bool {
-	priv, err := parsePrivateKeyPEM(pem)
-	if err != nil {
+// keyMatchesCert reports whether the private key material is the one whose
+// public half the cert row carries (ML-DSA-65 or legacy classical x509 PEM).
+// A key is only ever used for the cert it belongs to.
+func keyMatchesCert(material string, cert *schema.Cert) bool {
+	if cert == nil || cert.Certificate == "" || material == "" {
 		return false
 	}
-	pub, _, _, err := certPublicKey(cert)
-	if err != nil {
-		return false
-	}
-	eq, ok := priv.Public().(interface{ Equal(crypto.PublicKey) bool })
-	return ok && eq.Equal(pub)
+	c := *cert
+	c.PrivateKey = material
+	agree, err := SigningHalvesAgree(&c)
+	return err == nil && agree
 }
 
 // tenantOrgOfToken is the organization a token's own `iss` names, read WITHOUT
@@ -182,7 +179,7 @@ func parseTenantToken(ctx context.Context, db orm.DB, org, raw string, extra ...
 		pub, _, _, err := certPublicKey(cert)
 		return pub, err
 	}
-	opts := append([]jwt.ParserOption{jwt.WithValidMethods(acceptedAlgs), jwt.WithTimeFunc(nowFunc)}, extra...)
+	opts := append([]jwt.ParserOption{jwt.WithValidMethods(acceptedAlgs()), jwt.WithTimeFunc(nowFunc)}, extra...)
 	if _, err := jwt.ParseWithClaims(raw, claims, keyFunc, opts...); err != nil {
 		return nil, err
 	}
@@ -268,7 +265,7 @@ func publishTenant(ctx context.Context, db orm.DB, org string) ([]byte, string, 
 	}
 	keys := make([]any, 0, len(certs))
 	for _, cert := range certs {
-		if !signingAlgs[strings.ToUpper(strings.ReplaceAll(cert.CryptoAlgorithm, "-", ""))] || cert.Certificate == "" {
+		if !isAllowedSigningAlg(cert) || cert.Certificate == "" {
 			continue
 		}
 		jwk, err := certToJWK(cert)

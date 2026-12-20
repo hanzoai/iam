@@ -6,13 +6,11 @@ package certs
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
-	"math/big"
 	"path/filepath"
 	"testing"
+
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -47,23 +45,16 @@ func raw(t *testing.T, h *Handler, owner, name string) *schema.Cert {
 	return c
 }
 
-// selfSignedPEM returns a real self-signed x509 certificate PEM — one the JWKS
-// can actually parse, so oidc.Publishes is a true test of "the JWKS serves this
+// selfSignedPEM returns a real ML-DSA-65 public key PEM — one the JWKS can
+// actually parse, so oidc.Publishes is a true test of "the JWKS serves this
 // cert" rather than a check that a string field is non-empty.
 func selfSignedPEM(t *testing.T) string {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	pub, _, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificate(rand.Reader,
-		&x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "cert-hanzo"}},
-		&x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "cert-hanzo"}},
-		&key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()}))
 }
 
 // A METADATA PUT KEEPS THE CERT IN THE JWKS. The property under test is
@@ -78,7 +69,7 @@ func TestUpdate_MetadataPUTKeepsTheCertPublishable(t *testing.T) {
 
 	const secret = "acme-dns-token"
 	created, err := h.Create(ctx, &schema.Cert{
-		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
+		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
 		DisplayName: "Hanzo signing", Certificate: selfSignedPEM(t), AccessSecret: secret,
 		Provider: "letsencrypt", Account: "ops@hanzo.ai", ExpireTime: "2030-01-01T00:00:00Z",
 	})
@@ -105,7 +96,7 @@ func TestUpdate_MetadataPUTKeepsTheCertPublishable(t *testing.T) {
 		t.Errorf("the metadata edit did not take: displayName=%q", got.DisplayName)
 	}
 	// Every field the PUT omitted survived.
-	if got.CryptoAlgorithm != "RS256" {
+	if got.CryptoAlgorithm != schema.AlgMLDSA65 {
 		t.Errorf("CryptoAlgorithm blanked: %q", got.CryptoAlgorithm)
 	}
 	if got.AccessSecret != secret {
@@ -122,8 +113,8 @@ func TestUpdate_ExplicitCertificateReplaces(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
-		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
-		Certificate: "-----BEGIN CERTIFICATE-----\nOLD\n-----END CERTIFICATE-----",
+		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
+		Certificate: "-----BEGIN MLDSA65 PUBLIC KEY-----\nOLD\n-----END MLDSA65 PUBLIC KEY-----",
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -142,8 +133,8 @@ func TestCreate_StoresIdentityNotKeyMaterial(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
-		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
-		PrivateKey: "-----BEGIN RSA PRIVATE KEY-----\nSHOULD-NOT-PERSIST\n-----END RSA PRIVATE KEY-----",
+		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
+		PrivateKey: "-----BEGIN MLDSA65 PRIVATE KEY-----\nSHOULD-NOT-PERSIST\n-----END MLDSA65 PRIVATE KEY-----",
 	}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -157,7 +148,7 @@ func TestGet_Masks(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
-		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
+		Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
 		Certificate: selfSignedPEM(t), AccessSecret: "acme-dns-token",
 	}); err != nil {
 		t.Fatalf("create: %v", err)
@@ -186,7 +177,7 @@ func TestGet_FindsASigningCertUnderTheOtherReservedOwner(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
-		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
+		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
 		Certificate: selfSignedPEM(t),
 	}); err != nil {
 		t.Fatalf("create: %v", err)
@@ -209,7 +200,7 @@ func TestGet_DoesNotWidenForATenant(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 	if _, err := h.Create(ctx, &schema.Cert{
-		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: "RS256",
+		Owner: "built-in", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65,
 		Certificate: selfSignedPEM(t),
 	}); err != nil {
 		t.Fatalf("create: %v", err)

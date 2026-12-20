@@ -344,7 +344,9 @@ var paramLimits = map[string]int{
 	"state": 1024, "nonce": 512, "code_challenge": 128, "code_challenge_method": 64,
 	"resource": 2048, "response_mode": 64, "provider": 256, "provider_hint": 256,
 	"prompt": 256, "login_hint": 512, "screen_hint": 64, "signup": 64,
-	"id_token_hint": 2048, "idp_nonce": 512,
+	// Post-quantum ML-DSA-65 (FIPS 204) id_tokens carry a 3,309-byte (~4,412
+	// base64url) signature plus claims; 8 KiB accommodates them comfortably.
+	"id_token_hint": 8192, "idp_nonce": 512,
 	"amount": 64, "plan": 128, "network": 64, "asset": 64,
 	"return_to": 2048, "returnUrl": 2048,
 }

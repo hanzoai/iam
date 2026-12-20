@@ -339,7 +339,7 @@ func (d writeFaultDB) Put(ctx context.Context, key orm.Key, src interface{}) (or
 // the same wiring newHarness uses, aimed at a faulting backend.
 func statusOn(t *testing.T, db orm.DB, method, path, bearer, body string) int {
 	t.Helper()
-	app := zip.New(zip.Config{AppName: "mfa-fault", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "mfa-fault", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)

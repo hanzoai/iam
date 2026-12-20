@@ -90,7 +90,7 @@ func Route(app *zip.App, db orm.DB) {
 // list, CLI and call plane. A host published a wildcard where 94 typed
 // operations were. Composing the App is what keeps them.
 func NewApp(db orm.DB) *zip.App {
-	app := zip.New(zip.Config{AppName: "iam", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam", DisableStartupMessage: true, ReadBufferSize: ReadBufferSize})
 	// A nil store is a HOST that could not open one, and it changes what every op
 	// ANSWERS — never which addresses exist. Those are different kinds of fact: the
 	// route table is fixed by this code, the store is a property of the machine the

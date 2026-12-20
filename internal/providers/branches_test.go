@@ -6,8 +6,6 @@ package providers_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -16,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -23,6 +22,7 @@ import (
 
 	"hanzo.ai/iam/internal/authz"
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/providers"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -151,17 +151,17 @@ func guardedList(t *testing.T) (*zip.App, string) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
 	// The signing cert the verifier trusts. The row carries no key material; the
 	// deployment supplies it through the keyring, keyed by the cert's name.
 	keyring.Set(listKid, string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
 	})))
 	cert := orm.New[schema.Cert](db)
-	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", listKid, "RS256"
+	cert.Owner, cert.Name, cert.CryptoAlgorithm = "admin", listKid, schema.AlgMLDSA65
 	cert.SetId("admin/" + listKid)
 	if err := cert.CreateCtx(ctx); err != nil {
 		t.Fatalf("seed cert: %v", err)
@@ -177,7 +177,7 @@ func guardedList(t *testing.T) (*zip.App, string) {
 	seedProvider(t, db, "acme", "github")
 	seedProvider(t, db, "beta", "google")
 
-	app := zip.New(zip.Config{AppName: "g", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "g", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	authed := app.Group("")
 	authed.Use(authz.Guard(db))
 	providers.Route(authed, db)
@@ -185,7 +185,7 @@ func guardedList(t *testing.T) (*zip.App, string) {
 		t.Fatalf("build: %v", err)
 	}
 
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": "admin/root",
 		"iat": time.Now().Add(-time.Minute).Unix(),

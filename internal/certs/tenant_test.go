@@ -6,8 +6,6 @@ package certs_test
 import (
 	"bytes"
 	"context"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -19,9 +17,12 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
+
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -102,7 +103,7 @@ func tenantHarness(t *testing.T) (*harness, *vault) {
 	seedUser(t, h.db, "acme", "alice", false)
 	seedUser(t, h.db, "orgb", "boss", true)
 	// A platform cert whose name a tenant's may not equal, and one with a mixed-case name.
-	seedCertRow(t, h.db, &schema.Cert{Owner: "admin", Name: "Mixed-Kid", CryptoAlgorithm: "RS256"})
+	seedCertRow(t, h.db, &schema.Cert{Owner: "admin", Name: "Mixed-Kid", CryptoAlgorithm: schema.AlgMLDSA65})
 	return h, v
 }
 
@@ -130,6 +131,8 @@ func TestTenantCert_WhoMayCreateAndWhatIsRefused(t *testing.T) {
 		{"supplied certificate", "acme/boss", map[string]any{"owner": "acme", "name": "mine", "certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"}, 400, false},
 		{"supplied secret", "acme/boss", map[string]any{"owner": "acme", "name": "mine2", "accessSecret": "s"}, 400, false},
 		{"another algorithm", "acme/boss", map[string]any{"owner": "acme", "name": "es-key", "cryptoAlgorithm": "ES256"}, 400, false},
+		{"legacy RS256 without opt-in refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-blocked", "cryptoAlgorithm": "RS256"}, 400, false},
+		{"legacy RS256 with explicit opt-in allowed", "acme/boss", map[string]any{"owner": "acme", "name": "rs-interop", "cryptoAlgorithm": "RS256", "legacyInterop": true}, 200, true},
 		{"too long a life", "acme/boss", map[string]any{"owner": "acme", "name": "old-key", "expireInYears": 21}, 400, false},
 	} {
 		body := tc.body
@@ -196,25 +199,34 @@ func TestTenantCert_KeyNeverInAResponseAndRowHoldsThePublicHalf(t *testing.T) {
 	if err := json.Unmarshal([]byte(created), &row); err != nil {
 		t.Fatal(err)
 	}
-	if row.Scope != schema.CertTenant || row.Owner != "acme" || row.CryptoAlgorithm != "RS256" || row.BitSize != 2048 || row.Type != "x509" {
+	if row.Scope != schema.CertTenant || row.Owner != "acme" || row.CryptoAlgorithm != schema.AlgMLDSA65 || row.Type != schema.AlgMLDSA65 {
 		t.Fatalf("row = %+v", row)
 	}
-	// The certificate on the row is the public half of the vault's key.
-	block, _ := pem.Decode([]byte(row.Certificate))
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
+	// The public key on the row is the public half of the vault's ML-DSA-65 key.
+	pubBlock, _ := pem.Decode([]byte(row.Certificate))
+	if pubBlock == nil {
+		t.Fatal("row.Certificate is not PEM")
+	}
+	pubKey := new(mldsa65.PublicKey)
+	if err := pubKey.UnmarshalBinary(pubBlock.Bytes); err != nil {
+		t.Fatalf("unmarshal public key: %v", err)
 	}
 	kb, _ := pem.Decode([]byte(priv))
-	key, err := x509.ParsePKCS1PrivateKey(kb.Bytes)
-	if err != nil {
-		t.Fatal(err)
+	if kb == nil {
+		t.Fatal("vault key is not PEM")
 	}
-	if cert.PublicKey.(*rsa.PublicKey).N.Cmp(key.N) != 0 {
+	sk := new(mldsa65.PrivateKey)
+	if err := sk.UnmarshalBinary(kb.Bytes); err != nil {
+		t.Fatalf("unmarshal private key: %v", err)
+	}
+	derivedPub := sk.Public().(*mldsa65.PublicKey)
+	if !bytes.Equal(pubKey.Bytes(), derivedPub.Bytes()) {
 		t.Fatal("the row's certificate is not the vault key's public half")
 	}
 	// No surface serves the private half, or any private parameter of it.
-	secrets := []string{priv, "PRIVATE KEY", base64Std(key.D.Bytes()), base64Std(key.Primes[0].Bytes()), `"privateKey"`}
+	// Note: in FIPS 204 ML-DSA-65 the first 32 bytes of sk are the public seed rho
+	// (shared with the public key); secret vectors K/tr/s1/s2/t0 start at offset 32.
+	secrets := []string{priv, "PRIVATE KEY", base64Std(sk.Bytes()[32:]), base64Std(sk.Bytes()[128:]), `"privateKey"`}
 	_, got := h.send(t, "GET", "/v1/iam/certs/acme/acme-key", boss, nil)
 	_, list := h.send(t, "GET", "/v1/iam/certs?owner=acme", boss, nil)
 	root := h.token(t, "admin/root")
@@ -258,12 +270,12 @@ func TestTenantCert_UpdateIsMetadataOnlyAndDeleteForgetsTheKey(t *testing.T) {
 	var after schema.Cert
 	_ = json.Unmarshal([]byte(out), &after)
 	if after.DisplayName != "Renamed" || after.Scope != schema.CertTenant || after.Certificate != before.Certificate ||
-		after.CryptoAlgorithm != "RS256" || after.ExpireInYears != before.ExpireInYears {
+		after.CryptoAlgorithm != schema.AlgMLDSA65 || after.ExpireInYears != before.ExpireInYears {
 		t.Fatalf("a tenant cert changed beyond its display name: %+v", after)
 	}
 
 	// A plain cert of the org cannot be turned into a tenant cert.
-	seedCertRow(t, h.db, &schema.Cert{Owner: "acme", Name: "plain", CryptoAlgorithm: "RS256"})
+	seedCertRow(t, h.db, &schema.Cert{Owner: "acme", Name: "plain", CryptoAlgorithm: schema.AlgMLDSA65})
 	if st, _ := h.send(t, "PUT", "/v1/iam/certs/acme/plain", boss, map[string]any{"owner": "acme", "name": "plain", "scope": schema.CertTenant}); st != 400 {
 		t.Fatalf("a plain cert became a tenant cert: status %d", st)
 	}
@@ -279,7 +291,7 @@ func TestTenantCert_UpdateIsMetadataOnlyAndDeleteForgetsTheKey(t *testing.T) {
 // An ordinary cert is created exactly as before: scope decides, and nothing is generated.
 func TestTenantCert_PlainCertsAreUnchanged(t *testing.T) {
 	h, v := tenantHarness(t)
-	st, out := h.send(t, "POST", "/v1/iam/certs", h.token(t, "acme/boss"), map[string]any{"owner": "acme", "name": "Plain-Cert", "cryptoAlgorithm": "RS256", "scope": "JWT"})
+	st, out := h.send(t, "POST", "/v1/iam/certs", h.token(t, "acme/boss"), map[string]any{"owner": "acme", "name": "Plain-Cert", "cryptoAlgorithm": schema.AlgMLDSA65, "scope": "JWT"})
 	if st != 200 {
 		t.Fatalf("plain create: %d %s", st, out)
 	}
@@ -300,8 +312,8 @@ func TestTenantCert_ATenantTokenIsRefusedAtThePlatformGuard(t *testing.T) {
 	}
 	priv, _ := v.Get(context.Background(), "acme", "acme-key")
 	block, _ := pem.Decode([]byte(priv))
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	if err != nil {
+	key := new(mldsa65.PrivateKey)
+	if err := key.UnmarshalBinary(block.Bytes); err != nil {
 		t.Fatal(err)
 	}
 	claims := func(iss string) jwt.MapClaims {
@@ -310,8 +322,8 @@ func TestTenantCert_ATenantTokenIsRefusedAtThePlatformGuard(t *testing.T) {
 			"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 		}
 	}
-	sign := func(iss, kid string, k *rsa.PrivateKey) string {
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims(iss))
+	sign := func(iss, kid string, k *mldsa65.PrivateKey) string {
+		tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, claims(iss))
 		tok.Header["kid"] = kid
 		s, err := tok.SignedString(k)
 		if err != nil {
@@ -394,11 +406,11 @@ func TestTenantCert_APlatformCertCannotTakeATenantName(t *testing.T) {
 	}
 	root := h.token(t, "admin/root")
 	for _, name := range []string{"acme-key", "Acme-Key"} {
-		if st, out := h.send(t, "POST", "/v1/iam/certs", root, map[string]any{"owner": "admin", "name": name, "cryptoAlgorithm": "RS256"}); st != 409 {
+		if st, out := h.send(t, "POST", "/v1/iam/certs", root, map[string]any{"owner": "admin", "name": name, "cryptoAlgorithm": schema.AlgMLDSA65}); st != 409 {
 			t.Errorf("platform cert %q: status %d, want 409: %s", name, st, out)
 		}
 	}
-	if st, out := h.send(t, "POST", "/v1/iam/certs", root, map[string]any{"owner": "admin", "name": "cert-fresh", "cryptoAlgorithm": "RS256"}); st != 200 {
+	if st, out := h.send(t, "POST", "/v1/iam/certs", root, map[string]any{"owner": "admin", "name": "cert-fresh", "cryptoAlgorithm": schema.AlgMLDSA65}); st != 200 {
 		t.Fatalf("an unrelated platform cert: %d %s", st, out)
 	}
 }

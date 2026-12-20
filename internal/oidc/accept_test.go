@@ -27,6 +27,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -55,7 +56,7 @@ func acceptRig(t *testing.T) *rig {
 // access signs an access token for sub issued to client.
 func (r *rig) access(t *testing.T, sub, client, kind string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"sub": sub, "azp": client, "aud": client, "iss": "https://hanzo.id", "tokenType": kind,
 		"iat": time.Now().Add(-time.Minute).Unix(),
 		"exp": time.Now().Add(time.Hour).Unix(),
@@ -469,7 +470,7 @@ func TestAccept_aKeyActingAsItsMemberJoinsNobody(t *testing.T) {
 	r := acceptRig(t)
 	seedPerson(t, r.db, "hanzo", "ada", "ada@example.com", false)
 	seedInvite(t, r.db, invite{owner: "acme", name: "link", code: "LINKCODE22", state: "Active", quota: 25})
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"sub": "hanzo/ada", "azp": clientID, "aud": clientID, "iss": "https://hanzo.id", "tokenType": "access-token",
 		"act": map[string]any{"sub": "evilcorp/org-key"},
 		"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix(),

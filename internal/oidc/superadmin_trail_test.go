@@ -36,7 +36,7 @@ func newFailingAuditServer(t *testing.T) (*zip.App, *failingAuditDB) {
 	base := openTestDB(t)
 	kind := orm.New[schema.AuditLog](base).Kind()
 	fdb := &failingAuditDB{DB: base, auditKind: kind, fail: &atomic.Bool{}}
-	app := zip.New(zip.Config{AppName: "iam-audit-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-audit-test", DisableStartupMessage: true, ReadBufferSize: 16 * 1024})
 	Route(app.Group(""), fdb)
 	return app, fdb
 }

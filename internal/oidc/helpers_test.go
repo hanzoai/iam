@@ -17,6 +17,15 @@ func rsaGenTest() (*rsa.PrivateKey, error) {
 	return rsa.GenerateKey(rand.Reader, 2048)
 }
 
+func mustGenRSA(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	k, err := rsaGenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 // randHex returns 2n lowercase hex chars, for unique fixture values (fake IdP
 // tokens and codes). It lives here because only tests need it: usernames are
 // derived from the email now, not from randomness.

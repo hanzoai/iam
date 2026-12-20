@@ -217,7 +217,7 @@ func TestVerify_NonPlatformCertNeverTrusted(t *testing.T) {
 
 func rsaCert(t *testing.T, name string) *schema.Cert {
 	t.Helper()
-	c := &schema.Cert{CryptoAlgorithm: "RS256", PrivateKey: rsaKeyToPEM(t, sharedKey(t))}
+	c := &schema.Cert{CryptoAlgorithm: "RS256", LegacyInterop: true, PrivateKey: rsaKeyToPEM(t, sharedKey(t))}
 	c.Owner, c.Name = "admin", name
 	return c
 }
@@ -233,7 +233,7 @@ func ecCert(t *testing.T, name string) *schema.Cert {
 		t.Fatal(err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))
-	c := &schema.Cert{CryptoAlgorithm: "ES256", PrivateKey: pemText}
+	c := &schema.Cert{CryptoAlgorithm: "ES256", LegacyInterop: true, PrivateKey: pemText}
 	c.Owner, c.Name = "admin", name
 	return c
 }

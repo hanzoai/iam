@@ -112,7 +112,7 @@ func TestCertPrivateKeyNeverLeaks(t *testing.T) {
 			if status != 200 {
 				t.Fatalf("%s must be public and serve keys, got %d", p, status)
 			}
-			if !strings.Contains(body, `"kty":"RSA"`) || !strings.Contains(body, signingKid) {
+			if !strings.Contains(body, `"kty":"MLDSA"`) || !strings.Contains(body, signingKid) {
 				t.Fatalf("%s must publish the signing key: %s", p, body)
 			}
 			if leaks(body) || strings.Contains(body, `"d":`) {

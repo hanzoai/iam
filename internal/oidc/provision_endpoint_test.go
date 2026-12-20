@@ -41,7 +41,7 @@ func bootApp(t *testing.T) (*zip.App, orm.DB) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	app := zip.New(zip.Config{AppName: "provision-endpoint-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "provision-endpoint-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)

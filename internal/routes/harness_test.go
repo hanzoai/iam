@@ -17,8 +17,6 @@ package routes_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -28,12 +26,14 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keyring"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/routes"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
@@ -49,16 +49,16 @@ const secretUserHash = "$argon2id$SENTINEL_USER_PW_HASH"
 
 type harness struct {
 	app *zip.App
-	key *rsa.PrivateKey
+	key *mldsa65.PrivateKey
 	db  orm.DB
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	_ = schema.Kinds()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("rsa: %v", err)
+		t.Fatalf("mldsa65: %v", err)
 	}
 	db, err := orm.OpenSQLite(&ormdb.SQLiteDBConfig{
 		Path:   filepath.Join(t.TempDir(), "routes.db"),
@@ -69,7 +69,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	// Trust anchor: the admin-owned RS256 signing cert whose name is the JWKS kid.
+	// Trust anchor: the admin-owned MLDSA65 signing cert whose name is the JWKS kid.
 	seedCert(t, db, "admin", signingKid, pemOf(t, key))
 
 	// One principal per scope, across two tenants.
@@ -78,7 +78,7 @@ func newHarness(t *testing.T) *harness {
 	seedUser(t, db, "hanzo", "alice", false) // regular user in hanzo
 	seedUser(t, db, "orgb", "bob", true)     // org-admin of a second tenant
 
-	app := zip.New(zip.Config{AppName: "routes-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "routes-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, db)
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)
@@ -86,11 +86,11 @@ func newHarness(t *testing.T) *harness {
 	return &harness{app: app, key: key, db: db}
 }
 
-// token signs an RS256 bearer for subject `sub` ("owner/name") under the trusted
+// token signs an MLDSA65 bearer for subject `sub` ("owner/name") under the trusted
 // kid — the exact shape a real token carries.
 func (h *harness) token(t *testing.T, sub string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub,
 		"iat": time.Now().Add(-time.Minute).Unix(),
@@ -143,7 +143,7 @@ func seedCert(t *testing.T, db orm.DB, owner, name, privPEM string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = owner, name
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	keyring.Set(name, privPEM) // the deployment supplies key material; the row never carries it
 	c.SetId(owner + "/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -194,9 +194,9 @@ func seedClientApp(t *testing.T, db orm.DB, name, secret string) {
 	}
 }
 
-func pemOf(t *testing.T, k *rsa.PrivateKey) string {
+func pemOf(t *testing.T, k *mldsa65.PrivateKey) string {
 	t.Helper()
 	return string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: k.Bytes(),
 	}))
 }

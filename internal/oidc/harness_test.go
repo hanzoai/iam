@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -30,8 +33,27 @@ import (
 // drive it through the real router (app.Fiber().Test), so every test exercises
 // the HTTP contract a client sees — status codes, headers, redirects, bodies.
 
-// sharedKey is one RSA key reused across tests (keygen is the slow part; the
-// crypto under test is identical regardless of which key it is).
+// sharedMLDSAKey is one ML-DSA-65 (FIPS 204) key reused across tests as the
+// canonical post-quantum signing key.
+var (
+	sharedMLDSAOnce sync.Once
+	sharedMLDSAVal  *mldsa65.PrivateKey
+)
+
+func sharedMLDSAKey(t *testing.T) *mldsa65.PrivateKey {
+	t.Helper()
+	sharedMLDSAOnce.Do(func() {
+		_, sk, err := mldsa65.GenerateKey(rand.Reader)
+		if err != nil {
+			panic(err)
+		}
+		sharedMLDSAVal = sk
+	})
+	return sharedMLDSAVal
+}
+
+// sharedKey is one legacy RSA key reused across tests specifically exercising
+// explicit legacy RSA interop.
 var (
 	sharedKeyOnce sync.Once
 	sharedKeyVal  *rsa.PrivateKey
@@ -47,6 +69,15 @@ func sharedKey(t *testing.T) *rsa.PrivateKey {
 		sharedKeyVal = k
 	})
 	return sharedKeyVal
+}
+
+// allowLegacyClassicalForTest enables legacy classical crypto for the duration
+// of one test and restores Pure-PQ default on cleanup.
+func allowLegacyClassicalForTest(t *testing.T) {
+	t.Helper()
+	prev := CurrentCryptoPolicy()
+	SetCryptoPolicy(CryptoPolicy{AllowLegacyClassicalCrypto: true})
+	t.Cleanup(func() { SetCryptoPolicy(prev) })
 }
 
 // appOpts configures a seeded OAuth application.
@@ -74,20 +105,37 @@ func tctx() context.Context { return context.Background() }
 func newServer(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	db := openTestDB(t)
-	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	// The whole OIDC surface is the pre-authentication PUBLIC group; a root
 	// (empty-prefix) router registers it at its absolute paths, no Guard.
 	Route(app.Group(""), db)
 	return app, db
 }
 
-// seedRSACert creates a named RS256 signing cert holding the shared key.
+// seedMLDSACert creates a named post-quantum MLDSA65 signing cert holding the
+// shared ML-DSA-65 key (canonical default).
+func seedMLDSACert(t *testing.T, db orm.DB, name string) {
+	t.Helper()
+	c := orm.New[schema.Cert](db)
+	c.Owner = "admin"
+	c.Name = name
+	c.CryptoAlgorithm = schema.AlgMLDSA65
+	keyring.Set(name, base64.StdEncoding.EncodeToString(sharedMLDSAKey(t).Bytes()))
+	c.SetId("admin/" + name)
+	if err := c.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed mldsa cert: %v", err)
+	}
+}
+
+// seedRSACert creates a named legacy RS256 signing cert with explicit
+// LegacyInterop opt-in, for tests exercising legacy RSA interop.
 func seedRSACert(t *testing.T, db orm.DB, name string) {
 	t.Helper()
 	c := orm.New[schema.Cert](db)
 	c.Owner = "admin"
 	c.Name = name
 	c.CryptoAlgorithm = "RS256"
+	c.LegacyInterop = true
 	keyring.Set(name, rsaKeyToPEM(t, sharedKey(t))) // deployment-supplied; the row never carries it
 	c.SetId("admin/" + name)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -96,10 +144,10 @@ func seedRSACert(t *testing.T, db orm.DB, name string) {
 }
 
 // seedApp creates an application (org "hanzo") with the given options and a
-// shared RS256 cert.
+// shared post-quantum MLDSA65 cert.
 func seedApp(t *testing.T, db orm.DB, o appOpts) *schema.Application {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+o.clientID)
+	seedMLDSACert(t, db, "cert-"+o.clientID)
 	a := orm.New[schema.Application](db)
 	a.Owner = "admin"
 	a.Name = o.clientID

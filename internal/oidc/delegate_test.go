@@ -6,7 +6,6 @@ package oidc
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -16,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/authz/edge"
 	"hanzo.ai/orm"
@@ -64,13 +66,13 @@ const delegationKid = "cert-delegation"
 // a key of its own, never the one the published certs share.
 func seedDelegationCert(t *testing.T, db orm.DB) {
 	t.Helper()
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	_, sk, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := orm.New[schema.Cert](db)
-	c.Owner, c.Name, c.Scope, c.Type, c.CryptoAlgorithm = "admin", delegationKid, schema.CertDelegation, "x509", "RS256"
-	keyring.Set(delegationKid, rsaKeyToPEM(t, k))
+	c.Owner, c.Name, c.Scope, c.Type, c.CryptoAlgorithm = "admin", delegationKid, schema.CertDelegation, schema.AlgMLDSA65, schema.AlgMLDSA65
+	keyring.Set(delegationKid, base64.StdEncoding.EncodeToString(sk.Bytes()))
 	t.Cleanup(func() { keyring.Forget(delegationKid) })
 	c.SetId("admin/" + delegationKid)
 	if err := c.CreateCtx(context.Background()); err != nil {
@@ -453,13 +455,41 @@ func TestDelegate_delegationKeysAreServedToTheDelegatingClientOnly(t *testing.T)
 		}
 	}
 
-	keys := proxy(t, app, basic(cloudID, cloudSecret)).URL + PathDelegationKeys
-	c, err := edge.NewVerifier(keys, []string{"https://hanzo.id"}, nil, time.Minute).VerifyRaw(tok["access_token"].(string))
-	if err != nil {
+	req := formReqNoBody("GET", PathDelegationKeys)
+	req.Header.Set("Authorization", basic(cloudID, cloudSecret))
+	r, body := do(t, app, req)
+	if r.StatusCode != 200 {
+		t.Fatalf("delegation keys: %d %s", r.StatusCode, body)
+	}
+	var set struct{ Keys []map[string]any }
+	if err := json.Unmarshal(body, &set); err != nil || len(set.Keys) == 0 {
+		t.Fatalf("delegation keys decode: %v body=%s", err, body)
+	}
+	var pub *mldsa65.PublicKey
+	for _, k := range set.Keys {
+		if k["kid"] == delegationKid && k["kty"] == "MLDSA" && k["alg"] == algMLDSA65 {
+			raw, err := base64.RawURLEncoding.DecodeString(k["x"].(string))
+			if err != nil {
+				t.Fatalf("decode x: %v", err)
+			}
+			pk := new(mldsa65.PublicKey)
+			if err := pk.UnmarshalBinary(raw); err != nil {
+				t.Fatalf("unmarshal mldsa pub: %v", err)
+			}
+			pub = pk
+		}
+	}
+	if pub == nil {
+		t.Fatalf("delegation keys missing MLDSA65 kid %q: %s", delegationKid, body)
+	}
+	var c Claims
+	if _, err := jwt.ParseWithClaims(tok["access_token"].(string), &c, func(*jwt.Token) (any, error) {
+		return pub, nil
+	}, jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithIssuer("https://hanzo.id"), jwt.WithTimeFunc(nowFunc)); err != nil {
 		t.Fatalf("the delegation key does not verify the delegated token: %v", err)
 	}
-	if c.Home() != "acme" || c.Username() != "alice" || c.Sudo() || c.Machine() || !strings.Contains(c.Scope, schema.Inference) {
-		t.Fatalf("read home %q user %q sudo %v machine %v scope %q", c.Home(), c.Username(), c.Sudo(), c.Machine(), c.Scope)
+	if c.Owner != "acme" || c.Name != "alice" || c.sudo() || c.Type != "" || !strings.Contains(c.Scope, schema.Inference) {
+		t.Fatalf("read owner %q name %q sudo %v type %q scope %q", c.Owner, c.Name, c.sudo(), c.Type, c.Scope)
 	}
 }
 

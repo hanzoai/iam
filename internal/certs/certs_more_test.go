@@ -64,11 +64,11 @@ func ops() []op {
 			return e
 		}},
 		{"Create", func(ctx context.Context, h *Handler, o, n string) error {
-			_, e := h.Create(ctx, &schema.Cert{Owner: o, Name: n, CryptoAlgorithm: "RS256"})
+			_, e := h.Create(ctx, &schema.Cert{Owner: o, Name: n, CryptoAlgorithm: schema.AlgMLDSA65})
 			return e
 		}},
 		{"Update", func(ctx context.Context, h *Handler, o, n string) error {
-			_, e := h.Update(ctx, &schema.Cert{Owner: o, Name: n, CryptoAlgorithm: "RS256"})
+			_, e := h.Update(ctx, &schema.Cert{Owner: o, Name: n, CryptoAlgorithm: schema.AlgMLDSA65})
 			return e
 		}},
 		{"Delete", func(ctx context.Context, h *Handler, o, n string) error {
@@ -125,7 +125,7 @@ func TestHandlers_StoreErrorIs500(t *testing.T) {
 // 409 rather than silently overwriting the live signing identity.
 func TestCreate_DuplicateNameConflicts(t *testing.T) {
 	h, ctx := handler(t), context.Background()
-	seed := &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256"}
+	seed := &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}
 	if _, err := h.Create(ctx, seed); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestCreate_CreatedTime(t *testing.T) {
 	t.Run("stamped when absent", func(t *testing.T) {
 		h := handler(t)
 		before := time.Now().Add(-time.Second)
-		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256"}); err != nil {
+		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		got := raw(t, h, "admin", "cert-hanzo").CreatedTime
@@ -158,7 +158,7 @@ func TestCreate_CreatedTime(t *testing.T) {
 	t.Run("preserved when supplied", func(t *testing.T) {
 		h := handler(t)
 		const stamp = "2020-01-02T03:04:05Z"
-		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256", CreatedTime: stamp}); err != nil {
+		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65, CreatedTime: stamp}); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		if got := raw(t, h, "admin", "cert-hanzo").CreatedTime; got != stamp {
@@ -201,7 +201,7 @@ func TestDelete(t *testing.T) {
 	ctx := context.Background()
 	t.Run("removes a live cert", func(t *testing.T) {
 		h := handler(t)
-		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: "RS256"}); err != nil {
+		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		out, err := h.Delete(ctx, &Ref{Owner: "admin", Name: "cert-hanzo"})

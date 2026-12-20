@@ -103,7 +103,7 @@ func TestSuperAdminWritesAdminCertAndCrossOrg(t *testing.T) {
 	root := h.token(t, "admin/root")
 	rotate := map[string]any{
 		"owner": "admin", "name": signingKid,
-		"cryptoAlgorithm": "RS256", "privateKey": rsaKeyToPEM(t, h.key),
+		"cryptoAlgorithm": "MLDSA65", "privateKey": rsaKeyToPEM(t, h.key),
 	}
 	cases := []struct {
 		name, method, path string
@@ -436,7 +436,7 @@ func TestMCPArgumentsMaskIsRefused(t *testing.T) {
 	// a) cert-forge over MCP arguments: an admin signing cert with an attacker key.
 	forge := map[string]any{
 		"owner": "admin", "name": "cert-forge",
-		"cryptoAlgorithm": "RS256", "privateKey": attackerPEM,
+		"cryptoAlgorithm": "MLDSA65", "privateKey": attackerPEM,
 	}
 	if status, isErr := h.mcpToolCall(t, boss, "post_iam_certs", forge); status != http.StatusOK || !isErr {
 		t.Fatalf("MCP cert-forge (non-super) = status %d isError %v, want 200/true (refused)", status, isErr)
@@ -463,7 +463,7 @@ func TestMCPArgumentsMaskIsRefused(t *testing.T) {
 	root := h.token(t, "admin/root")
 	legit := map[string]any{
 		"owner": "admin", "name": "cert-legit",
-		"cryptoAlgorithm": "RS256", "privateKey": rsaKeyToPEM(t, h.key),
+		"cryptoAlgorithm": "MLDSA65", "privateKey": rsaKeyToPEM(t, h.key),
 	}
 	if status, isErr := h.mcpToolCall(t, root, "post_iam_certs", legit); status != http.StatusOK || isErr {
 		t.Fatalf("MCP cert create by SuperAdmin = status %d isError %v, want 200/false (allowed)", status, isErr)

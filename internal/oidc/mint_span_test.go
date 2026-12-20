@@ -38,7 +38,7 @@ var declarations = []struct {
 // the way.
 func storeApp(t *testing.T, db orm.DB, owner, org, clientID, mode string, shared bool) *schema.Application {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+clientID)
+	seedMLDSACert(t, db, "cert-"+clientID)
 	a := orm.New[schema.Application](db)
 	a.Owner, a.Name, a.ClientId = owner, clientID, clientID
 	a.Organization = org

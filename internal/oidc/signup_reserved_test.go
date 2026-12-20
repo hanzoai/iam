@@ -31,7 +31,7 @@ type fullApp struct {
 
 func seedAppFull(t *testing.T, db orm.DB, a fullApp) {
 	t.Helper()
-	seedRSACert(t, db, "cert-"+a.clientID)
+	seedMLDSACert(t, db, "cert-"+a.clientID)
 	app := orm.New[schema.Application](db)
 	app.Owner = "admin"
 	app.Name = a.clientID

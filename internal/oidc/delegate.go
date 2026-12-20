@@ -266,7 +266,7 @@ func delegationCerts(ctx context.Context, db orm.DB) ([]*schema.Cert, error) {
 	out := certs[:0]
 	for _, c := range certs {
 		if c.Delegates() && policy.IsSigningOwner(c.Owner) && !strings.EqualFold(c.Type, "SSL") &&
-			signingAlgs[strings.ToUpper(strings.ReplaceAll(c.CryptoAlgorithm, "-", ""))] {
+			isAllowedSigningAlg(c) {
 			out = append(out, c)
 		}
 	}

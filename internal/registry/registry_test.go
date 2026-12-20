@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -25,6 +26,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/cred"
@@ -123,7 +125,7 @@ func newServer(t *testing.T) (*zip.App, orm.DB, *keyring) {
 	t.Helper()
 	db := openTestDB(t)
 	kr := testKeyring(t)
-	app := zip.New(zip.Config{AppName: "iam-registry-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-registry-test", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	route(app.Group(""), db, func() (*keyring, error) { return kr, nil })
 	return app, db, kr
 }
@@ -1237,24 +1239,24 @@ func TestToken_UserPush_UnaffectedByAppList(t *testing.T) {
 	}
 }
 
-func seedOIDCSigningCert(t *testing.T, db orm.DB) (*rsa.PrivateKey, string) {
+func seedOIDCSigningCert(t *testing.T, db orm.DB) (*mldsa65.PrivateKey, string) {
 	t.Helper()
 	t.Setenv("IAM_ISSUER", "https://hanzo.id")
 	if err := oidc.InitIssuerResolver(); err != nil {
 		t.Fatalf("init issuer resolver: %v", err)
 	}
-	key, err := parseRSAPEM([]byte(goldenKeyPEM))
+	_, key, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatalf("parse golden key: %v", err)
+		t.Fatalf("generate mldsa65 key: %v", err)
 	}
 	const kid = "cert-hanzo-oidc-test"
 	privPEM := string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+		Type: "MLDSA65 PRIVATE KEY", Bytes: key.Bytes(),
 	}))
 	iamkeyring.Set(kid, privPEM)
 	c := orm.New[schema.Cert](db)
 	c.Owner, c.Name = "admin", kid
-	c.CryptoAlgorithm = "RS256"
+	c.CryptoAlgorithm = schema.AlgMLDSA65
 	c.SetId("admin/" + kid)
 	if err := c.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed oidc cert: %v", err)
@@ -1262,9 +1264,9 @@ func seedOIDCSigningCert(t *testing.T, db orm.DB) (*rsa.PrivateKey, string) {
 	return key, kid
 }
 
-func mintOIDCAccessToken(t *testing.T, key *rsa.PrivateKey, kid, sub string, imp bool) string {
+func mintOIDCAccessToken(t *testing.T, key *mldsa65.PrivateKey, kid, sub string, imp bool) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token",
 		"iss":       "https://hanzo.id",
 		"aud":       "hanzo-cli",

@@ -22,7 +22,7 @@ import (
 func newUnlinkServer(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	db := openTestDB(t)
-	app := zip.New(zip.Config{AppName: "iam-unlink-test", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "iam-unlink-test", DisableStartupMessage: true, ReadBufferSize: 16 * 1024})
 	Route(app.Group(""), db) // public: authorize/login/token AND the self-authenticating unlink
 	return app, db
 }

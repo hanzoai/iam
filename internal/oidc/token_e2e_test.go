@@ -5,7 +5,8 @@ package oidc
 
 import (
 	"context"
-	"crypto/rsa"
+	"crypto/rand"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -42,17 +44,17 @@ func openTestDB(t *testing.T) orm.DB {
 	return db
 }
 
-// seedAppWithCert creates a confidential app (hanzo-console) + its RSA cert.
-func seedAppWithCert(t *testing.T, db orm.DB, key *rsa.PrivateKey) *schema.Application {
+// seedAppWithCert creates a confidential app (hanzo-console) + its MLDSA65 cert.
+func seedAppWithCert(t *testing.T, db orm.DB, key *mldsa65.PrivateKey) *schema.Application {
 	t.Helper()
 	ctx := context.Background()
 
-	// Cert row: identity only. The PEM is deployment-supplied, held in memory.
+	// Cert row: identity only. The key is deployment-supplied, held in memory.
 	c := orm.New[schema.Cert](db)
 	c.Owner = "admin"
 	c.Name = "cert-hanzo"
-	c.CryptoAlgorithm = "RS256"
-	keyring.Set(c.Name, rsaKeyToPEM(t, key))
+	c.CryptoAlgorithm = schema.AlgMLDSA65
+	keyring.Set(c.Name, base64.StdEncoding.EncodeToString(key.Bytes()))
 	c.SetId("admin/cert-hanzo")
 	if err := c.CreateCtx(ctx); err != nil {
 		t.Fatalf("seed cert: %v", err)
@@ -79,7 +81,10 @@ func seedAppWithCert(t *testing.T, db orm.DB, key *rsa.PrivateKey) *schema.Appli
 // JWT. Proves the full code→token flow over a real store, and that replay fails.
 func TestTokenExchange_EndToEnd(t *testing.T) {
 	db := openTestDB(t)
-	key := mustGenRSA(t)
+	pub, key, err := mldsa65.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	app := seedAppWithCert(t, db, key)
 	ctx := context.Background()
 	now := time.Unix(1_800_000_000, 0)
@@ -131,9 +136,8 @@ func TestTokenExchange_EndToEnd(t *testing.T) {
 
 	// The signed JWT verifies under the cert key with the right claims.
 	var claims Claims
-	pub := &key.PublicKey
 	parsed, err := jwt.ParseWithClaims(signed, &claims, func(*jwt.Token) (any, error) { return pub, nil },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
+		jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
 	if err != nil || !parsed.Valid {
 		t.Fatalf("verify signed token: %v", err)
 	}
@@ -150,15 +154,6 @@ func TestTokenExchange_EndToEnd(t *testing.T) {
 }
 
 // --- helpers ---
-
-func mustGenRSA(t *testing.T) *rsa.PrivateKey {
-	t.Helper()
-	k, err := rsaGenTest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
 
 // TestMain boots the package the way a server boots (server.RequireIssuer): the
 // issuer is https://hanzo.id and no host signs in anywhere else. A test that

@@ -56,7 +56,7 @@ func (failQuery) GetAll(context.Context, interface{}) ([]orm.Key, error) {
 // is a 500, not a 200 empty page.
 func TestListStoreFaultIsInternal(t *testing.T) {
 	h := newHarness(t)
-	app := zip.New(zip.Config{AppName: "projects-list-fault", DisableStartupMessage: true})
+	app := zip.New(zip.Config{AppName: "projects-list-fault", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	routes.Route(app, projQueryFailDB{DB: h.db})
 	if err := app.Build(); err != nil {
 		t.Fatalf("build: %v", err)

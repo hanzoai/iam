@@ -25,6 +25,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -32,7 +33,7 @@ import (
 // minted is sub's access token issued at iat.
 func (h *harness) minted(t *testing.T, sub string, iat time.Time) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+	tok := jwt.NewWithClaims(oidc.SigningMethodMLDSA65, jwt.MapClaims{
 		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test",
 		"sub": sub, "iat": iat.Unix(), "exp": time.Now().Add(time.Hour).Unix(),
 	})

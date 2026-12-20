@@ -198,7 +198,7 @@ func TestDeviceInfo_SuperAdminSessionApprovesNothing(t *testing.T) {
 	seedUserInOrg(t, db, "admin", "root", "root@admin.example", "pw")
 
 	// Seed an admin-org app so admin/root can establish a real browser session.
-	seedRSACert(t, db, "cert-admin-console")
+	seedMLDSACert(t, db, "cert-admin-console")
 	adminApp := orm.New[schema.Application](db)
 	adminApp.Owner, adminApp.Name, adminApp.ClientId = "admin", "admin-console", "admin-console"
 	adminApp.Organization, adminApp.Cert, adminApp.EnablePassword = "admin", "cert-admin-console", true
