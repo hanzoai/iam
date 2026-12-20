@@ -1240,6 +1240,15 @@ Tokens carry header `alg: ML-DSA-65`. The first spelling (`MLDSA65`, kty `MLDSA`
 signed and published for the certs that carry it, and goes with the classical certs. `iam keygen --out <file>` makes the key: private JWK to the file (0400, never overwritten), public JWK and fingerprint to
 stdout; the private half is never printed.
 
+A platform signing cert created through the cert route (`POST /v1/iam/certs`, SuperAdmin, owner `admin` or
+`built-in`, `type` `jwk`, `cryptoAlgorithm` `ML-DSA-65`) with no `certificate` gets its key made by IAM when
+the host installed a `keyring.Vault` and nothing is mounted for the name: the private JWK is stored through
+the Vault (KMS `/iam`, secret name the cert name) and the row carries the public JWK. IAM never reads it back
+through the Vault, because the KMS bearer is signed by the key it would fetch; the operator projects
+`/iam` to the mount. A cert created with a `certificate`, or with a key mounted, is only registered.
+Writing a `certificate` for a platform cert (create or PUT) is refused unless it is the public half of the
+key this process holds.
+
 An application names the cert it signs with (`cert`), and nothing re-reads that name once the row
 exists: the seed creates missing rows and reconciles only policy fields, `iam provision` upserts the
 applications it declares, a registered client keeps the default of its day. `iam recert` is the one
@@ -1271,7 +1280,10 @@ with; one made before is the first spelling or RS256 and the organization replac
 was on the first spelling before; it checks nothing, and is for the hour a rollback needs it.
 
 Order of the cutover:
-1. The keys are generated (`iam keygen`, one per `-pq` row: ten with `cert-karma-pq`) into KMS and mounted, and their public JWKs written into the
+1. The keys are made by IAM (`POST /v1/iam/certs` as SuperAdmin, one per `-pq` row: ten with `cert-karma-pq`;
+   the Vault stores each private JWK in KMS `/iam`, and the operator projects `/iam` to the mount; `iam keygen`
+   is for a dev box) before the universe rows are merged, because a row that exists answers 409; and mounted,
+   and their public JWKs, read back from the API, written into the
    `certificate` of the universe rows (the CI gate `iam_certs_test.py` stays red until every `-pq` row
    carries one). The seed creates a signing row with no key and gives it the declared one only on a pod
    that holds the matching mounted key (`pinCert`), so the order of merge and mount does not matter: a row

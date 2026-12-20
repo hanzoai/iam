@@ -8,10 +8,13 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	policy "hanzo.ai/authz"
 )
 
 // Vault holds the private half of ORGANIZATION signing certs (schema.CertTenant),
-// which IAM generates and the host keeps in custody. It is a different thing from
+// which IAM generates and the host keeps in custody, and takes the private half of a platform
+// signing cert that IAM generates (PutPlatform) without ever giving it back. It is a different thing from
 // the platform ring above: platform keys are supplied by the deployment and read
 // from its mount, and a tenant's key is never read from there, so no mount path,
 // kid or name can hand one org's key to another or a platform key to an org.
@@ -86,6 +89,31 @@ func PutTenant(ctx context.Context, org, name, pem string) error {
 		return errors.New("keyring: a tenant key needs an org, an addressable name and a key")
 	}
 	return v.Put(ctx, org, name, pem)
+}
+
+// HasVault reports whether the host installed a Vault.
+func HasVault() bool {
+	_, err := vaultOf()
+	return err == nil
+}
+
+// Holds reports whether this process already has key material for a platform cert name, in
+// the ring or on the mount.
+func Holds(name string) bool { return lookup(name) != "" }
+
+// PutPlatform stores a newly generated key for a platform signing cert through the Vault, and
+// writes it there only: it is never read back through the Vault. The operator delivers it
+// from KMS to the mount, because IAM cannot fetch the key its own tokens are signed with
+// over a KMS that accepts only tokens signed by it.
+func PutPlatform(ctx context.Context, owner, name, material string) error {
+	v, err := vaultOf()
+	if err != nil {
+		return err
+	}
+	if !policy.IsSigningOwner(owner) || !addressable(name) || material == "" {
+		return errors.New("keyring: a platform key needs a signing owner, an addressable name and a key")
+	}
+	return v.Put(ctx, owner, name, material)
 }
 
 // TenantKey returns the PEM held for (org, name) that satisfies matches: from the cache
