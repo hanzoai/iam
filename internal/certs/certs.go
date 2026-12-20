@@ -171,6 +171,13 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	if in.Scope == schema.CertTenant {
 		return h.createTenant(ctx, in)
 	}
+	// A signing cert is an ML-DSA-65 key and no other: an algorithm this issuer does not
+	// sign with is refused rather than recorded as a row that will never sign.
+	if !strings.EqualFold(in.Type, "SSL") {
+		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" && alg != schema.AlgMLDSA65 {
+			return nil, zip.ErrBadRequest("a signing cert is " + schema.AlgMLDSA65)
+		}
+	}
 	// A platform cert never takes a name an organization's cert signs under, whatever its case.
 	if policy.IsSigningOwner(in.Owner) {
 		taken, err := store.TenantKidTaken(ctx, h.db, in.Name)
@@ -194,9 +201,12 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	model := cert.Model
 	*cert = *in
 	cert.Model = model
-	// A signing cert is ML-DSA-65 unless it says otherwise.
-	if !strings.EqualFold(cert.Type, "SSL") && strings.TrimSpace(cert.CryptoAlgorithm) == "" {
+	// A signing cert is an ML-DSA-65 AKP JWK.
+	if !strings.EqualFold(cert.Type, "SSL") {
 		cert.CryptoAlgorithm = schema.AlgMLDSA65
+		if cert.Type == "" {
+			cert.Type = "jwk"
+		}
 	}
 	if cert.CreatedTime == "" {
 		cert.CreatedTime = time.Now().UTC().Format(time.RFC3339)
