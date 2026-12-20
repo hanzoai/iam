@@ -120,8 +120,8 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 		if _, err := schema.Username(handle); err != nil {
 			return tokenError(c, 400, "invalid_request", "organization is too long to hold a runner account")
 		}
-		if policy.IsPlatformOrg(org) || caller.Owner != org || !caller.IsAdmin {
-			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of its own tenant organization")
+		if !runnerOrg(org) || caller.Owner != org || !caller.IsAdmin {
+			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of its own organization")
 		}
 
 		app, err := runnerApp(ctx, db)
@@ -204,11 +204,16 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 	}
 }
 
+// runnerOrg reports whether org may hold a runner: a tenant, or an org the platform runs
+// under its own name, for which its own administrator mints. Never a reserved org (the
+// admin org, built-in) and never a brand's directory, which is no one's tenant.
+func runnerOrg(org string) bool { return !policy.IsReservedOrg(org) && !policy.IsDirectory(org) }
+
 // isRunnerAccount reports whether sa is the account a runner credential is for:
-// `<org>-runner` of a tenant. An agent's account is never one, whichever application
-// its registration names.
+// `<org>-runner` of an org that may hold one. An agent's account is never one, whichever
+// application its registration names.
 func isRunnerAccount(sa *schema.User) bool {
-	return sa.Name == sa.Owner+"-"+runnerAccount && !policy.IsPlatformOrg(sa.Owner)
+	return sa.Name == sa.Owner+"-"+runnerAccount && runnerOrg(sa.Owner)
 }
 
 // recordRunner files what was done to a runner credential under its organization: user

@@ -1172,9 +1172,10 @@ runner on.
 
 **Who mints**: the administrator of that organization, with their OWN sign-in
 (`bearerAccount`: no `act`, no impersonation, not a machine, and never a runner's token). The
-org must be a tenant: the admin org, the reserved orgs, the platform's orgs and the
-directories (`policy.IsPlatformOrg`) are refused, and so is a SuperAdmin minting for a
-tenant. The account is `serviceaccounts.Enroll`ed, or found if `<org>-runner` is already a
+org may be a tenant or one the platform runs under its own name (`hanzo`, `lux`, `zoo`: its
+own administrator mints, and its runner is billed to it); the reserved orgs (`IsReservedOrg`)
+and the brands' directories (`IsDirectory`) are refused, and so is a SuperAdmin minting for
+any org. The account is `serviceaccounts.Enroll`ed, or found if `<org>-runner` is already a
 service account. A mint again writes a new registration, points the account's Tag at it (the
 one `agentAccount` honours) and deletes the rows before it: one credential is live. Audited as
 service-account create (first) or update; every exchange is audited as `runner-token` under
