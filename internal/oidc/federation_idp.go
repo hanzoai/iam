@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
@@ -288,6 +289,13 @@ func directReason(err error) string {
 	}
 }
 
+// externalFederationAlgs is the closed set of asymmetric JWS algorithms accepted
+// on inbound OIDC id_tokens from external identity providers (external-protocol
+// adapter boundary: Google, Apple, Okta, Azure AD, etc. still sign RS/ES, while
+// PQ-capable federated IdPs sign MLDSA65). Isolated from IAM's own PQ-default
+// CryptoPolicy (which emits and verifies MLDSA65 only by default).
+var externalFederationAlgs = []string{algMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+
 // oidcVerifyDirectIDToken verifies a directly-presented IdP id_token (e.g. from
 // Google One-Tap) against the provider's discovered JWKS, issuer, client_id
 // audience, expiry, and freshness.
@@ -298,7 +306,7 @@ func oidcVerifyDirectIDToken(ctx context.Context, p *schema.Provider, idToken, n
 	}
 	var claims idTokenClaims
 	tok, err := jwt.ParseWithClaims(idToken, &claims, jwksKeyfunc(ctx, cfg.jwksURL),
-		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}),
+		jwt.WithValidMethods(externalFederationAlgs),
 		jwt.WithIssuer(cfg.issuer),
 		jwt.WithAudience(p.ClientId),
 		jwt.WithExpirationRequired(),
@@ -390,7 +398,7 @@ type idTokenClaims struct {
 func verifyIDToken(ctx context.Context, idToken, jwksURL, issuer, audience, nonce string, now time.Time) (idTokenClaims, error) {
 	var claims idTokenClaims
 	tok, err := jwt.ParseWithClaims(idToken, &claims, jwksKeyfunc(ctx, jwksURL),
-		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}),
+		jwt.WithValidMethods(externalFederationAlgs),
 		jwt.WithIssuer(issuer),
 		jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(),
@@ -722,10 +730,22 @@ func selectJWKSKey(set jwkSet, kid string) (any, bool, error) {
 	return nil, false, nil
 }
 
-// publicKey materializes a JWK into a crypto public key (RSA or EC). Only the
-// two families iam signs with are supported; any other key type is refused.
+// publicKey materializes a JWK into a crypto public key (MLDSA65, RSA, or EC).
+// MLDSA65 enables PQ-native federated IdPs and workload clusters; RSA and EC
+// remain scoped to external third-party OIDC/K8s/GitHub adapters. Any other
+// key type is refused.
 func (k jwk) publicKey() (any, error) {
 	switch k.Kty {
+	case "MLDSA":
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(k.X, "="))
+		if err != nil || len(raw) == 0 {
+			return nil, errors.New("federation: bad JWKS MLDSA public key")
+		}
+		pk := new(mldsa65.PublicKey)
+		if err := pk.UnmarshalBinary(raw); err != nil {
+			return nil, fmt.Errorf("federation: bad JWKS MLDSA65 public key: %w", err)
+		}
+		return pk, nil
 	case "RSA":
 		n, err := b64uBigInt(k.N)
 		if err != nil {
