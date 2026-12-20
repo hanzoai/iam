@@ -56,7 +56,7 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), versionCmd(), workloadCredentialCmd(), keygenCmd())
+	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), recertCmd(), versionCmd(), workloadCredentialCmd(), keygenCmd())
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "iam: %v\n", err)
