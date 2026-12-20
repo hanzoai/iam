@@ -229,47 +229,73 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	if err := h.pinRefused(cert, cert.Certificate); err != nil {
 		return nil, err
 	}
-	generated, err := generatePlatformKey(ctx, cert)
-	if err != nil {
+	generate := wantsPlatformKey(cert)
+	if generate && !keyring.Addressable(cert.Name) {
+		return nil, zip.ErrBadRequest("a cert's name is letters, digits, dash, underscore and dot")
+	}
+	// The row is claimed first and only the claimant goes on: the name is taken once, so a retry
+	// or a second replica never makes a second key for it, and a key that cannot be stored
+	// leaves no row.
+	if err := h.insert(ctx, cert); err != nil {
 		return nil, err
 	}
-
-	if err := cert.CreateCtx(ctx); err != nil {
-		if generated {
-			_ = keyring.DropTenant(context.WithoutCancel(ctx), cert.Owner, cert.Name)
-		}
-		return nil, zip.ErrInternal(err.Error())
+	if !generate {
+		return cert, nil
 	}
+	pub, err := generatePlatformKey(ctx, cert)
+	if err != nil {
+		_ = cert.DeleteCtx(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	// The public half is answered and not stored: a row that publishes it before a pod mounts
+	// the key is a kid every pod must be able to sign under, and one that restarts before the
+	// key reaches it refuses to start. The row publishes once a pod holds the key, and the
+	// seed pins the declared public half on a pod that holds it.
+	cert.Certificate = pub
 	return cert, nil
 }
 
-// generatePlatformKey gives a new platform ML-DSA-65 signing cert its key when the request
-// brought none, the host installed a Vault and nothing is mounted for the name: IAM makes
-// the key, stores the private half through the Vault (KMS) and publishes the public half in
-// the row. It does not read the key back: the operator delivers it from KMS to the mount,
-// where every pod reads it. A cert created with a public key, or with a key already mounted,
-// is only registered, as before.
-func generatePlatformKey(ctx context.Context, cert *schema.Cert) (bool, error) {
-	if !policy.IsSigningOwner(cert.Owner) || strings.EqualFold(cert.Type, "SSL") ||
-		cert.CryptoAlgorithm != policy.AlgMLDSA65 || strings.TrimSpace(cert.Certificate) != "" ||
-		!keyring.HasVault() || keyring.Holds(cert.Name) {
-		return false, nil
+// insert adds a new cert row and refuses a name already held: the orm's Create is an upsert, and
+// a create must never replace a row.
+func (h *Handler) insert(ctx context.Context, cert *schema.Cert) error {
+	now := time.Now()
+	cert.CreatedAt, cert.UpdatedAt = now, now
+	if err := orm.SerializeFields(cert); err != nil {
+		return zip.ErrInternal(err.Error())
 	}
-	if !keyring.Addressable(cert.Name) {
-		return false, zip.ErrBadRequest("a cert's name is letters, digits, dash, underscore and dot")
+	switch created, err := h.db.CreateIfAbsent(ctx, cert.Key(), cert); {
+	case err != nil:
+		return zip.ErrInternal(err.Error())
+	case !created:
+		return zip.ErrConflict("cert already exists")
 	}
+	return nil
+}
+
+// wantsPlatformKey reports whether a new platform ML-DSA-65 signing cert is to be given a key by
+// IAM: the request brought none, the host installed a Vault and nothing is mounted for the name.
+// A cert created with a public key, or with a key already mounted, is only registered.
+func wantsPlatformKey(cert *schema.Cert) bool {
+	return policy.IsSigningOwner(cert.Owner) && !strings.EqualFold(cert.Type, "SSL") &&
+		cert.CryptoAlgorithm == policy.AlgMLDSA65 && strings.TrimSpace(cert.Certificate) == "" &&
+		keyring.HasVault() && !keyring.Holds(cert.Name)
+}
+
+// generatePlatformKey makes the key of a platform cert, stores the private half through the Vault
+// (KMS) and returns the public half. It does not read the key back: the operator delivers it from
+// KMS to the mount, where every pod reads it.
+func generatePlatformKey(ctx context.Context, cert *schema.Cert) (string, error) {
 	priv, pub, _, err := generateTenantKey(cert.Name, 1)
 	if err != nil {
-		return false, zip.ErrInternal("generate the key")
+		return "", zip.ErrInternal("generate the key")
 	}
 	switch err := keyring.PutPlatform(ctx, cert.Owner, cert.Name, priv); {
 	case errors.Is(err, keyring.ErrExists):
-		return false, zip.ErrConflict("a key is already held for that name")
+		return "", zip.ErrConflict("a key is already held for that name")
 	case err != nil:
-		return false, zip.Errorf(http.StatusBadGateway, "the key vault refused the key")
+		return "", zip.Errorf(http.StatusBadGateway, "the key vault refused the key")
 	}
-	cert.Certificate = pub
-	return true, nil
+	return pub, nil
 }
 
 // pinRefused answers a write of a platform cert's public key that is not the key this process
@@ -346,6 +372,13 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	// set while it still signs, and a rotation is a new cert.
 	if in.Type != "" && !strings.EqualFold(in.Type, cert.Type) {
 		return nil, zip.ErrBadRequest("a cert's type is set when it is created")
+	}
+	if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" && alg != cert.CryptoAlgorithm {
+		return nil, zip.ErrBadRequest("a cert's algorithm is set when it is created")
+	}
+	// A delegation key that becomes a JWT one is published to every verifier.
+	if in.Scope != "" && in.Scope != cert.Scope {
+		return nil, zip.ErrBadRequest("a cert's scope is set when it is created")
 	}
 	if in.Certificate != "" && in.Certificate != cert.Certificate {
 		if err := h.pinRefused(cert, in.Certificate); err != nil {

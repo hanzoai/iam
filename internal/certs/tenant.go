@@ -45,6 +45,9 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	if in.Name != strings.ToLower(in.Name) || len(in.Name) > maxTenantName || !keyring.Addressable(in.Name) {
 		return nil, zip.ErrBadRequest("a tenant cert's name is lowercase letters, digits, dash, underscore and dot, at most 64 characters")
 	}
+	if strings.HasPrefix(in.Name, "cert-") {
+		return nil, zip.ErrBadRequest("a tenant cert's name does not begin with cert-: that is where platform certs are named")
+	}
 	if in.Certificate != "" || in.AccessKey != "" || in.AccessSecret != "" || in.Provider != "" {
 		return nil, zip.ErrBadRequest("a tenant cert's key is generated here and cannot be supplied")
 	}
