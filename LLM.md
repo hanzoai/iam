@@ -1282,9 +1282,17 @@ was on the first spelling before; it checks nothing, and is for the hour a rollb
 Order of the cutover:
 1. The keys are made by IAM (`POST /v1/iam/certs` as SuperAdmin, one per `-pq` row: ten with `cert-karma-pq`;
    the Vault stores each private JWK in KMS `/iam`, and the operator projects `/iam` to the mount; `iam keygen`
-   is for a dev box) before the universe rows are merged, because a row that exists answers 409; and mounted,
-   once the secrets exist the operator's `/iam` projection names them (a projection of a name that does not
-   exist fails every key in it), and their public JWKs, read back from the API, are written into the
+   is for a dev box) before the universe rows are merged, because a row that exists answers 409; and mounted.
+   Only an S1b host can make them, so the hanzo.id host runs S1b first (the host half of step 2), and its
+   pod carries what the Vault needs: IAM's machine identity (Secret `iam-kms-auth` at `/etc/iam-kms-auth`),
+   a READ and WRITE grant for that identity on `/iam` env `prod` in the KMS declaration, and the keys the
+   operator syncs into the Secret the pod mounts beside the keys it already holds
+   (`infra/k8s/iam/signing-keys-kmssecret.yaml` in universe, applied only after the ten secrets exist).
+   Create them one at a time: the KMS write is an upsert with no create-if-absent, so two creates of one
+   name at once can overwrite each other's key while one row wins. Then check each: the mounted file's
+   public half equals the row's `certificate`, and the JWKS lists the kid, before the next step. The
+   operator's `/iam` projection names the keys only once the secrets exist (a projection of a name that does
+   not exist fails every key in it), and their public JWKs, read back from the API, are written into the
    `certificate` of the universe rows (the CI gate `iam_certs_test.py` stays red until every `-pq` row
    carries one). The seed creates a signing row with no key and gives it the declared one only on a pod
    that holds the matching mounted key (`pinCert`), so the order of merge and mount does not matter: a row
