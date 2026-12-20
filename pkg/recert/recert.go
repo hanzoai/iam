@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
