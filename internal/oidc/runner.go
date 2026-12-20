@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -29,10 +30,12 @@ import (
 // the Factory accepts a runner on:
 //
 //	POST /v1/iam/service-accounts/runner  {"organization":"acme"}   Authorization: Bearer <the administrator's own>
-//	  → {credential, expires, id, subject}   the credential is shown once
+//	  → {credential, expires, id, subject}   the credential is shown once; subject is the
+//	    account's UUID, the `sub` of its tokens
 //	POST /v1/iam/oauth/token  grant_type=jwt-bearer  assertion=<credential>
-//	  → access_token (10 minutes): azp and aud IAM_RUNNER_CLIENT, owner and `orgs` the
-//	    org alone with the role admin, scope `runner`, hanzo_runner {for, kind org, id}
+//	  → access_token (10 minutes): sub the account's UUID, azp and aud IAM_RUNNER_CLIENT,
+//	    owner and `orgs` the org alone with the role admin, scope `runner`, hanzo_runner
+//	    {for, kind org, id}
 //
 // Minting again replaces the credential: the account holds the registration it was
 // last filed for (its Tag), so the one before it exchanges for nothing. Deleting the
@@ -120,7 +123,13 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 		if _, err := schema.Username(handle); err != nil {
 			return tokenError(c, 400, "invalid_request", "organization is too long to hold a runner account")
 		}
-		if !runnerOrg(org) || caller.Owner != org || !caller.IsAdmin {
+		administers := false
+		if runnerOrg(org) {
+			if administers, err = administersOrg(ctx, db, caller, org); err != nil {
+				return tokenError(c, 500, "server_error", "")
+			}
+		}
+		if !administers {
 			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of its own organization")
 		}
 
@@ -147,6 +156,9 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			if err == nil && (sa == nil || sa.Type != schema.ServiceAccount || sa.IsForbidden || sa.IsDeleted) {
 				return tokenError(c, 409, "invalid_request", handle+" is held by an account that is not a usable service account")
 			}
+		}
+		if err == nil {
+			sa, err = runnerSubject(ctx, db, sa)
 		}
 		if err != nil {
 			return tokenError(c, 500, "server_error", "")
@@ -199,9 +211,54 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			"credential": assertion,
 			"expires":    until.UTC().Format(time.RFC3339),
 			"id":         regID,
-			"subject":    account,
+			"subject":    sa.Id,
 		})
 	}
+}
+
+// administersOrg reports whether u holds the owner or admin role in org: as the
+// administrator of the org it lives in, or by an org-wide membership of org, which is how
+// most tenants are administered (a person's account lives in a brand's directory and
+// belongs to the orgs they work in). policy.Principal.AdminOf is the one question, asked
+// of the same two facts IAM asks it of elsewhere: the account's own org and admin flag, and
+// its membership row. Only the org-wide row counts, because a grant scoped to a workspace
+// or a project is no authority over the org. A SuperAdmin acts for no tenant's runner.
+func administersOrg(ctx context.Context, db orm.DB, u *schema.User, org string) (bool, error) {
+	if u.SuperAdmin() {
+		return false, nil
+	}
+	p := &policy.Principal{Org: u.Owner, User: u.Name, Admin: u.IsAdmin}
+	m, err := store.MembershipIn(ctx, db, u.Owner+"/"+u.Name, org, "", "")
+	if err != nil {
+		return false, err
+	}
+	if m != nil {
+		p.Orgs = map[string]policy.Role{org: policy.Role(m.Role)}
+	}
+	return p.AdminOf(org), nil
+}
+
+// runnerSubject is sa carrying the subject its tokens name: its own stable UUID, which
+// the Factory binds to the account it holds for the runner, and never the
+// `<org>/<org>-runner` natural key a service account is filed under (a person's subject
+// is a UUID, and the Factory binds no other). An account filed before it had one is given
+// it here, once, under the row's lock; every call after returns what it was given.
+func runnerSubject(ctx context.Context, db orm.DB, sa *schema.User) (*schema.User, error) {
+	if isUUID(sa.Id) {
+		return sa, nil
+	}
+	return updateUser(ctx, db, sa.Owner, sa.Name, func(_ orm.DB, u *schema.User) error {
+		if !isUUID(u.Id) {
+			u.Id = uuid.NewString()
+		}
+		return nil
+	})
+}
+
+// isUUID reports whether s is spelled the way uuid.NewString spells one.
+func isUUID(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id.String() == s
 }
 
 // runnerOrg reports whether org may hold a runner: a tenant, or an org the platform runs
@@ -235,11 +292,15 @@ func recordRunner(c *zip.Ctx, db orm.DB, action, user string, sa *schema.User, r
 }
 
 // runnerAccess mints the access token the exchange of registration regID yields: the
-// account's user token, user-shaped (the Factory reads a `program` token as an
-// application's), its org the only one it names and the role there admin, scope exactly
+// account's user token, its `sub` the account's UUID (runnerSubject), user-shaped (the
+// Factory reads a `program` token as an application's), its org the only one it names and the role there admin, scope exactly
 // `runner`, and the marker. Nothing the request asked for is read. It is not recorded
 // by digest, as an agent's is: it lives minutes and the Factory never introspects it.
 func runnerAccess(ctx context.Context, db orm.DB, app *schema.Application, sa *schema.User, regID, iss string, at origin, now time.Time) (string, time.Duration, error) {
+	sa, err := runnerSubject(ctx, db, sa)
+	if err != nil {
+		return "", 0, err
+	}
 	signer, err := signerFor(ctx, db, app, iss, at)
 	if err != nil {
 		return "", 0, err

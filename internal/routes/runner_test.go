@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -41,7 +42,7 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 	var minted struct {
 		Credential, Subject string
 	}
-	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || minted.Subject != "orgb/orgb-runner" {
+	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || uuid.Validate(minted.Subject) != nil {
 		t.Fatalf("mint: %d %.200s", status, body)
 	}
 

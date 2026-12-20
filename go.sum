@@ -239,8 +239,8 @@ gopkg.in/natefinch/lumberjack.v2 v2.2.1/go.mod h1:YD8tP3GAjkrDg1eZH7EGmyESg/lsYs
 gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 hanzo.ai/account v0.3.4 h1:tYbZYwDruD66IasDUJ8mmsvJN7AZPepf+RXq+DL7KKs=
 hanzo.ai/account v0.3.4/go.mod h1:Us8hkSgm6quvNKShE/C1mia4fwZ0b3vufOZsR0NBtos=
-hanzo.ai/authz v1.10.51 h1:/IacqYbKeCJQ3vI2DwlOMUaUdghr4L46lO2X5BG27qk=
-hanzo.ai/authz v1.10.51/go.mod h1:oR/xLqYQDehGMAwi8Y9c+83SPOCAXbYMVr0O636o+YE=
+hanzo.ai/authz v1.10.52 h1:x1Pw1F0ggLvwwa5I337tNM5zLBRHSMPJissb+KP6D9o=
+hanzo.ai/authz v1.10.52/go.mod h1:oR/xLqYQDehGMAwi8Y9c+83SPOCAXbYMVr0O636o+YE=
 hanzo.ai/csqlite v0.1.4 h1:ER196WW41jGKnvZHQa70B5dZnIknPGbThzuHHCVjpFA=
 hanzo.ai/csqlite v0.1.4/go.mod h1:xerBKfUV5y95v7FZklcs5CesEqgZ4OZE6nDcCpB2hoQ=
 hanzo.ai/dbx v1.17.6 h1:dSY7t6jZUPTZ4BaG62LmIngCRhI+0jfxfy6j1GVr3/4=

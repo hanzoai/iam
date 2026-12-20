@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,10 @@ import (
 // runner on. Driven through the real router, as the agent tests are.
 
 const testRunnerClient = "hanzo-git"
+
+// factorySubject is what the Factory binds to an account it holds for an IAM subject: a
+// UUID (models/user IAMPersonSubject), and nothing else IAM issues.
+var factorySubject = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // offerRunners makes testRunnerClient the application runner credentials are issued
 // through, declared the way a provision document derives it: the jwt-bearer grant.
@@ -108,7 +113,8 @@ func TestRunnerMint_TheExchangeYieldsTheForgesToken(t *testing.T) {
 	minted := runnerOf(t, app, db, runnerApp)
 
 	regID := minted["id"].(string)
-	if !validRegistrationID(regID) || minted["subject"] != "acme/acme-runner" {
+	subject, _ := minted["subject"].(string)
+	if !validRegistrationID(regID) || !factorySubject.MatchString(subject) {
 		t.Fatalf("mint answered %v", minted)
 	}
 	until, err := time.Parse(time.RFC3339, minted["expires"].(string))
@@ -121,6 +127,9 @@ func TestRunnerMint_TheExchangeYieldsTheForgesToken(t *testing.T) {
 	sas := runnerAccounts(t, db)
 	if len(sas) != 1 || sas[0].Name != "acme-runner" || sas[0].Tag != regID || sas[0].IsAdmin || !sas[0].Machine() || sas[0].PasswordHash != "" {
 		t.Fatalf("accounts = %+v", sas)
+	}
+	if sas[0].Id != subject {
+		t.Errorf("the account's id = %q, the mint's subject = %q", sas[0].Id, subject)
 	}
 
 	// The broker's exchange; the request's scope and resource are not what is signed.
@@ -154,7 +163,7 @@ func TestRunnerMint_TheExchangeYieldsTheForgesToken(t *testing.T) {
 			t.Errorf("claim %s is null", k)
 		}
 	}
-	if p["iss"] != "https://hanzo.id" || p["sub"] != "acme/acme-runner" || p["tokenType"] != "access-token" {
+	if p["iss"] != "https://hanzo.id" || p["sub"] != subject || p["tokenType"] != "access-token" {
 		t.Errorf("iss/sub/tokenType = %v/%v/%v", p["iss"], p["sub"], p["tokenType"])
 	}
 	if aud, _ := p["aud"].([]any); len(aud) != 1 || aud[0] != testRunnerClient || p["azp"] != testRunnerClient {
@@ -360,7 +369,7 @@ func TestRunnerMint_APlatformOrgsRunnerIsAMachine(t *testing.T) {
 	}
 
 	resp, minted := mintRunner(t, app, bearerOf(t, db, runnerApp, load("hanzo", "dave"), nil), `{"organization":"hanzo"}`)
-	if resp.StatusCode != 200 || minted["subject"] != "hanzo/hanzo-runner" {
+	if sub, _ := minted["subject"].(string); resp.StatusCode != 200 || !factorySubject.MatchString(sub) {
 		t.Fatalf("hanzo's own administrator minting for hanzo: %d %v", resp.StatusCode, minted)
 	}
 	resp, tok := exchangeRunner(t, app, minted["credential"].(string))
@@ -368,6 +377,9 @@ func TestRunnerMint_APlatformOrgsRunnerIsAMachine(t *testing.T) {
 		t.Fatalf("exchange: %d %v", resp.StatusCode, tok)
 	}
 	p := payloadOf(t, tok["access_token"].(string))
+	if p["sub"] != minted["subject"] {
+		t.Errorf("sub = %v, want the mint's subject %v", p["sub"], minted["subject"])
+	}
 	orgs, _ := p["orgs"].([]any)
 	if o, _ := orgs[0].(map[string]any); len(orgs) != 1 || o["org"] != "hanzo" || o["role"] != "admin" ||
 		p["owner"] != "hanzo" || p["billing_account"] != account.Org("hanzo").String() {
@@ -530,6 +542,12 @@ func TestRunnerExchange_AnAgentStaysAnAgent(t *testing.T) {
 	if _, ok := p["hanzo_runner"]; ok || p["azp"] != testAgentClient || p["type"] != schema.Program || p["scope"] != "openid" {
 		t.Errorf("the agent's token = %v", p)
 	}
+	// Its subject is still the account's natural key: only a runner's is a UUID.
+	for _, sa := range runnerAccounts(t, db) {
+		if strings.Contains(sa.Name, "-agent-") && p["sub"] != sa.Owner+"/"+sa.Name {
+			t.Errorf("the agent's sub = %v, want %s/%s", p["sub"], sa.Owner, sa.Name)
+		}
+	}
 	if _, err := VerifyToken(tctx(), db, m["access_token"].(string)); err != nil {
 		t.Errorf("the agent's token is no bearer: %v", err)
 	}
@@ -616,5 +634,141 @@ func TestRunnerAccount_IsATenantsRunnerOnly(t *testing.T) {
 		if got := isRunnerAccount(&tc.sa); got != tc.want {
 			t.Errorf("%s: isRunnerAccount = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// Whoever holds the owner or admin role in a tenant by an org-wide membership mints for it,
+// wherever their own account lives: most tenants are administered from a brand's directory.
+// A plain member does not, nor does a grant scoped to a workspace, nor a SuperAdmin who holds
+// a membership there.
+func TestRunnerMint_ByMembershipOfTheOrg(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	pinClock(t)
+	seedApprover(t, db, "hanzo-id", "erin", "erin@hanzo.test", false, true)
+	seedApprover(t, db, "hanzo-id", "owen", "owen@hanzo.test", false, true)
+	seedApprover(t, db, "hanzo-id", "frank", "frank@hanzo.test", true, true) // the directory's own administrator
+	seedApprover(t, db, "hanzo-id", "gina", "gina@hanzo.test", false, true)
+	seedApprover(t, db, "hanzo-id", "hugo", "hugo@hanzo.test", false, true)
+	seedApprover(t, db, "admin", "root", "root@hanzo.test", true, true)
+	load := func(owner, name string) *schema.User {
+		u, err := store.GetUserByName(tctx(), db, owner, name)
+		if err != nil || u == nil {
+			t.Fatalf("load %s/%s: %v", owner, name, err)
+		}
+		return u
+	}
+	grant := func(user, org, workspace, role string) {
+		t.Helper()
+		if _, err := store.EnsureMembershipIn(tctx(), db, user, org, workspace, "", role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("hanzo-id/erin", "acme", "", store.RoleAdmin)
+	grant("hanzo-id/owen", "acme", "", store.RoleOwner)
+	grant("hanzo-id/gina", "acme", "", store.RoleMember)
+	grant("hanzo-id/hugo", "acme", "ws1", store.RoleAdmin)
+	grant("admin/root", "acme", "", store.RoleAdmin)
+	mint := func(owner, name, org string) (*http.Response, map[string]any) {
+		return mintRunner(t, app, bearerOf(t, db, runnerApp, load(owner, name), nil), `{"organization":"`+org+`"}`)
+	}
+
+	for _, who := range []string{"erin", "owen"} {
+		resp, m := mint("hanzo-id", who, "acme")
+		if sub, _ := m["subject"].(string); resp.StatusCode != 200 || !factorySubject.MatchString(sub) || m["credential"] == nil {
+			t.Errorf("%s, a directory account holding acme by membership: %d %v", who, resp.StatusCode, m)
+		}
+	}
+	// The mint is filed under the org and the administrator who made it.
+	for _, row := range auditRows(t, db, schema.ActionServiceAccountCreate) {
+		if row.Owner != "acme" || row.User != "hanzo-id/erin" {
+			t.Errorf("audit row = %+v", row)
+		}
+	}
+
+	for name, c := range map[string]struct{ owner, user, org string }{
+		"a plain member of the org":                    {"hanzo-id", "gina", "acme"},
+		"an administrator of one workspace only":       {"hanzo-id", "hugo", "acme"},
+		"the directory's administrator, no membership": {"hanzo-id", "frank", "acme"},
+		"an administrator of acme, minting for orgb":   {"hanzo-id", "erin", "orgb"},
+		"a SuperAdmin holding a membership":            {"admin", "root", "acme"},
+	} {
+		if resp, m := mint(c.owner, c.user, c.org); resp.StatusCode != 403 || m["credential"] != nil {
+			t.Errorf("%s: %d %v, want 403", name, resp.StatusCode, m)
+		}
+	}
+	if n := len(agentAccounts(t, db, "orgb")); n != 0 {
+		t.Errorf("orgb holds %d service accounts", n)
+	}
+	if n := len(runnerAccounts(t, db)); n != 1 {
+		t.Errorf("acme holds %d service accounts, want the one its administrators share", n)
+	}
+}
+
+// A runner's subject is its account's own UUID, from the mint on: stable across a mint again,
+// and given to an account filed under its natural key before there was one, by the mint and
+// by the exchange alike.
+func TestRunnerSubject_IsTheAccountsUUID(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	pinClock(t)
+	first := runnerOf(t, app, db, runnerApp)
+	subject, _ := first["subject"].(string)
+	if !factorySubject.MatchString(subject) {
+		t.Fatalf("mint answered %v", first)
+	}
+
+	exchanged := func(credential string) string {
+		t.Helper()
+		resp, m := exchangeRunner(t, app, credential)
+		if resp.StatusCode != 200 {
+			t.Fatalf("exchange: %d %v", resp.StatusCode, m)
+		}
+		sub, _ := payloadOf(t, m["access_token"].(string))["sub"].(string)
+		return sub
+	}
+	if sub := exchanged(first["credential"].(string)); sub != subject {
+		t.Errorf("sub = %q, want the mint's %q", sub, subject)
+	}
+
+	// An account filed before: the natural key as its id.
+	refile := func() {
+		t.Helper()
+		if _, err := updateUser(tctx(), db, "acme", "acme-runner", func(_ orm.DB, u *schema.User) error {
+			u.Id = "acme/acme-runner"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idOf := func() string {
+		sa, err := store.GetUserByName(tctx(), db, "acme", "acme-runner")
+		if err != nil || sa == nil {
+			t.Fatalf("load the runner account: %v", err)
+		}
+		return sa.Id
+	}
+	refile()
+	sub := exchanged(first["credential"].(string))
+	if !factorySubject.MatchString(sub) || idOf() != sub {
+		t.Errorf("the exchange gave sub %q to an account filed under %q", sub, idOf())
+	}
+	if again := exchanged(first["credential"].(string)); again != sub {
+		t.Errorf("the second exchange said %q, the first %q", again, sub)
+	}
+
+	refile()
+	alice, _ := store.GetUserByName(tctx(), db, "acme", "alice")
+	resp, second := mintRunner(t, app, bearerOf(t, db, runnerApp, alice, nil), `{"organization":"acme"}`)
+	got, _ := second["subject"].(string)
+	if resp.StatusCode != 200 || !factorySubject.MatchString(got) || idOf() != got {
+		t.Fatalf("a mint over an account filed under its natural key: %d %v (id %q)", resp.StatusCode, second, idOf())
+	}
+	// And the subject resolves to the account through the one decoder every verifier uses.
+	if u, err := store.GetUserBySubject(tctx(), db, got); err != nil || u == nil || u.Name != "acme-runner" {
+		t.Errorf("the subject %q resolves to %v (%v)", got, u, err)
+	}
+	if sub := exchanged(second["credential"].(string)); sub != got {
+		t.Errorf("sub = %q, want %q", sub, got)
 	}
 }
