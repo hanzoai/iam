@@ -1306,7 +1306,9 @@ Order of the cutover:
    `cert-delegation`, and every `cert-*-mldsa65`, the first spelling). The delete is soft and any later
    write to the row (a seed on a boot, a universe rolled back, `iam copy` from an older store) brings it
    back; a row with no key behind it signs nothing, which is why the keys go first. A delete is refused
-   while an application names the cert. With the keys gone there is no way back to S1b.
+   while an application names the cert, and it must not be done while any consumer of the Go SDK
+   (`iamsdk`) at S1b still runs: it falls back to verifying by the cert's RSA PEM. With the keys gone
+   there is no way back to S1b.
 Never roll back after `iam recert --apply` without reverting the applications document too.
 Recert reads an organization's application that names no cert that exists as one that signs nothing today:
 it is listed and does not hold the gate; a platform application that names none does.

@@ -93,7 +93,7 @@ func TestAPIDoesNotChangeWhatACertIs(t *testing.T) {
 	if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "jwk", CryptoAlgorithm: policy.AlgMLDSA65}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "SSL"}); status(t, err) != 409 {
+	if _, err := h.Update(ctx, &schema.Cert{Owner: "admin", Name: "cert-lux-pq", Type: "SSL"}); status(t, err) != 400 {
 		t.Fatalf("a signing cert was made a TLS cert: %v", err)
 	}
 	if got := raw(t, h, "admin", "cert-lux-pq"); got.Type != "jwk" {
