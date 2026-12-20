@@ -14,8 +14,8 @@ import (
 	"hanzo.ai/iam/pkg/store"
 )
 
-// SignsPQ answers whether app could mint a token under the cert it names, and says why not when it could not. It asks what the
-// token endpoint asks: the platform signer the application resolves to, built from
+// SignsPQ answers whether app could mint a token under the cert it names, and says
+// why not when it could not. It asks what the token endpoint asks: the platform signer the application resolves to, built from
 // the key this process holds for it. So it is true only where the cert is ML-DSA-65
 // and the key is mounted here, which is what keeps `iam recert` from moving an
 // application onto a twin that cannot sign.
@@ -39,6 +39,22 @@ func SignsPQ(ctx context.Context, db orm.DB, app *schema.Application) error {
 			return nil
 		}
 	}
-	_, err := signerFor(ctx, db, app, "https://iam.invalid", origin{})
-	return err
+	if _, err := signerFor(ctx, db, app, "https://iam.invalid", origin{}); err != nil {
+		return err
+	}
+	return halvesAgree(ctx, db, app)
+}
+
+// halvesAgree is the boot check for one application's cert: the key held for it is the
+// key its row publishes. A pod that restarts over a pair that disagrees refuses to boot,
+// and a pod that does not restart signs tokens no verifier can check.
+func halvesAgree(ctx context.Context, db orm.DB, app *schema.Application) error {
+	cert, err := store.GetSigningCert(ctx, db, app.Cert)
+	if err != nil || cert == nil {
+		return err
+	}
+	if agree, err := SigningHalvesAgree(cert); err != nil || !agree {
+		return fmt.Errorf("the key held for cert %s is not the key the cert publishes", descSafe(app.Cert))
+	}
+	return nil
 }

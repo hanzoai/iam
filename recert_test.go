@@ -260,3 +260,39 @@ func TestRecertDoesNotMoveAnOrganizationOntoItsOwnCertOfTheTwinsName(t *testing.
 		t.Errorf("the report does not say why:\n%s", out.String())
 	}
 }
+
+// A twin whose mounted key is not the key its row publishes is refused: a pod that
+// restarted over it would not boot, and one that did not would sign what nothing verifies.
+func TestRecertRefusesATwinWhoseKeyIsNotTheOneItPublishes(t *testing.T) {
+	db := recertFixture(t)
+	other, err := policy.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := json.Marshal(policy.PublicJWK("cert-lux-pq", other.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := orm.New[schema.Cert](db)
+	model := row.Model
+	row.Owner, row.Name, row.Type, row.CryptoAlgorithm, row.Scope = "admin", "cert-lux-pq", "jwk", schema.AlgMLDSA65, "JWT"
+	row.Certificate = string(public)
+	row.Model = model
+	row.SetId("admin/cert-lux-pq")
+	if err := row.CreateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mount(t, "cert-lux-pq")
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := recertApplications(context.Background(), cmd, db, true); err == nil {
+		t.Fatalf("the run must fail:\n%s", out.String())
+	}
+	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux" {
+		t.Fatalf("lux-id moved to %s", got)
+	}
+	if !strings.Contains(out.String(), "is not the key the cert publishes") {
+		t.Errorf("the report does not say why:\n%s", out.String())
+	}
+}
