@@ -15,6 +15,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -100,6 +101,40 @@ func TestRegister_AnUnreadableConfigurationIsOff(t *testing.T) {
 		if r := loadRegistrar(); r != nil {
 			t.Errorf("%s read as %+v, want registration off", bad, r)
 		}
+	}
+}
+
+// A client registered where the organization's ML-DSA-65 twin signs is born on the twin, not
+// on a cert `iam recert` is about to retire; where the twin cannot sign it keeps the
+// organization's own cert.
+func TestRegister_IsBornOnTheTwinWhereTheTwinSigns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pinned bool
+		want   string
+	}{
+		{"the twin signs", true, "cert-hanzo-pq"},
+		{"the twin pins no key", false, "cert-hanzo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, db := registrationServer(t)
+			twin, _ := joseCert(t, "cert-hanzo-pq")
+			if !tc.pinned {
+				twin.Certificate = ""
+			}
+			persistCert(t, db, twin)
+			t.Cleanup(func() { keyring.Forget("cert-hanzo-pq") })
+			resp, got := register(t, app, claudeCode())
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("status = %d, body = %v", resp.StatusCode, got)
+			}
+			id, _ := got["client_id"].(string)
+			for _, r := range clientsOf(t, db) {
+				if r.ClientId == id && r.Cert != tc.want {
+					t.Fatalf("born on %s, want %s", r.Cert, tc.want)
+				}
+			}
+		})
 	}
 }
 

@@ -50,9 +50,9 @@ func run(db orm.DB, apply, reverse bool) (string, error) {
 	return out.String(), err
 }
 
-// mount puts an ML-DSA-65 private JWK in the ring under a cert name, as the mounted
-// signing-key directory does for a serving pod.
-func mount(t *testing.T, name string) {
+// hold puts an ML-DSA-65 private JWK in the ring under a cert name, as the mounted
+// signing-key directory does for a serving pod, and returns its public JWK.
+func hold(t *testing.T, name string) string {
 	t.Helper()
 	sk, err := policy.GenerateKey()
 	if err != nil {
@@ -62,8 +62,27 @@ func mount(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	public, err := json.Marshal(policy.PublicJWK(name, sk.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	keyring.Set(name, string(private))
 	t.Cleanup(func() { keyring.Forget(name) })
+	return string(public)
+}
+
+// mount is hold and pins the public half in the row of that name, as the seeded rows carry it.
+func mount(t *testing.T, db orm.DB, name string) {
+	t.Helper()
+	public := hold(t, name)
+	row, err := orm.Get[schema.Cert](db, "admin/"+name)
+	if err != nil {
+		t.Fatalf("mount %s: no row: %v", name, err)
+	}
+	row.Certificate = public
+	if err := row.UpdateCtx(context.Background()); err != nil {
+		t.Fatalf("pin %s: %v", name, err)
+	}
 }
 
 func seedCert(t *testing.T, db orm.DB, owner, name, typ, alg, scope string) {
@@ -78,7 +97,9 @@ func seedCert(t *testing.T, db orm.DB, owner, name, typ, alg, scope string) {
 	}
 }
 
-func seedApp(t *testing.T, db orm.DB, owner, name, cert string) { seedAppIn(t, db, owner, "", name, cert) }
+func seedApp(t *testing.T, db orm.DB, owner, name, cert string) {
+	seedAppIn(t, db, owner, "", name, cert)
+}
 
 // seedAppIn seeds an application owned by owner that serves org: an organization's own
 // application has the same owner and organization.
@@ -123,7 +144,7 @@ func recertFixture(t *testing.T) orm.DB {
 	seedCert(t, db, "admin", "cert-hanzo", "x509", "RS256", "JWT")
 	seedCert(t, db, "admin", "cert-hanzo-mldsa65", "MLDSA", "MLDSA65", "JWT")
 	seedCert(t, db, "admin", "cert-hanzo-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-hanzo-pq")
+	mount(t, db, "cert-hanzo-pq")
 	seedCert(t, db, "admin", "cert-lux", "x509", "RS256", "JWT")
 	// No twin yet: applications on cert-lux stay where they are.
 	seedApp(t, db, "admin", "hanzo-id", "cert-hanzo")
@@ -155,7 +176,7 @@ func TestRecertMovesEveryOwnerAndLeavesTheRest(t *testing.T) {
 		{"admin", "hanzo-ci", "cert-hanzo-pq"},
 		{"hanzo", "dcr-client", "cert-hanzo-pq"},
 		{"admin", "hanzo-new", "cert-hanzo-pq"},
-		{"admin", "lux-id", "cert-lux"},    // its twin does not exist
+		{"admin", "lux-id", "cert-lux"}, // its twin does not exist
 	} {
 		if got := certOf(t, db, c.owner, c.name); got != c.want {
 			t.Errorf("%s/%s signs with %s, want %s", c.owner, c.name, got, c.want)
@@ -194,7 +215,7 @@ func TestRecertFailsWhileAnApplicationHasNowhereToMove(t *testing.T) {
 		t.Errorf("the report does not name the stranded application:\n%s", out)
 	}
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	if out, err := run(db, true, false); err != nil {
 		t.Fatalf("with the twin present the run must succeed: %v\n%s", err, out)
 	}
@@ -223,7 +244,7 @@ func TestRecertRefusesATwinThatCannotSign(t *testing.T) {
 func TestRecertReadsEveryPage(t *testing.T) {
 	db := recertFixture(t)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	const n = 2*recertPage + 37
 	for i := 0; i < n; i++ {
 		seedApp(t, db, "bulk", fmt.Sprintf("client-%05d", i), "cert-hanzo")
@@ -249,7 +270,7 @@ func TestRecertReadsEveryPage(t *testing.T) {
 func TestRecertGateNamesEveryApplicationThatCannotSign(t *testing.T) {
 	db := recertFixture(t)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	seedCert(t, db, "orga", "old-key", "MLDSA", "MLDSA65", schema.CertTenant)
 	seedCert(t, db, "orgb", "rs-key", "x509", "RS256", schema.CertTenant)
 	seedAppIn(t, db, "orga", "orga", "first-spelling", "old-key")
@@ -278,7 +299,7 @@ func TestRecertDoesNotMoveAnOrganizationOntoItsOwnCertOfTheTwinsName(t *testing.
 	db := recertFixture(t)
 	seedCert(t, db, "evil", "cert-lux-pq", "jwk", "ML-DSA-65", schema.CertTenant)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	seedApp(t, db, "evil", "app", "cert-lux")
 	out, err := run(db, true, false)
 	if err == nil {
@@ -313,7 +334,7 @@ func TestRecertRefusesATwinWhoseKeyIsNotTheOneItPublishes(t *testing.T) {
 	if err := row.CreateCtx(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	mount(t, "cert-lux-pq")
+	hold(t, "cert-lux-pq")
 	out, err := run(db, true, false)
 	if err == nil {
 		t.Fatalf("the run must fail:\n%s", out)
@@ -322,6 +343,24 @@ func TestRecertRefusesATwinWhoseKeyIsNotTheOneItPublishes(t *testing.T) {
 		t.Fatalf("lux-id moved to %s", got)
 	}
 	if !strings.Contains(out, "is not the key the cert publishes") {
+		t.Errorf("the report does not say why:\n%s", out)
+	}
+}
+
+// A twin whose row publishes nothing is refused: with no key pinned, nothing says every
+// pod holds the same one, and each would publish what its own mount has.
+func TestRecertRefusesATwinThatPinsNoKey(t *testing.T) {
+	db := recertFixture(t)
+	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
+	hold(t, "cert-lux-pq")
+	out, err := run(db, true, false)
+	if err == nil {
+		t.Fatalf("the run must fail:\n%s", out)
+	}
+	if got := certOf(t, db, "admin", "lux-id"); got != "cert-lux" {
+		t.Fatalf("lux-id moved to %s", got)
+	}
+	if !strings.Contains(out, "publishes no key") {
 		t.Errorf("the report does not say why:\n%s", out)
 	}
 }
@@ -344,7 +383,7 @@ func TestRecertRefusesAStoreThatIsNotTheIdentityStore(t *testing.T) {
 func TestRecertReportFailsWhileAnApplicationWouldMove(t *testing.T) {
 	db := recertFixture(t)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	out, err := run(db, false, false)
 	if err == nil || !strings.Contains(err.Error(), "would move") {
 		t.Fatalf("a report with moves pending must fail: err = %v\n%s", err, out)
@@ -362,7 +401,7 @@ func TestRecertReportFailsWhileAnApplicationWouldMove(t *testing.T) {
 func TestRecertAsksATenantApplicationWhatTheTokenEndpointAsks(t *testing.T) {
 	db := recertFixture(t)
 	seedCert(t, db, "admin", "cert-lux-pq", "jwk", "ML-DSA-65", "JWT")
-	mount(t, "cert-lux-pq")
+	mount(t, db, "cert-lux-pq")
 	// acme/acme-app names an ML-DSA-65 tenant cert, but this process has no vault,
 	// no organization row and no issuer for it.
 	seedCert(t, db, "acme", "cert-acme", "jwk", "ML-DSA-65", schema.CertTenant)

@@ -177,7 +177,7 @@ func registerHandler(db orm.DB, reg *registrar) zip.Handler {
 		if err := json.Unmarshal(c.Body(), &in); err != nil {
 			return registerFail(c, http.StatusBadRequest, reject("invalid_client_metadata", "the body must be a JSON object"))
 		}
-		app, err := newClient(reg, in)
+		app, err := newClient(reg, in, BirthCert(c.Context(), db, reg.Organization))
 		if err != nil {
 			return registerFail(c, http.StatusBadRequest, err)
 		}
@@ -251,7 +251,7 @@ func registerFail(c *zip.Ctx, status int, err error) error {
 }
 
 // newClient is the application a request registers, or the reason it may not.
-func newClient(reg *registrar, in clientMetadata) (*schema.Application, error) {
+func newClient(reg *registrar, in clientMetadata, cert string) (*schema.Application, error) {
 	uris, err := redirectsOf(in.RedirectURIs)
 	if err != nil {
 		return nil, err
@@ -279,7 +279,7 @@ func newClient(reg *registrar, in clientMetadata) (*schema.Application, error) {
 		ClientId:     id,
 		Organization: reg.Organization,
 		DisplayName:  name + " (" + hostsOf(uris) + ")",
-		Cert:         "cert-" + reg.Organization,
+		Cert:         cert,
 		GrantTypes:   grants,
 		RedirectUris: uris,
 		IsShared:     true,

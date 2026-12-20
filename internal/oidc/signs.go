@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"hanzo.ai/orm"
 
@@ -49,8 +50,32 @@ func SignsPQ(ctx context.Context, db orm.DB, app *schema.Application) error {
 		// An organization's own cert has no platform row: its key is the vault's.
 		return err
 	}
+	if cert.Certificate == "" {
+		// Nothing pinned says every pod holds the same key: each would publish what
+		// its own mount has, and a pod that held another would sign what the others
+		// do not verify.
+		return fmt.Errorf("cert %s publishes no key: pin its public JWK in the row", descSafe(app.Cert))
+	}
 	if agree, err := SigningHalvesAgree(cert); err != nil || !agree {
 		return fmt.Errorf("the key held for cert %s is not the key the cert publishes", descSafe(app.Cert))
 	}
 	return nil
+}
+
+// Twin is the ML-DSA-65 cert that replaces a platform cert: its name with a trailing
+// `-mldsa65` taken off and `-pq` put on, so `cert-hanzo` and `cert-hanzo-mldsa65` both
+// give `cert-hanzo-pq`.
+func Twin(name string) string { return strings.TrimSuffix(name, "-mldsa65") + "-pq" }
+
+// BirthCert is the cert a new application of org is created naming: the organization's
+// twin when this process signs ML-DSA-65 with it, the organization's own cert otherwise.
+// An application born on a cert that `iam recert` is about to retire is one more row for
+// it to move, and one that signs RS256 for as long as nobody reruns it.
+func BirthCert(ctx context.Context, db orm.DB, org string) string {
+	own := "cert-" + org
+	probe := &schema.Application{Owner: org, Organization: org, Name: "birth", Cert: Twin(own)}
+	if SignsPQ(ctx, db, probe) == nil {
+		return probe.Cert
+	}
+	return own
 }

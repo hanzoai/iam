@@ -94,3 +94,22 @@ func TestUpsertApplication_aDocumentMayGiveANonSigningApplicationASigningCert(t 
 		t.Fatalf("the move did not land: %+v", a)
 	}
 }
+
+// A new application is born on the organization's ML-DSA-65 twin where the twin signs,
+// and on the organization's own cert where it cannot: one born on a cert recert is about
+// to retire is one more row for it to move.
+func TestUpsertApplication_aNewApplicationIsBornOnTheTwinThatSigns(t *testing.T) {
+	app, db := boot(t)
+	pqCert(t, db, "cert-hanzo-pq", true)
+	pqCert(t, db, "cert-lux-pq", false)
+	for org, want := range map[string]string{"hanzo": "cert-hanzo-pq", "lux": "cert-lux", "zoo": "cert-zoo"} {
+		name := org + "-born"
+		if st, m := post(t, app, "/v1/iam/admin/applications/upsert", svcToken,
+			`{"organization":"`+org+`","name":"`+name+`","clientId":"`+name+`","grantTypes":["client_credentials"]}`); st != 200 {
+			t.Fatalf("%s: status=%d body=%v", org, st, m)
+		}
+		if a, _ := store.GetApplicationByName(context.Background(), db, "admin", name); a == nil || a.Cert != want {
+			t.Fatalf("%s: born on %+v, want %s", org, a, want)
+		}
+	}
+}

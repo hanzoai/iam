@@ -362,11 +362,15 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			// behind cert seeding and break a first-boot reconcile that has not
 			// reached the certs. The name is the durable fact; its resolution is
 			// the token endpoint's job.
+			named := strings.TrimSpace(in.Cert) != ""
 			if in.Cert = resolveCert(in.Cert, in.Organization); in.Cert == "" {
 				return refuse(400, fmt.Sprintf(
 					"application %q would have no signing cert and no organization to "+
 						"derive one from, so it could never issue a token: state `cert`",
 					in.Name)), nil
+			}
+			if !named {
+				in.Cert = oidc.BirthCert(ctx, db, in.Organization)
 			}
 			a := orm.New[schema.Application](db)
 			model := a.Model

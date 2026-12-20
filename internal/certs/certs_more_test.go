@@ -215,6 +215,36 @@ func TestDelete(t *testing.T) {
 			t.Fatalf("row survived the delete: err = %v", err)
 		}
 	})
+	t.Run("an application that names the cert keeps it", func(t *testing.T) {
+		h := handler(t)
+		if _, err := h.Create(ctx, &schema.Cert{Owner: "admin", Name: "cert-hanzo", CryptoAlgorithm: schema.AlgMLDSA65}); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		app := orm.New[schema.Application](h.db)
+		model := app.Model
+		app.Owner, app.Name, app.Cert = "hanzo", "dcr-client", "cert-hanzo"
+		app.Model = model
+		app.SetId("hanzo/dcr-client")
+		if err := app.CreateCtx(ctx); err != nil {
+			t.Fatalf("seed app: %v", err)
+		}
+		if got := status(t, mustErr(t, func() error {
+			_, e := h.Delete(ctx, &Ref{Owner: "admin", Name: "cert-hanzo"})
+			return e
+		})); got != 409 {
+			t.Fatalf("status = %d, want 409", got)
+		}
+		if _, err := orm.Get[schema.Cert](h.db, key("admin", "cert-hanzo")); err != nil {
+			t.Fatalf("the refused delete removed the row: %v", err)
+		}
+		app.Cert = "cert-hanzo-pq"
+		if err := app.UpdateCtx(ctx); err != nil {
+			t.Fatalf("move app: %v", err)
+		}
+		if _, err := h.Delete(ctx, &Ref{Owner: "admin", Name: "cert-hanzo"}); err != nil {
+			t.Fatalf("with nothing naming it the cert goes: %v", err)
+		}
+	})
 	t.Run("missing is 404", func(t *testing.T) {
 		if got := status(t, mustErr(t, func() error {
 			_, e := handler(t).Delete(ctx, &Ref{Owner: "admin", Name: "absent"})

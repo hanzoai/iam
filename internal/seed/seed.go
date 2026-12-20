@@ -190,6 +190,9 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		if err := upsert[schema.Cert](ctx, db, c.Owner, c.Name, c, s, "certs"); err != nil {
 			return s, err
 		}
+		if err := pinCert(ctx, db, c); err != nil {
+			return s, err
+		}
 	}
 	platform := map[string]bool{}
 	for _, a := range data.Applications {
@@ -443,6 +446,29 @@ func upsert[T any](_ context.Context, db orm.DB, owner, name string, entity *T, 
 		s.Created[kind]++
 	} else {
 		s.Skipped[kind]++
+	}
+	return nil
+}
+
+// pinCert gives a row that exists and holds no public key the one the document declares. A
+// row seeded before its key was generated holds none and the seed never touches a row again,
+// so nothing else would pin it; a key already pinned is never replaced here, because
+// rotating one is a decision, not a reconcile.
+func pinCert(ctx context.Context, db orm.DB, c *schema.Cert) error {
+	if strings.TrimSpace(c.Certificate) == "" {
+		return nil
+	}
+	owner := c.Owner
+	if owner == "" {
+		owner = "admin"
+	}
+	row, err := orm.Get[schema.Cert](db, owner+"/"+c.Name)
+	if err != nil || row == nil || row.Certificate != "" {
+		return nil
+	}
+	row.Certificate = c.Certificate
+	if err := row.UpdateCtx(ctx); err != nil {
+		return fmt.Errorf("seed: pin cert %s/%s: %w", owner, c.Name, err)
 	}
 	return nil
 }
