@@ -175,6 +175,19 @@ type Claims struct {
 	// string this claim carries. Absent only for a subject the derivation
 	// refuses, and on machine tokens, which have no person to name.
 	DID string `json:"did,omitempty"`
+	// Runner marks the access token a runner credential's exchange yields (SignRunner)
+	// and no other: the org it acts for and the credential it came from. The Factory
+	// accepts a runner only on this claim, and IAM accepts no token that carries it as
+	// a bearer (verifyBearer), so what it says is read by the Factory alone.
+	Runner *RunnerMark `json:"hanzo_runner,omitempty"`
+}
+
+// RunnerMark is the `hanzo_runner` claim: {"for": the IAM org the runner acts for,
+// "kind": "org", "id": the credential's registration id}.
+type RunnerMark struct {
+	For  string `json:"for"`
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // Identity is WHO a token speaks for: the caller-resolved values every mint
@@ -452,6 +465,20 @@ func (s *Signer) SignAct(id Identity, owner, aud, azp string, act Actor, ttl tim
 		return "", err
 	}
 	claims.Act = &act
+	return s.signClaims(claims)
+}
+
+// SignRunner mints the access token a runner credential's exchange yields: SignUserToken
+// with the hanzo_runner marker, which no other mint writes.
+func (s *Signer) SignRunner(id Identity, owner, aud, azp, scope string, mark RunnerMark, ttl time.Duration, now time.Time) (string, error) {
+	if s == nil {
+		return "", errors.New("jwt: nil signer")
+	}
+	claims, err := s.claims(id, owner, jwt.ClaimStrings{aud}, azp, scope, "access-token", ttl, now)
+	if err != nil {
+		return "", err
+	}
+	claims.Runner = &mark
 	return s.signClaims(claims)
 }
 

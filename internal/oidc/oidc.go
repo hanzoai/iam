@@ -184,6 +184,10 @@ func Route(r *zip.Group, db orm.DB) {
 	// agent's poll and its later exchanges ride the token endpoint (agent.go).
 	routeAgent(r.Group(""), db)
 
+	// An organization's runner credential, minted by its administrator (runner.go),
+	// and exchanged at the token endpoint as an agent's assertion is.
+	r.Raw(http.MethodPost, PathRunnerCredential, runnerCredentialHandler(db))
+
 	// The confidential-client "act on behalf of a user" primitive (the console +
 	// keyless-AI proxies mint their forwarded bearer here). Authenticates the
 	// client itself, so it is not Bearer-gated.

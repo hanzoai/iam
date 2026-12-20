@@ -70,7 +70,10 @@ func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p C
 	if err != nil {
 		return nil, err
 	}
-	if claims.TokenType != "access-token" || len(claims.Audience) == 0 || !accepts(claims.Issuer) {
+	// A runner's token (hanzo_runner) is the Factory's. It names the Factory as its
+	// audience, which this check does not compare, so the marker is what keeps it from
+	// being a bearer here.
+	if claims.TokenType != "access-token" || len(claims.Audience) == 0 || !accepts(claims.Issuer) || claims.Runner != nil {
 		return nil, errNotBearer
 	}
 	if schema.Confined(claims.Scope) {

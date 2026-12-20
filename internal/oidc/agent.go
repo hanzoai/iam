@@ -659,10 +659,11 @@ func assertionIssuer(claimed, asked string) bool {
 	return claimed == asked || acceptedOnly(claimed)
 }
 
-// agentAssertionGrant exchanges an agent's identity_assertion for a fresh access
-// token for its service account (RFC 7523). Every exchange asks again whether the
-// registration is known and its account still exists, so deleting the account —
-// DELETE /v1/iam/service-accounts/:name — is how a person revokes the agent.
+// agentAssertionGrant exchanges an identity_assertion for a fresh access token for
+// its service account (RFC 7523): an agent's, or a runner credential's (runner.go).
+// Every exchange asks again whether the registration is known and its account still
+// exists, so deleting the account — DELETE /v1/iam/service-accounts/:name — is how a
+// person revokes either.
 func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	ctx := c.Context()
 	now := nowFunc()
@@ -676,14 +677,14 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if raw == "" {
 		return tokenError(c, 400, "invalid_request", "assertion is required in the form body")
 	}
-	if !agentOffered(iss) {
+	if !agentOffered(iss) && runnerClient() == "" {
 		return tokenError(c, 400, "invalid_grant", "agent registration is not offered here")
 	}
 	claims, err := verifyAgentAssertion(ctx, db, raw, iss)
 	if err != nil {
 		return tokenError(c, 400, "invalid_grant", "the assertion is invalid or expired")
 	}
-	app, err := agentApp(ctx, db)
+	app, runner, err := assertionApp(ctx, db, iss, assertedClient(raw))
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
@@ -701,10 +702,18 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
-	if sa == nil {
+	if sa == nil || (runner && !isRunnerAccount(sa)) {
 		return tokenError(c, 400, "invalid_grant", "the agent's service account no longer exists")
 	}
-	access, ttl, err := agentAccess(ctx, db, app, sa, row.Scope, iss, originOf(c), now)
+	scope := row.Scope
+	var access string
+	var ttl time.Duration
+	if runner {
+		scope = runnerScope
+		access, ttl, err = runnerAccess(ctx, db, app, sa, claims.Subject, iss, originOf(c), now)
+	} else {
+		access, ttl, err = agentAccess(ctx, db, app, sa, scope, iss, originOf(c), now)
+	}
 	if err != nil {
 		return mintError(c, err)
 	}
@@ -712,8 +721,34 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 		AccessToken: access,
 		TokenType:   "Bearer",
 		ExpiresIn:   int(ttl.Seconds()),
-		Scope:       row.Scope,
+		Scope:       scope,
 	})
+}
+
+// assertedClient is the application a verified assertion names (`client_id`). It reads
+// the payload verifyAgentAssertion has already verified.
+func assertedClient(raw string) string {
+	claims := &agentAssertionClaims{}
+	_, _, _ = jwt.NewParser().ParseUnverified(raw, claims)
+	return claims.ClientId
+}
+
+// assertionApp is the application an assertion is exchanged through: the agent
+// application where iss offers agent registration, or the runner application, named by
+// the assertion's own `client_id` and by no other. runner says which it is.
+func assertionApp(ctx context.Context, db orm.DB, iss, client string) (app *schema.Application, runner bool, err error) {
+	if client != "" && client == runnerClient() {
+		app, err = runnerApp(ctx, db)
+		return app, true, err
+	}
+	if !agentOffered(iss) {
+		return nil, false, nil
+	}
+	app, err = agentApp(ctx, db)
+	if app == nil || app.ClientId != client {
+		return nil, false, err
+	}
+	return app, false, nil
 }
 
 // errNotAgentAssertion is a token that verifies but is not an agent assertion.
@@ -830,8 +865,14 @@ func mayClaim(user *schema.User, row *schema.Token) bool {
 	if policy.IsReservedOrg(user.Owner) {
 		return false
 	}
-	p := &principal.Principal{Org: user.Owner, User: user.Name, Admin: user.IsAdmin, Sudo: user.SuperAdmin(), Machine: user.Machine()}
-	return serviceaccounts.MayAdminister(p, user.Owner)
+	return mayAdminister(user, user.Owner)
+}
+
+// mayAdminister reports whether u may create, rotate and revoke the service accounts
+// of org: the gate POST /v1/iam/service-accounts applies (serviceaccounts.MayAdminister).
+func mayAdminister(u *schema.User, org string) bool {
+	p := &principal.Principal{Org: u.Owner, User: u.Name, Admin: u.IsAdmin, Sudo: u.SuperAdmin(), Machine: u.Machine()}
+	return serviceaccounts.MayAdminister(p, org)
 }
 
 // approverOf loads the account that approved row, or nil when it is gone.

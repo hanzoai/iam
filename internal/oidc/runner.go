@@ -1,0 +1,234 @@
+// Copyright 2026 Hanzo AI, Inc.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package oidc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	policy "hanzo.ai/authz"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
+
+	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/serviceaccounts"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
+)
+
+// A runner credential is an agent registration (agent.go) that an organization's
+// administrator files for the service account `<org>-runner` instead of a person
+// approving it at the device page. It is the same row, the same identity_assertion and
+// the same exchange; what differs is the token the exchange yields, which is the one
+// the Factory accepts a runner on:
+//
+//	POST /v1/iam/service-accounts/runner  {"organization":"acme"}   Authorization: Bearer <the administrator's own>
+//	  → {credential, expires, id, subject}   the credential is shown once
+//	POST /v1/iam/oauth/token  grant_type=jwt-bearer  assertion=<credential>
+//	  → access_token (10 minutes): azp and aud IAM_RUNNER_CLIENT, owner and `orgs` the
+//	    org alone with the role admin, scope `runner`, hanzo_runner {for, kind org, id}
+//
+// Minting again replaces the credential: the account holds the registration it was
+// last filed for (its Tag), so the one before it exchanges for nothing. Deleting the
+// account ends the credential, as it ends an agent.
+//
+// What the admin role is: the Factory reads a runner's right to act for an org off the
+// role its token states. It is stated in the token and nowhere else: the account is a
+// plain member, IAM resolves authority from the account, and IAM accepts a token that
+// carries the marker as a bearer nowhere (verifyBearer).
+
+const (
+	envRunnerClient = "IAM_RUNNER_CLIENT"
+
+	// PathRunnerCredential is where an administrator mints an organization's runner
+	// credential.
+	PathRunnerCredential = "/v1/iam/service-accounts/runner"
+
+	runnerAccount   = "runner" // the handle segment of the account: `<org>-runner`
+	runnerScope     = "runner"
+	runnerKind      = "org"
+	runnerAccessTTL = 10 * time.Minute
+)
+
+// runnerClient is the application runner credentials are issued through
+// (IAM_RUNNER_CLIENT): the Factory's own client. Unset, none are.
+func runnerClient() string { return strings.TrimSpace(os.Getenv(envRunnerClient)) }
+
+// runnerApp is that application, or nil when there is none that may issue them: the
+// platform registry owns it (policy.IsSigningOwner), it declares the jwt-bearer grant,
+// and it may mint on the public token endpoint.
+func runnerApp(ctx context.Context, db orm.DB) (*schema.Application, error) {
+	client := runnerClient()
+	if client == "" {
+		return nil, nil
+	}
+	app, err := store.GetApplicationByClientId(ctx, db, client)
+	if err != nil || app == nil || !policy.IsSigningOwner(app.Owner) ||
+		!appGrants(app, grantTypeAssertion) || publicTokenEndpointForbidden(app) {
+		return nil, err
+	}
+	return app, nil
+}
+
+// runnerCredentialHandler mints the credential for the organization the body names, to
+// that organization's administrator presenting their own sign-in.
+func runnerCredentialHandler(db orm.DB) zip.Handler {
+	return func(c *zip.Ctx) error {
+		setTokenCacheHeaders(c)
+		ctx, now := c.Context(), nowFunc()
+
+		// The administrator's own sign-in: a live account (verifyBearer, so never a
+		// runner's token), not one another acts through (`act`, an impersonation), and
+		// not a machine.
+		owner, name, acted, ok := bearerAccount(ctx, db, httpx.Bearer(c))
+		if !ok {
+			return tokenError(c, 401, "invalid_token", "present your own access token")
+		}
+		caller, err := store.GetUserByName(ctx, db, owner, name)
+		if err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		if acted || caller == nil || caller.Machine() {
+			return tokenError(c, 403, "access_denied", "present the token of your own sign-in")
+		}
+
+		var in struct {
+			Organization string `json:"organization"`
+		}
+		if body := c.Body(); len(body) == 0 || len(body) > agentBodyLimit || json.Unmarshal(body, &in) != nil {
+			return tokenError(c, 400, "invalid_request", "the body must be a JSON object naming an organization")
+		}
+		org := in.Organization
+		handle := org + "-" + runnerAccount
+		if schema.OrgName(org) != nil {
+			return tokenError(c, 400, "invalid_request", "organization is not an organization name")
+		}
+		if _, err := schema.Username(handle); err != nil {
+			return tokenError(c, 400, "invalid_request", "organization is too long to hold a runner account")
+		}
+		if policy.IsReservedOrg(org) || !mayAdminister(caller, org) {
+			return tokenError(c, 403, "access_denied", "a runner credential is minted by an administrator of a tenant organization")
+		}
+
+		app, err := runnerApp(ctx, db)
+		if err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		iss, err := tokenIssuer(c)
+		if app == nil || err != nil {
+			return tokenError(c, 503, "temporarily_unavailable", "runner credentials are not available")
+		}
+
+		regID, e1 := newRegistrationID()
+		secret, e2 := newOpaqueToken()
+		userCode, e3 := newUserCode(ctx, db)
+		if errors.Join(e1, e2, e3) != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+
+		sa, err := serviceaccounts.Enroll(ctx, db, org, runnerAccount, regID)
+		created := err == nil
+		if errors.Is(err, serviceaccounts.ErrTaken) {
+			sa, err = store.GetUserByName(ctx, db, org, handle)
+			if err == nil && (sa == nil || sa.Type != schema.ServiceAccount || sa.IsForbidden || sa.IsDeleted) {
+				return tokenError(c, 409, "invalid_request", handle+" is held by an account that is not a usable service account")
+			}
+		}
+		if err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		account := sa.Owner + "/" + sa.Name
+
+		assertion, until, err := agentAssertionFor(ctx, db, app, regID, iss, now)
+		if err != nil {
+			return mintError(c, err)
+		}
+		row := &schema.Token{
+			Owner:        app.Owner,
+			Name:         agentRowPrefix + regID,
+			Application:  app.Name,
+			Organization: app.Organization,
+			Code:         hashToken(secret), // no claim token exists: nothing redeems it
+			UserCode:     userCode,
+			Scope:        runnerScope,
+			TokenType:    "Bearer",
+			CodeIsUsed:   true,
+			User:         account,
+			Requested:    now.Unix(),
+		}
+		if err := store.PersistToken(ctx, db, row); err != nil {
+			return tokenError(c, 500, "server_error", "")
+		}
+		// The account holds one registration: pointing it at this one is what ends the
+		// last (agentAccount), whether or not its row is then removed.
+		if !created {
+			if _, err := updateUser(ctx, db, sa.Owner, sa.Name, func(_ orm.DB, u *schema.User) error {
+				u.Tag = regID
+				return nil
+			}); err != nil {
+				return tokenError(c, 500, "server_error", "")
+			}
+			earlier, _ := orm.TypedQuery[schema.Token](db).Filter("User=", account).Filter("UserCode>", "").GetAll(ctx)
+			for _, t := range earlier {
+				if isAgent(t) && t.Name != row.Name {
+					_ = t.DeleteCtx(ctx)
+				}
+			}
+		}
+
+		action := schema.ActionServiceAccountUpdate
+		if created {
+			action = schema.ActionServiceAccountCreate
+		}
+		store.Record(ctx, db, &schema.AuditLog{
+			Owner:        org,
+			Organization: org,
+			User:         caller.Owner + "/" + caller.Name,
+			ClientIp:     httpx.ClientIP(c),
+			Action:       action,
+			Object:       sa.Name,
+			Response:     regID,
+			Method:       c.Method(),
+			RequestUri:   PathRunnerCredential,
+			StatusCode:   http.StatusOK,
+		})
+		return c.JSON(200, map[string]string{
+			"credential": assertion,
+			"expires":    until.UTC().Format(time.RFC3339),
+			"id":         regID,
+			"subject":    account,
+		})
+	}
+}
+
+// isRunnerAccount reports whether sa is the account a runner credential is for:
+// `<org>-runner` of a tenant. An agent's account is never one, whichever application
+// its registration names.
+func isRunnerAccount(sa *schema.User) bool {
+	return sa.Name == sa.Owner+"-"+runnerAccount && !policy.IsReservedOrg(sa.Owner)
+}
+
+// runnerAccess mints the access token the exchange of registration regID yields: the
+// account's user token, user-shaped (the Factory reads a `program` token as an
+// application's), its org the only one it names and the role there admin, scope exactly
+// `runner`, and the marker. Nothing the request asked for is read. It is not recorded
+// by digest, as an agent's is: it lives minutes and the Factory never introspects it.
+func runnerAccess(ctx context.Context, db orm.DB, app *schema.Application, sa *schema.User, regID, iss string, at origin, now time.Time) (string, time.Duration, error) {
+	signer, err := signerFor(ctx, db, app, iss, at)
+	if err != nil {
+		return "", 0, err
+	}
+	ttl := min(appTTL(app), runnerAccessTTL)
+	id := identityOf(ctx, db, sa)
+	id.Type = ""
+	id.Orgs = []schema.OrgRef{{Org: sa.Owner, Role: store.RoleAdmin}}
+	access, err := signer.SignRunner(id, sa.Owner, app.ClientId, app.ClientId, runnerScope,
+		RunnerMark{For: sa.Owner, Kind: runnerKind, ID: regID}, ttl, now)
+	return access, ttl, err
+}

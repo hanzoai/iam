@@ -209,7 +209,7 @@ func verifyIssuedBearer(ctx context.Context, db orm.DB, raw string) (*Claims, er
 		return nil, err
 	}
 	_, own := tenantOrgOf(claims.Issuer)
-	if claims.TokenType != "access-token" || len(claims.Audience) == 0 || !(own || accepts(claims.Issuer)) {
+	if claims.TokenType != "access-token" || len(claims.Audience) == 0 || !(own || accepts(claims.Issuer)) || claims.Runner != nil {
 		return nil, errNotBearer
 	}
 	if schema.Confined(claims.Scope) {

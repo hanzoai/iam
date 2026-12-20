@@ -1,0 +1,500 @@
+// Copyright 2026 Hanzo AI, Inc.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package oidc
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"hanzo.ai/account"
+	"hanzo.ai/orm"
+	"zap-proto.io/zip"
+
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
+)
+
+// A runner credential: an organization's administrator mints it for the service account
+// `<org>-runner`, and the runner exchanges it for the access token the Factory accepts a
+// runner on. Driven through the real router, as the agent tests are.
+
+const testRunnerClient = "hanzo-git"
+
+// offerRunners makes testRunnerClient the application runner credentials are issued
+// through, declared the way a provision document derives it: the jwt-bearer grant.
+func offerRunners(t *testing.T, db orm.DB) *schema.Application {
+	t.Helper()
+	t.Setenv(envRunnerClient, testRunnerClient)
+	return seedApp(t, db, appOpts{clientID: testRunnerClient, grants: []string{grantTypeAssertion}})
+}
+
+// mintRunner posts the mint as the holder of bearer ("" for none).
+func mintRunner(t *testing.T, app *zip.App, bearer, body string) (*http.Response, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest("POST", PathRunnerCredential, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Host = "hanzo.id"
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, raw := do(t, app, req)
+	return resp, decode(t, raw)
+}
+
+// runnerOf mints acme's credential as acme/alice, an administrator, seeded when she is
+// not already.
+func runnerOf(t *testing.T, app *zip.App, db orm.DB, runnerApp *schema.Application) map[string]any {
+	t.Helper()
+	alice, _ := store.GetUserByName(tctx(), db, testAgentOrg, "alice")
+	if alice == nil {
+		seedApprover(t, db, testAgentOrg, "alice", testAgentHint, true, true)
+		alice, _ = store.GetUserByName(tctx(), db, testAgentOrg, "alice")
+	}
+	resp, m := mintRunner(t, app, bearerOf(t, db, runnerApp, alice, nil), `{"organization":"acme"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("mint: %d %v", resp.StatusCode, m)
+	}
+	return m
+}
+
+// payloadOf is the claims a compact JWS carries, as written.
+func payloadOf(t *testing.T, token string) map[string]any {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWS: %q", token)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// exchangeRunner presents a credential as the broker does: jwt-bearer with the Factory as
+// resource and `runner` as scope.
+func exchangeRunner(t *testing.T, app *zip.App, credential string) (*http.Response, map[string]any) {
+	t.Helper()
+	form := url.Values{
+		"grant_type": {grantTypeAssertion}, "assertion": {credential},
+		"resource": {testRunnerClient}, "scope": {"runner"},
+	}
+	resp, body := do(t, app, formReq("POST", PathToken, form))
+	return resp, decode(t, body)
+}
+
+func runnerAccounts(t *testing.T, db orm.DB) []*schema.User {
+	return agentAccounts(t, db, testAgentOrg)
+}
+
+// An administrator mints; the exchange answers the token the Factory reads, with exactly
+// the claims it reads, and the account stays a plain member.
+func TestRunnerMint_TheExchangeYieldsTheForgesToken(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	clock := pinClock(t)
+	minted := runnerOf(t, app, db, runnerApp)
+
+	regID := minted["id"].(string)
+	if !validRegistrationID(regID) || minted["subject"] != "acme/acme-runner" {
+		t.Fatalf("mint answered %v", minted)
+	}
+	until, err := time.Parse(time.RFC3339, minted["expires"].(string))
+	if err != nil || until.Unix() != clock.Add(agentAssertionTTL).Unix() {
+		t.Errorf("expires = %v", minted["expires"])
+	}
+
+	// One account, a service account of the org, an agent's shape, and not an
+	// administrator: the role the Factory reads is the token's word, not the account's.
+	sas := runnerAccounts(t, db)
+	if len(sas) != 1 || sas[0].Name != "acme-runner" || sas[0].Tag != regID || sas[0].IsAdmin || !sas[0].Machine() || sas[0].PasswordHash != "" {
+		t.Fatalf("accounts = %+v", sas)
+	}
+
+	// The broker's exchange; the request's scope and resource are not what is signed.
+	form := url.Values{
+		"grant_type": {grantTypeAssertion}, "assertion": {minted["credential"].(string)},
+		"resource": {"https://elsewhere.example"}, "scope": {"openid read:admin write:admin"},
+	}
+	resp, body := do(t, app, formReq("POST", PathToken, form))
+	tok := decode(t, body)
+	if resp.StatusCode != 200 || tok["scope"] != "runner" || tok["expires_in"] != float64(600) || tok["token_type"] != "Bearer" {
+		t.Fatalf("exchange: %d %v", resp.StatusCode, tok)
+	}
+	for _, k := range []string{"refresh_token", "id_token", "identity_assertion"} {
+		if _, ok := tok[k]; ok {
+			t.Errorf("the exchange carries %s", k)
+		}
+	}
+	access := tok["access_token"].(string)
+
+	// It verifies under IAM's keys.
+	if _, err := parseToken(tctx(), db, access); err != nil {
+		t.Fatalf("the token does not verify under IAM's key set: %v", err)
+	}
+	// Signed under what main signs with (ML-DSA-65), and no claim is null.
+	if hdr, _ := base64.RawURLEncoding.DecodeString(strings.Split(access, ".")[0]); !strings.Contains(string(hdr), `"`+algMLDSA65+`"`) {
+		t.Errorf("header = %s, want alg %s", hdr, algMLDSA65)
+	}
+	p := payloadOf(t, access)
+	for k, v := range p {
+		if v == nil {
+			t.Errorf("claim %s is null", k)
+		}
+	}
+	if p["iss"] != "https://hanzo.id" || p["sub"] != "acme/acme-runner" || p["tokenType"] != "access-token" {
+		t.Errorf("iss/sub/tokenType = %v/%v/%v", p["iss"], p["sub"], p["tokenType"])
+	}
+	if aud, _ := p["aud"].([]any); len(aud) != 1 || aud[0] != testRunnerClient || p["azp"] != testRunnerClient {
+		t.Errorf("aud/azp = %v/%v", p["aud"], p["azp"])
+	}
+	if p["owner"] != "acme" || p["organization"] != "acme" || p["scope"] != "runner" {
+		t.Errorf("owner/organization/scope = %v/%v/%v", p["owner"], p["organization"], p["scope"])
+	}
+	if p["name"] != "acme-runner" || p["billing_account"] != account.Org("acme").String() {
+		t.Errorf("name/billing_account = %v/%v", p["name"], p["billing_account"])
+	}
+	// User-shaped: the Factory reads a `program` token as an application's. Nobody acts
+	// for it, and it is no impersonation.
+	for _, k := range []string{"type", "act", "imp", "assumed", "email"} {
+		if _, ok := p[k]; ok {
+			t.Errorf("the token carries %s = %v", k, p[k])
+		}
+	}
+	// The one org it acts for, first, with the role the Factory asks for: nothing else.
+	orgs, _ := p["orgs"].([]any)
+	if len(orgs) != 1 {
+		t.Fatalf("orgs = %v", p["orgs"])
+	}
+	if o, _ := orgs[0].(map[string]any); o["org"] != "acme" || o["role"] != "admin" {
+		t.Errorf("orgs[0] = %v", orgs[0])
+	}
+	// The marker: for == the first of orgs, the credential's own id.
+	mark, _ := p["hanzo_runner"].(map[string]any)
+	if len(mark) != 3 || mark["for"] != "acme" || mark["kind"] != "org" || mark["id"] != regID {
+		t.Errorf("hanzo_runner = %v", p["hanzo_runner"])
+	}
+	if exp := time.Unix(int64(p["exp"].(float64)), 0).Sub(time.Unix(int64(p["iat"].(float64)), 0)); exp != 10*time.Minute {
+		t.Errorf("lifetime = %s, want 10m", exp)
+	}
+
+	// The marker is the Factory's alone: no IAM verifier takes the token as a bearer,
+	// whatever its audience says and whoever its subject is.
+	if _, err := VerifyToken(tctx(), db, access); err == nil {
+		t.Error("IAM accepts a runner's token as a bearer")
+	}
+	if _, err := verifyIssuedBearer(tctx(), db, access); err == nil {
+		t.Error("userinfo accepts a runner's token")
+	}
+	if _, _, err := PlatformBearer(tctx(), db, access); err == nil {
+		t.Error("a runner's token passes as a platform application's bearer")
+	}
+	status, _ := userinfo(t, app, access)
+	if status != 401 {
+		t.Errorf("userinfo answered a runner's token %d, want 401", status)
+	}
+	// The same subject's token without the marker is a bearer: the marker is what refuses.
+	sa := sas[0]
+	if _, err := VerifyToken(tctx(), db, bearerOf(t, db, runnerApp, sa, nil)); err != nil {
+		t.Errorf("control: the account's ordinary token is refused: %v", err)
+	}
+
+	// The audit row, as service-account create writes it.
+	rows := auditRows(t, db, schema.ActionServiceAccountCreate)
+	if len(rows) != 1 || rows[0].Owner != "acme" || rows[0].User != "acme/alice" || rows[0].Object != "acme-runner" || rows[0].Response != regID {
+		t.Fatalf("audit rows = %+v", rows)
+	}
+}
+
+// Only the administrator of a tenant organization mints, for that organization, with
+// their own sign-in; every refusal writes nothing.
+func TestRunnerMint_RefusesWhoMayNot(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	seedApprover(t, db, "acme", "alice", testAgentHint, true, true)
+	seedApprover(t, db, "acme", "bob", "bob@acme.test", false, true)
+	seedApprover(t, db, "orgb", "carol", "carol@orgb.test", true, true)
+	seedApprover(t, db, "admin", "root", "root@hanzo.test", true, true)
+	load := func(owner, name string) *schema.User {
+		u, err := store.GetUserByName(tctx(), db, owner, name)
+		if err != nil || u == nil {
+			t.Fatalf("load %s/%s: %v", owner, name, err)
+		}
+		return u
+	}
+	alice := bearerOf(t, db, runnerApp, load("acme", "alice"), nil)
+
+	// A machine: the account of an earlier mint.
+	if resp, m := mintRunner(t, app, alice, `{"organization":"acme"}`); resp.StatusCode != 200 {
+		t.Fatalf("mint: %d %v", resp.StatusCode, m)
+	}
+	machine := bearerOf(t, db, runnerApp, load("acme", "acme-runner"), nil)
+	before := len(auditRows(t, db, schema.ActionServiceAccountCreate)) + len(auditRows(t, db, schema.ActionServiceAccountUpdate))
+
+	cases := []struct {
+		name, bearer, body string
+		status             int
+	}{
+		{"no bearer", "", `{"organization":"acme"}`, 401},
+		{"a bearer that is not IAM's", "not.a.jwt", `{"organization":"acme"}`, 401},
+		{"a member", bearerOf(t, db, runnerApp, load("acme", "bob"), nil), `{"organization":"acme"}`, 403},
+		{"another org's administrator", bearerOf(t, db, runnerApp, load("orgb", "carol"), nil), `{"organization":"acme"}`, 403},
+		{"a machine", machine, `{"organization":"acme"}`, 403},
+		{"a token minted for the administrator by another", bearerOf(t, db, runnerApp, load("acme", "alice"), func(id *Identity) { id.Act = &Actor{Sub: "acme/x"} }), `{"organization":"acme"}`, 403},
+		{"an impersonation no operator stands behind", bearerOf(t, db, runnerApp, load("acme", "alice"), func(id *Identity) { id.Imp = true }), `{"organization":"acme"}`, 401},
+		{"the admin org, by its SuperAdmin", bearerOf(t, db, runnerApp, load("admin", "root"), nil), `{"organization":"admin"}`, 403},
+		{"the admin org, by an administrator", alice, `{"organization":"admin"}`, 403},
+		{"a reserved org", alice, `{"organization":"built-in"}`, 403},
+		{"no body", alice, ``, 400},
+		{"not an org name", alice, `{"organization":"Acme Corp"}`, 400},
+		{"no organization", alice, `{}`, 400},
+	}
+	for _, c := range cases {
+		resp, m := mintRunner(t, app, c.bearer, c.body)
+		if resp.StatusCode != c.status {
+			t.Errorf("%s: %d %v, want %d", c.name, resp.StatusCode, m, c.status)
+		}
+		if _, ok := m["credential"]; ok {
+			t.Errorf("%s: minted", c.name)
+		}
+	}
+	if n := len(auditRows(t, db, schema.ActionServiceAccountCreate)) + len(auditRows(t, db, schema.ActionServiceAccountUpdate)); n != before {
+		t.Errorf("refusals wrote %d audit rows", n-before)
+	}
+	for _, org := range []string{"admin", "built-in", "orgb"} {
+		if n := len(agentAccounts(t, db, org)); n != 0 {
+			t.Errorf("%s holds %d service accounts", org, n)
+		}
+	}
+	if len(runnerAccounts(t, db)) != 1 {
+		t.Errorf("acme holds %d service accounts, want the one the first mint filed", len(runnerAccounts(t, db)))
+	}
+
+	// A SuperAdmin mints for a tenant, as they may create its accounts.
+	if resp, m := mintRunner(t, app, bearerOf(t, db, runnerApp, load("admin", "root"), nil), `{"organization":"orgb"}`); resp.StatusCode != 200 {
+		t.Errorf("a SuperAdmin minting for a tenant: %d %v", resp.StatusCode, m)
+	}
+}
+
+// With no application configured, or one that does not issue them, nothing is minted
+// and no account is filed.
+func TestRunnerMint_FailsClosedWithoutItsApplication(t *testing.T) {
+	app, db := newServer(t)
+	seedApprover(t, db, "acme", "alice", testAgentHint, true, true)
+	alice, _ := store.GetUserByName(tctx(), db, "acme", "alice")
+	issuer := seedApp(t, db, appOpts{clientID: testRunnerClient})
+	bearer := bearerOf(t, db, issuer, alice, nil)
+
+	refused := func(why string) {
+		t.Helper()
+		resp, m := mintRunner(t, app, bearer, `{"organization":"acme"}`)
+		if resp.StatusCode != 503 || m["credential"] != nil {
+			t.Errorf("%s: %d %v, want 503", why, resp.StatusCode, m)
+		}
+		if n := len(runnerAccounts(t, db)); n != 0 {
+			t.Errorf("%s: %d accounts filed", why, n)
+		}
+	}
+	refused("IAM_RUNNER_CLIENT unset")
+
+	t.Setenv(envRunnerClient, testRunnerClient)
+	refused("the application does not declare jwt-bearer")
+
+	app2, db2 := newServer(t)
+	t.Setenv(envRunnerClient, "no-such-client")
+	seedApprover(t, db2, "acme", "alice", testAgentHint, true, true)
+	a2, _ := store.GetUserByName(tctx(), db2, "acme", "alice")
+	other := seedApp(t, db2, appOpts{clientID: testRunnerClient, grants: []string{grantTypeAssertion}})
+	if resp, m := mintRunner(t, app2, bearerOf(t, db2, other, a2, nil), `{"organization":"acme"}`); resp.StatusCode != 503 {
+		t.Errorf("an unknown client: %d %v", resp.StatusCode, m)
+	}
+}
+
+// Minting again replaces the credential: the earlier exchanges for nothing, and the
+// organization still holds one account and one registration.
+func TestRunnerMint_AMintReplacesTheLast(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	pinClock(t)
+	first := runnerOf(t, app, db, runnerApp)
+	if resp, m := exchangeRunner(t, app, first["credential"].(string)); resp.StatusCode != 200 {
+		t.Fatalf("the first credential: %d %v", resp.StatusCode, m)
+	}
+
+	alice, _ := store.GetUserByName(tctx(), db, "acme", "alice")
+	resp, second := mintRunner(t, app, bearerOf(t, db, runnerApp, alice, nil), `{"organization":"acme"}`)
+	if resp.StatusCode != 200 || second["id"] == first["id"] || second["subject"] != first["subject"] {
+		t.Fatalf("second mint: %d %v", resp.StatusCode, second)
+	}
+
+	resp, m := exchangeRunner(t, app, first["credential"].(string))
+	if resp.StatusCode != 400 || m["error"] != "invalid_grant" || m["access_token"] != nil {
+		t.Errorf("the replaced credential: %d %v, want 400 invalid_grant", resp.StatusCode, m)
+	}
+	resp, m = exchangeRunner(t, app, second["credential"].(string))
+	if resp.StatusCode != 200 {
+		t.Fatalf("the new credential: %d %v", resp.StatusCode, m)
+	}
+	if mark := payloadOf(t, m["access_token"].(string))["hanzo_runner"].(map[string]any); mark["id"] != second["id"] {
+		t.Errorf("the token's credential id = %v, want %v", mark["id"], second["id"])
+	}
+
+	if sas := runnerAccounts(t, db); len(sas) != 1 || sas[0].Tag != second["id"] {
+		t.Errorf("accounts = %+v", sas)
+	}
+	rows, err := orm.TypedQuery[schema.Token](db).Filter("User=", "acme/acme-runner").Filter("UserCode>", "").GetAll(tctx())
+	if err != nil || len(rows) != 1 || registrationOf(rows[0]) != second["id"] {
+		t.Errorf("registration rows = %v (%v), want only the second", rows, err)
+	}
+	if rows := auditRows(t, db, schema.ActionServiceAccountUpdate); len(rows) != 1 || rows[0].Response != second["id"] {
+		t.Errorf("the re-mint's audit rows = %+v", rows)
+	}
+}
+
+// Deleting the account ends the credential, and an account made over its name is not
+// the one the credential was filed for.
+func TestRunnerExchange_EndsWithTheAccountAndWhenNotGenuine(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	clock := pinClock(t)
+	minted := runnerOf(t, app, db, runnerApp)
+	credential := minted["credential"].(string)
+
+	refused := func(name, a string) {
+		t.Helper()
+		resp, m := exchangeRunner(t, app, a)
+		if resp.StatusCode != 400 || m["error"] != "invalid_grant" || m["access_token"] != nil {
+			t.Errorf("%s: %d %v, want 400 invalid_grant", name, resp.StatusCode, m)
+		}
+	}
+	ghost, _, err := agentAssertionFor(tctx(), db, runnerApp, agentRegPrefix+strings.Repeat("a", 26), "https://hanzo.id", *clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused("an unknown registration", ghost)
+	saved := *clock
+	*clock = clock.Add(agentAssertionTTL + time.Second)
+	refused("an expired credential", credential)
+	*clock = saved
+
+	sa := runnerAccounts(t, db)[0]
+	if _, err := store.ForgetUser(tctx(), db, sa.Owner+"/"+sa.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := sa.DeleteCtx(tctx()); err != nil {
+		t.Fatal(err)
+	}
+	refused("a deleted account", credential)
+	seedApprover(t, db, sa.Owner, sa.Name, "", false, false)
+	refused("a different account of the same name", credential)
+}
+
+// An assertion is exchanged through the application it names and no other, and an
+// agent's behaves as it did: its token is an agent's, with no marker and no role of
+// the runner's, whichever other application is configured.
+func TestRunnerExchange_AnAgentStaysAnAgent(t *testing.T) {
+	app, db := newServer(t)
+	agentApp := offerAgents(t, db)
+	runnerApp := offerRunners(t, db)
+	clock := pinClock(t)
+	_, claimed := claimedAgent(t, app, db)
+	minted := runnerOf(t, app, db, runnerApp)
+
+	// The agent's exchange: its application, its scope, the account's own type, no marker.
+	resp, m := exchangeAssertion(t, app, claimed["identity_assertion"].(string))
+	if resp.StatusCode != 200 || m["scope"] != "openid" || m["expires_in"] != float64(3600) {
+		t.Fatalf("the agent's exchange: %d %v", resp.StatusCode, m)
+	}
+	p := payloadOf(t, m["access_token"].(string))
+	if _, ok := p["hanzo_runner"]; ok || p["azp"] != testAgentClient || p["type"] != schema.Program || p["scope"] != "openid" {
+		t.Errorf("the agent's token = %v", p)
+	}
+	if _, err := VerifyToken(tctx(), db, m["access_token"].(string)); err != nil {
+		t.Errorf("the agent's token is no bearer: %v", err)
+	}
+
+	// No other mint writes the marker: neither the claim, nor the refresh of either path.
+	for _, tok := range []string{claimed["access_token"].(string), bearerOf(t, db, agentApp, runnerAccounts(t, db)[0], nil)} {
+		if _, ok := payloadOf(t, tok)["hanzo_runner"]; ok {
+			t.Error("a token that is not a runner's carries hanzo_runner")
+		}
+	}
+
+	// An agent's registration through the runner application, and a runner's through the
+	// agent's, exchange for nothing: the row names the application it was filed for.
+	var agentReg string
+	for _, sa := range runnerAccounts(t, db) {
+		if strings.Contains(sa.Name, "-agent-") {
+			agentReg = sa.Tag
+		}
+	}
+	crossed, _, err := agentAssertionFor(tctx(), db, runnerApp, agentReg, "https://hanzo.id", *clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossedBack, _, err := agentAssertionFor(tctx(), db, agentApp, minted["id"].(string), "https://hanzo.id", *clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// And a genuine assertion naming an application that is neither.
+	stranger := seedApp(t, db, appOpts{clientID: "hanzo-other", grants: []string{agentClaimGrant, grantTypeAssertion}})
+	third, _, err := agentAssertionFor(tctx(), db, stranger, minted["id"].(string), "https://hanzo.id", *clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]string{"an agent's registration as a runner's": crossed, "a runner's as an agent's": crossedBack, "a third application's": third} {
+		resp, m := exchangeRunner(t, app, a)
+		if resp.StatusCode != 400 || m["error"] != "invalid_grant" || m["access_token"] != nil {
+			t.Errorf("%s: %d %v, want 400 invalid_grant", name, resp.StatusCode, m)
+		}
+	}
+}
+
+// One application named for both, which the deployment should not do, still hands an
+// agent's account no runner's token: that token is for `<org>-runner` alone.
+func TestRunnerExchange_AnAgentAccountIsNeverARunner(t *testing.T) {
+	app, db := newServer(t)
+	t.Setenv(envAgentSkills, `{"hanzo.id":"`+testAgentSkill+`"}`)
+	t.Setenv(envAgentClient, testRunnerClient)
+	t.Setenv(envRunnerClient, testRunnerClient)
+	resetDeviceBudgets()
+	t.Cleanup(resetDeviceBudgets)
+	seedApp(t, db, appOpts{clientID: testRunnerClient, grants: []string{agentClaimGrant, grantTypeAssertion}})
+	pinClock(t)
+	_, claimed := claimedAgent(t, app, db)
+
+	resp, m := exchangeAssertion(t, app, claimed["identity_assertion"].(string))
+	if resp.StatusCode != 400 || m["access_token"] != nil {
+		t.Errorf("an agent's assertion through the runner application: %d %v", resp.StatusCode, m)
+	}
+}
+
+// The role the Factory reads is never minted for a reserved org's account.
+func TestRunnerAccount_IsATenantsRunnerOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sa   schema.User
+		want bool
+	}{
+		"acme's runner":         {schema.User{Owner: "acme", Name: "acme-runner"}, true},
+		"an agent of acme":      {schema.User{Owner: "acme", Name: "acme-agent-abcdefgh"}, false},
+		"another org's runner":  {schema.User{Owner: "acme", Name: "orgb-runner"}, false},
+		"the admin org's":       {schema.User{Owner: "admin", Name: "admin-runner"}, false},
+		"a built-in org's":      {schema.User{Owner: "built-in", Name: "built-in-runner"}, false},
+		"a person named runner": {schema.User{Owner: "acme", Name: "runner"}, false},
+	} {
+		if got := isRunnerAccount(&tc.sa); got != tc.want {
+			t.Errorf("%s: isRunnerAccount = %v, want %v", name, got, tc.want)
+		}
+	}
+}
