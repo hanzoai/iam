@@ -130,8 +130,9 @@ func TestTenantCert_WhoMayCreateAndWhatIsRefused(t *testing.T) {
 		{"supplied certificate", "acme/boss", map[string]any{"owner": "acme", "name": "mine", "certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"}, 400, false},
 		{"supplied secret", "acme/boss", map[string]any{"owner": "acme", "name": "mine2", "accessSecret": "s"}, 400, false},
 		{"another algorithm", "acme/boss", map[string]any{"owner": "acme", "name": "es-key", "cryptoAlgorithm": "ES256"}, 400, false},
-		{"legacy RS256 without opt-in refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-blocked", "cryptoAlgorithm": "RS256"}, 400, false},
-		{"legacy RS256 with explicit opt-in allowed", "acme/boss", map[string]any{"owner": "acme", "name": "rs-interop", "cryptoAlgorithm": "RS256", "legacyInterop": true}, 200, true},
+		{"RS256 is refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-blocked", "cryptoAlgorithm": "RS256"}, 400, false},
+		{"RS256 with a legacy opt-in is refused", "acme/boss", map[string]any{"owner": "acme", "name": "rs-interop", "cryptoAlgorithm": "RS256", "legacyInterop": true}, 400, false},
+		{"a legacy opt-in on ML-DSA-65 is refused", "acme/boss", map[string]any{"owner": "acme", "name": "pq-interop", "legacyInterop": true}, 400, false},
 		{"too long a life", "acme/boss", map[string]any{"owner": "acme", "name": "old-key", "expireInYears": 21}, 400, false},
 	} {
 		body := tc.body

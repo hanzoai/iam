@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -14,7 +15,9 @@ import (
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // recertCmd moves every application's signing cert from a platform cert that is not
@@ -32,8 +35,17 @@ import (
 //
 // The twin of a cert is its name with a trailing `-mldsa65` removed and `-pq` added,
 // and the move happens only when that twin is a platform cert of this issuer that
-// signs ML-DSA-65. An application naming its own organization's tenant cert is not
-// touched: that cert is the organization's, not the platform's.
+// signs ML-DSA-65 with a key this process holds: run it where the signing keys are
+// mounted, in the serving image, and a twin that cannot sign is refused rather than
+// moved onto. An application naming its own organization's tenant cert is not moved:
+// that cert is the organization's, not the platform's, and a platform twin that an
+// organization's tenant cert has taken the name of is refused for the same reason.
+//
+// Every application is asked the question the token endpoint will ask the day the
+// classical certs are deleted: can it sign ML-DSA-65? The run fails, and names each,
+// while any cannot: one with no cert, on an unknown one, on a classical one with no
+// twin, on an organization's cert that is not ML-DSA-65. Applications are read a page
+// at a time in key order, so none is missed however many there are.
 //
 // Reporting is the default, as for normalize. --apply writes, one row at a time, so
 // it can be stopped and resumed; a second run reports zero. --reverse moves
@@ -66,19 +78,52 @@ func recertCmd() *cobra.Command {
 // twinOf is the ML-DSA-65 cert name that replaces a platform cert.
 func twinOf(name string) string { return strings.TrimSuffix(name, "-mldsa65") + "-pq" }
 
+// recertPage is how many rows one read walks.
+const recertPage = 500
+
+// walk reads every row of a kind, a page at a time in key order, so a write made
+// between pages cannot shift a row out of the walk and no row is left unread past a
+// page limit of the store.
+func walk[T any](ctx context.Context, db orm.DB, each func(*T) error) error {
+	kind := orm.Kind[T]()
+	for last := ""; ; {
+		q, err := orm.After(db.Query(kind), last)
+		if err != nil {
+			return fmt.Errorf("%s: %w", kind, err)
+		}
+		var rows []*T
+		keys, err := q.Limit(recertPage).GetAll(ctx, &rows)
+		if err != nil && !errors.Is(err, orm.ErrNotFound) {
+			return fmt.Errorf("%s after %q: %w", kind, last, err)
+		}
+		for i, key := range keys {
+			last = key.Encode()
+			if i >= len(rows) || rows[i] == nil {
+				continue
+			}
+			if err := orm.DeserializeFields(rows[i]); err != nil {
+				return fmt.Errorf("%s %s: %w", kind, key.Encode(), err)
+			}
+			if err := each(rows[i]); err != nil {
+				return err
+			}
+		}
+		if len(keys) < recertPage {
+			return nil
+		}
+	}
+}
+
 // recertMoves maps each platform cert name to the name its applications move to.
 // Forward: every cert that is not ML-DSA-65 (JOSE) whose twin is a platform
 // ML-DSA-65 cert. Reverse: each twin back to the classical cert it replaced, taken
 // to be the one that is not the first spelling's.
-//
-// The second result is every platform cert that is not ML-DSA-65, which the report
-// uses to name the applications that have nowhere to move.
-func recertMoves(ctx context.Context, db orm.DB, reverse bool) (moves map[string]string, classical map[string]bool, err error) {
+func recertMoves(ctx context.Context, db orm.DB, reverse bool) (map[string]string, error) {
 	platform := map[string]*schema.Cert{}
 	for _, owner := range policy.SigningOwners() {
 		rows, err := orm.TypedQuery[schema.Cert](db).Filter("Owner=", owner).GetAll(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read certs of %s: %w", owner, err)
+			return nil, fmt.Errorf("read certs of %s: %w", owner, err)
 		}
 		for _, c := range rows {
 			if c != nil && !c.Tenant() && !c.Delegates() && platform[c.Name] == nil {
@@ -86,13 +131,11 @@ func recertMoves(ctx context.Context, db orm.DB, reverse bool) (moves map[string
 			}
 		}
 	}
-	moves = map[string]string{}
-	classical = map[string]bool{}
+	moves := map[string]string{}
 	for name, c := range platform {
 		if c.JOSE() {
 			continue
 		}
-		classical[name] = true
 		twin := platform[twinOf(name)]
 		if twin == nil || !twin.JOSE() {
 			continue
@@ -105,60 +148,88 @@ func recertMoves(ctx context.Context, db orm.DB, reverse bool) (moves map[string
 		}
 		moves[name] = twin.Name
 	}
-	return moves, classical, nil
+	return moves, nil
 }
 
 func recertApplications(ctx context.Context, cmd *cobra.Command, db orm.DB, apply, reverse bool) error {
-	moves, classical, err := recertMoves(ctx, db, reverse)
+	moves, err := recertMoves(ctx, db, reverse)
 	if err != nil {
 		return err
 	}
-	apps, err := orm.TypedQuery[schema.Application](db).GetAll(ctx)
-	if err != nil {
-		return fmt.Errorf("read applications: %w", err)
-	}
 	// An organization's own tenant cert is never a platform cert of the same name.
 	tenant := map[string]bool{}
-	certs, err := orm.TypedQuery[schema.Cert](db).GetAll(ctx)
-	if err != nil {
-		return fmt.Errorf("read certs: %w", err)
-	}
-	for _, c := range certs {
-		if c != nil && c.Tenant() {
+	if err := walk(ctx, db, func(c *schema.Cert) error {
+		if c.Tenant() {
 			tenant[c.Owner+"/"+c.Name] = true
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read certs: %w", err)
 	}
 
 	out := cmd.OutOrStdout()
 	counts := map[string]int{}
-	changed, stranded := 0, 0
-	for _, a := range apps {
-		if a == nil || tenant[a.Owner+"/"+a.Cert] {
-			continue
+	var seen, changed, stranded, failed int
+	err = walk(ctx, db, func(a *schema.Application) error {
+		seen++
+		id := a.Owner + "/" + a.Name
+		to, move := moves[a.Cert]
+		if tenant[a.Owner+"/"+a.Cert] {
+			move = false
 		}
-		to, ok := moves[a.Cert]
-		if !ok {
-			if !reverse && classical[a.Cert] {
-				stranded++
-				fmt.Fprintf(out, "  %s/%s  cert %s has no ML-DSA-65 twin\n", a.Owner, a.Name, a.Cert)
+		if move && tenant[a.Owner+"/"+to] {
+			fmt.Fprintf(out, "  %s  cert %s -> %s refused: %s is the organization's own cert\n", id, a.Cert, to, to)
+			stranded++
+			return nil
+		}
+		if !move {
+			// Where it stays it must sign ML-DSA-65 all the same.
+			if !reverse {
+				if err := oidc.SignsPQ(ctx, db, a); err != nil {
+					fmt.Fprintf(out, "  %s  cert %s: %v\n", id, a.Cert, err)
+					stranded++
+				}
 			}
-			continue
+			return nil
 		}
-		fmt.Fprintf(out, "  %s/%s  cert %s -> %s\n", a.Owner, a.Name, a.Cert, to)
+		if !reverse {
+			planned := *a
+			planned.Cert = to
+			if err := oidc.SignsPQ(ctx, db, &planned); err != nil {
+				fmt.Fprintf(out, "  %s  cert %s -> %s refused: %v\n", id, a.Cert, to, err)
+				stranded++
+				return nil
+			}
+		}
+		fmt.Fprintf(out, "  %s  cert %s -> %s\n", id, a.Cert, to)
 		counts[a.Cert+" -> "+to]++
 		changed++
 		if !apply {
-			continue
+			return nil
 		}
-		a.Cert = to
-		if err := a.UpdateCtx(ctx); err != nil {
-			return fmt.Errorf("update %s/%s: %w", a.Owner, a.Name, err)
+		// The page's copy was read raw; the write goes through the stored row.
+		row, err := store.GetApplicationByName(ctx, db, a.Owner, a.Name)
+		if err == nil && row != nil {
+			row.Cert = to
+			err = row.UpdateCtx(ctx)
 		}
+		if err != nil {
+			fmt.Fprintf(out, "  %s  update failed: %v\n", id, err)
+			changed--
+			counts[a.Cert+" -> "+to]--
+			failed++
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("read applications: %w", err)
 	}
 
 	pairs := make([]string, 0, len(counts))
-	for p := range counts {
-		pairs = append(pairs, p)
+	for p, n := range counts {
+		if n > 0 {
+			pairs = append(pairs, p)
+		}
 	}
 	sort.Strings(pairs)
 	for _, p := range pairs {
@@ -168,14 +239,18 @@ func recertApplications(ctx context.Context, cmd *cobra.Command, db orm.DB, appl
 	if apply {
 		verb = "moved"
 	}
-	fmt.Fprintf(out, "recert: %s %d of %d applications\n", verb, changed, len(apps))
+	fmt.Fprintf(out, "recert: %s %d of %d applications\n", verb, changed, seen)
 	if !apply && changed > 0 {
 		fmt.Fprintln(out, "recert: re-run with --apply to write")
 	}
-	// An application left on a classical cert answers 500 at the token endpoint the day
-	// that cert is deleted, so a run that leaves one is a failed run, and the exit says so.
-	if stranded > 0 {
-		return fmt.Errorf("recert: %d applications sign with a classical cert that has no ML-DSA-65 twin", stranded)
+	if apply && changed > 0 {
+		fmt.Fprintln(out, "recert: a serving pod reads an application from its cache for up to two minutes")
+	}
+	// An application that cannot sign ML-DSA-65 answers 500 at the token endpoint the
+	// day the classical certs are deleted, so a run that leaves one is a failed run, and
+	// the exit says so. So is a write that did not land.
+	if stranded > 0 || failed > 0 {
+		return fmt.Errorf("recert: %d applications cannot sign ML-DSA-65, %d updates failed", stranded, failed)
 	}
 	return nil
 }
