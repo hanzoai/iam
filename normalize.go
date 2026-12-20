@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"hanzo.ai/orm"
 	"github.com/spf13/cobra"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"

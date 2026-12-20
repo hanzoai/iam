@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/orm"
-	wc "github.com/luxwallet/connect/go/walletconnect"
 )
 
 // Hanzo Cloud #464 equivalents: the native /v1/iam/web3/verify endpoint must

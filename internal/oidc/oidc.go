@@ -24,10 +24,10 @@ import (
 // existing relying party hard-code. iam serves them directly; the transition
 // off v1 is a backend swap behind the same paths, never a parallel version.
 const (
-	PathAuthorize = "/v1/iam/oauth/authorize"
-	PathToken     = "/v1/iam/oauth/token"
-	PathUserInfo  = "/v1/iam/oauth/userinfo"
-	PathLogout    = "/v1/iam/oauth/logout"
+	PathAuthorize  = "/v1/iam/oauth/authorize"
+	PathToken      = "/v1/iam/oauth/token"
+	PathUserInfo   = "/v1/iam/oauth/userinfo"
+	PathLogout     = "/v1/iam/oauth/logout"
 	PathJWKS       = "/v1/iam/.well-known/jwks"
 	PathJWKSJSONV1 = "/v1/iam/.well-known/jwks.json"
 	PathJWKSRoot   = "/.well-known/jwks"

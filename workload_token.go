@@ -5,8 +5,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"hanzo.ai/iam/pkg/workload"
 	"github.com/spf13/cobra"
+	"hanzo.ai/iam/pkg/workload"
 	"io"
 	"net/http"
 	"os"

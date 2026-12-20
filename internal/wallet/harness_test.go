@@ -22,10 +22,10 @@ import (
 	"testing"
 	"time"
 
-	luxcrypto "lux.network/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
+	luxcrypto "lux.network/geth/crypto"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"

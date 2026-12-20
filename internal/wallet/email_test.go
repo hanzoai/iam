@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	luxcrypto "lux.network/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
+	luxcrypto "lux.network/geth/crypto"
 
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"

@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
+	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	luxcrypto "lux.network/geth/crypto"
-	wc "github.com/luxwallet/connect/go/walletconnect"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/testhttp"

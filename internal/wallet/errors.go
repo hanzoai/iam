@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	luxcrypto "lux.network/geth/crypto"
 	wc "github.com/luxwallet/connect/go/walletconnect"
+	luxcrypto "lux.network/geth/crypto"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"

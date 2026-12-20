@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/bcrypt"
 	"hanzo.ai/account"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
-	"golang.org/x/crypto/bcrypt"
 
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"

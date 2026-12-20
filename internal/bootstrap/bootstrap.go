@@ -171,7 +171,7 @@ type registration struct {
 	// what the application already holds rather than clearing it on reconcile.
 	Scopes      *[]string `json:"scopes,omitempty"`
 	DisplayName string    `json:"displayName" url:"-"`
-	Cert         string   `json:"cert" url:"-"`
+	Cert        string    `json:"cert" url:"-"`
 	// Public declares a client that CANNOT hold a credential — a browser SPA,
 	// a CLI, a desktop app. It proves itself with PKCE instead, and the token
 	// endpoint treats "no stored secret" as exactly that (token.go: a secret is

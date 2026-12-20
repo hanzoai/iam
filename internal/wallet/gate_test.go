@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/oidc"

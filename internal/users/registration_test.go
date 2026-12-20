@@ -109,7 +109,6 @@ func TestRegistrationIsStatedByTheCallingCode(t *testing.T) {
 	}
 }
 
-
 func TestCreateAndUpdate_SuperAdminCanSetSignupApplication(t *testing.T) {
 	ctx := context.Background()
 	api, closeDB := openUsersTestDB(t)

@@ -286,10 +286,10 @@ type App struct {
 // It is deliberately the shape bootstrap.registration accepts, minus the
 // secret: see the package comment for why the secret is never sent.
 type Client struct {
-	Organization string   `json:"organization"`
-	Name         string   `json:"name"`
-	ClientId     string   `json:"clientId"`
-	DisplayName  string   `json:"displayName"`
+	Organization string    `json:"organization"`
+	Name         string    `json:"name"`
+	ClientId     string    `json:"clientId"`
+	DisplayName  string    `json:"displayName"`
 	GrantTypes   []string  `json:"grantTypes"`
 	RedirectUris []string  `json:"redirectUris"`
 	Scopes       *[]string `json:"scopes,omitempty"`

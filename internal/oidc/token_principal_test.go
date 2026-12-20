@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"hanzo.ai/orm"
 	"golang.org/x/crypto/bcrypt"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
 )

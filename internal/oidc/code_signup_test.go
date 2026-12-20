@@ -239,7 +239,7 @@ func TestCodeSignup_ResolvesAppByApplicationWithoutClientId(t *testing.T) {
 	_, raw = do(t, app, jsonReq("POST", PathLogin, map[string]any{
 		"organization": "hanzo", "username": addr, "code": code,
 		"application": "hanzo-cloud",
-		"create": true, "terms": "2026-09", "aup": "2026-09",
+		"create":      true, "terms": "2026-09", "aup": "2026-09",
 		"redirectUri": testRedirect, "scope": "openid", "type": "code",
 	}))
 	m = decode(t, raw)

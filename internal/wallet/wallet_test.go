@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
+	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
 )

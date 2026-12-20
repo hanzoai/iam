@@ -18,9 +18,9 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"hanzo.ai/orm"
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"github.com/mr-tron/base58"
+	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/oidc"
