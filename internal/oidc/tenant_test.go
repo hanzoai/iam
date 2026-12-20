@@ -6,6 +6,7 @@ package oidc
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"lux.network/crypto/pq/mldsa/mldsa65"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -151,9 +153,25 @@ func (tn *tenant) get(t *testing.T, host, path string) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// keyOf builds the ML-DSA-65 public key of a JWK.
-func keyOf(t *testing.T, jwk map[string]any) *mldsa65.PublicKey {
+// keyOf builds the ML-DSA-65 public key of a JWKS entry: the registered AKP form
+// (pub) or the first spelling (x).
+func keyOf(t *testing.T, jwk map[string]any) any {
 	t.Helper()
+	if _, ok := jwk["pub"]; ok {
+		raw, err := json.Marshal(jwk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := policy.ParseJWK(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk, err := j.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pk
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(jwk["x"].(string))
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +181,19 @@ func keyOf(t *testing.T, jwk map[string]any) *mldsa65.PublicKey {
 		t.Fatal(err)
 	}
 	return pk
+}
+
+// keyBytes is the raw public key of a JWKS entry in either spelling.
+func keyBytes(t *testing.T, jwk map[string]any) []byte {
+	t.Helper()
+	switch k := keyOf(t, jwk).(type) {
+	case *mldsa.PublicKey:
+		return k.Bytes()
+	case *mldsa65.PublicKey:
+		return k.Bytes()
+	}
+	t.Fatal("unknown key type")
+	return nil
 }
 
 // verifyAt verifies tok against the key set served at path, the way a relying party
@@ -197,7 +228,7 @@ func (tn *tenant) verifyAt(t *testing.T, path, tok, iss string) error {
 			}
 		}
 		return nil, jwt.ErrTokenUnverifiable
-	}, jwt.WithValidMethods([]string{algMLDSA65}), jwt.WithIssuer(iss), jwt.WithTimeFunc(nowFunc))
+	}, jwt.WithValidMethods([]string{algMLDSA65, algJOSE}), jwt.WithIssuer(iss), jwt.WithTimeFunc(nowFunc))
 	return err
 }
 
@@ -404,7 +435,7 @@ func TestTenant_PlatformKeySetNeverListsATenantCert(t *testing.T) {
 		}
 		if k["kid"] == "cert-hanzo" {
 			// the platform's own, whose key is the shared test key, not the tenant's
-			if !bytes.Equal(keyOf(t, k).Bytes(), wantPub) {
+			if !bytes.Equal(keyBytes(t, k), wantPub) {
 				t.Fatal("the platform kid cert-hanzo is not the platform's key")
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -16,8 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"lux.network/crypto/pq/mldsa/mldsa65"
-
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -107,8 +107,9 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 		legacyInterop     bool
 	)
 	if alg == schema.AlgMLDSA65 {
-		priv, pubMaterial, expires, err = generateTenantMLDSA65Key(years)
-		certType = schema.AlgMLDSA65
+		priv, pubMaterial, expires, err = generateTenantKey(in.Name, years)
+		certType = schema.CertTypeJWK
+		alg = schema.AlgJOSEMLDSA65
 	} else {
 		priv, pubMaterial, expires, err = generateTenantRSAKey(in.Name, years)
 		certType = "x509"
@@ -158,18 +159,23 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	return cert, nil
 }
 
-// generateTenantMLDSA65Key creates a post-quantum ML-DSA-65 (FIPS 204) key pair
-// for an organization's own signing cert, returning PEM-encoded private and
-// public key material and its expiry.
-func generateTenantMLDSA65Key(years int) (privPEM, pubPEM string, expires time.Time, err error) {
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
+// generateTenantKey makes an ML-DSA-65 key, returning its private AKP JWK (what the
+// Vault holds), its public AKP JWK (what the row publishes) and its expiry. The JWK
+// carries no identity beyond the kid the JWKS publishes it under.
+func generateTenantKey(name string, years int) (priv, pub string, expires time.Time, err error) {
+	sk, err := policy.GenerateKey()
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	expires = time.Now().UTC().AddDate(years, 0, 0)
-	return string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: sk.Bytes()})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()})),
-		expires, nil
+	privJSON, err := json.Marshal(policy.PrivateJWK(name, sk))
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	pubJSON, err := json.Marshal(policy.PublicJWK(name, sk.PublicKey()))
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return string(privJSON), string(pubJSON), time.Now().UTC().AddDate(years, 0, 0), nil
 }
 
 // generateTenantRSAKey makes a legacy RSA key and a self-signed certificate
