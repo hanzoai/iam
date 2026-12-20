@@ -1276,24 +1276,34 @@ an ML-DSA-65 AKP JWK held in the Vault, and RS256 is no longer an algorithm a te
 with; one made before is the first spelling or RS256 and the organization replaces it.
 
 Order of the cutover:
-1. The keys are made by IAM (`POST /v1/iam/certs` as SuperAdmin, one per `-pq` row: ten with `cert-karma-pq`;
-   the Vault stores each private JWK in KMS `/iam`, and the operator projects `/iam` to the mount; `iam keygen`
-   is for a dev box) before the universe rows are merged, because a row that exists answers 409; and mounted.
-   Only an S1b host can make them, so the hanzo.id host runs S1b first (the host half of step 2), and its
-   pod carries what the Vault needs: IAM's machine identity (Secret `iam-kms-auth` at `/etc/iam-kms-auth`),
-   a READ and WRITE grant for that identity on `/iam` env `prod` in the KMS declaration, and the keys the
-   operator syncs into the Secret the pod mounts beside the keys it already holds
-   (`infra/k8s/iam/signing-keys-kmssecret.yaml` in universe, applied only after the ten secrets exist).
-   Create them one at a time: the KMS write is an upsert with no create-if-absent, so two creates of one
-   name at once can overwrite each other's key while one row wins. Then check each: the mounted file's
-   public half equals the row's `certificate`, and the JWKS lists the kid, before the next step. The
-   operator's `/iam` projection names the keys only once the secrets exist (a projection of a name that does
-   not exist fails every key in it), and their public JWKs, read back from the API, are written into the
-   `certificate` of the universe rows (the CI gate `iam_certs_test.py` stays red until every `-pq` row
-   carries one). The seed creates a signing row with no key and gives it the declared one only on a pod
-   that holds the matching mounted key (`pinCert`), so the order of merge and mount does not matter: a row
-   merged before its key is mounted stays unpinned, signs nothing, and is pinned by the first pod that
-   mounts the key. Never by a pod that does not hold it, and never replaced once pinned.
+1. The keys are made by IAM, before any universe row is merged (a row that exists answers 409; if one was
+   seeded first, `DELETE` it and create it again). Only an S1b host can make them, so the hanzo.id host runs
+   S1b first (the host half of step 2) and its pod carries what the Vault needs: IAM's machine identity (Secret
+   `iam-kms-auth` at `/etc/iam-kms-auth`), a READ and WRITE grant for that identity on `/iam` env `prod` naming
+   exactly the ten keys, and, beside the keys the pod already holds, the Secret the operator syncs from KMS
+   `/iam` (`hanzo-cloud-iam-signing-keys-pq`: KMSSecret `iam-signing-keys-kms-sync`, in the universe `-pod`
+   branch, which lands before the rows). Prove first that the identity's `clientId` is an application of org
+   `hanzo`: KMS takes the org from the bearer, and a key written under another org is never found by the
+   operator.
+   `POST /v1/iam/certs` as SuperAdmin, one cert at a time, with exactly this body per name (`cert-admin-pq`,
+   `cert-built-in-pq`, `cert-hanzo-pq`, `cert-zoo-pq`, `cert-lux-pq`, `cert-pars-pq`, `cert-adnexus-pq`,
+   `cert-bootnode-pq`, `cert-karma-pq`): `{"owner":"admin","name":"<name>","type":"jwk","cryptoAlgorithm":"ML-DSA-65",
+   "scope":"JWT","expireInYears":20}`; and for `cert-delegation-pq` the scope is `delegation`, never `JWT`, because
+   a JWT-scoped key is published and a delegation key is not (a PUT cannot change a scope). The create claims the
+   row first and only then asks the Vault for a key, so a retry or a second replica answers 409 and makes no second
+   key; IAM stores the private JWK in KMS `/iam` under the cert's name, and answers the public JWK once. It stores
+   no public half on the row: a row that carried it before any pod held the key would be a `kid` every pod must
+   sign under, and a pod that restarted in that window would refuse to start. The row publishes once a pod holds
+   the key, and the seed pins the declared public half only on a pod that holds the matching mounted key
+   (`pinCert`). A create that answers 502 left no row; if the KMS did store the key (the answer was lost), the
+   retry answers 409 "a key is already held": a SuperAdmin deletes that secret in KMS (audited) and creates again.
+   Write each answered public JWK into the `certificate` of the universe row (the CI gate `iam_certs_test.py`
+   stays red until every `-pq` row carries one). The operator's `/iam` projection names the keys only once the
+   ten secrets exist (a projection of a name that does not exist fails every key in it), and then the keys reach
+   every pod within a resync and a kubelet refresh; check that each replica's JWKS lists all ten `kid`s before
+   step 3, and leave the slowest verifier's JWKS cache (an hour where it holds that long) between the keys being
+   published and step 3, so a verifier that does not refetch an unknown `kid` holds them before a token is signed
+   with one. Never pin by hand a key a pod does not hold: a pinned row is a `kid` every pod must hold.
 2. The image that reads the JWK form (S1b) is deployed everywhere hanzo.id and the issuer run, every pod
    on it. An image that cannot read the form refuses to boot over a row that carries one, so unmount
    the `-pq` keys before any rollback to an older image.
