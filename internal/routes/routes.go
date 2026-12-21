@@ -65,6 +65,7 @@ import (
 	"hanzo.ai/iam/internal/scim"
 	"hanzo.ai/iam/internal/serviceaccounts"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/sshca"
 	"hanzo.ai/iam/internal/teams"
 	"hanzo.ai/iam/internal/tokens"
 	"hanzo.ai/iam/internal/users"
@@ -114,6 +115,12 @@ func Route(app *zip.App, db orm.DB) {
 	// registry:2 at oci.hanzo.ai points REGISTRY_AUTH_TOKEN_REALM here and
 	// trusts these tokens via the served JWKS (its ROOTCERTBUNDLE).
 	registry.Route(public, db)
+
+	// SSH Certificate Authority public key discovery: GET /v1/iam/ssh/ca.
+	// Public and cacheable so Hanzo Factory (services/auth/sshcert.go) and
+	// TrustedUserCAKeys fetch CA public keys offline. Fails closed (503) when
+	// no SSH CA signing key is configured.
+	sshca.RoutePublic(public)
 
 	// The addresses this service used to serve under a second spelling. They
 	// answer 410 and name what replaced them, and they are PUBLIC because a
@@ -231,4 +238,9 @@ func Route(app *zip.App, db orm.DB) {
 	// initiate/verify/enable/disable flow. On the guarded group: self-service on the
 	// caller's own user (principal.From); a cross-user reset needs admin (authz.Can).
 	mfa.Route(authed, db)
+
+	// SSH user certificate issuance: POST /v1/iam/ssh/certificate (and alias
+	// POST /v1/iam/ssh/ca). On the guarded group so every request passes through
+	// authz.Guard; signs short-lived certificates for authenticated humans only.
+	sshca.Route(authed, db)
 }
