@@ -1220,3 +1220,121 @@ func TestWorkload_entryMustNameATrustedCluster(t *testing.T) {
 		t.Fatalf("a trailing slash on the issuer must normalize like the assertion's: %v %v", got, err)
 	}
 }
+
+// Two keys that spell one issuer would let map order choose which key source
+// a cluster reads from. They are refused at parse, naming both spellings, every
+// time.
+func TestWorkload_clusterKeysThatSpellOneIssuerAreRefused(t *testing.T) {
+	for name, raw := range map[string]string{
+		"trailing slash": `{"https://cluster.example":{"jwks_uri":"https://a.example/jwks"},"https://cluster.example/":{"jwks_uri":"https://b.example/jwks"}}`,
+		"whitespace":     `{"https://cluster.example":{"jwks_uri":"https://a.example/jwks"},"https://cluster.example ":{"jwks_uri":"https://b.example/jwks"}}`,
+		"slashes":        `{"https://cluster.example//":{"jwks_uri":"https://a.example/jwks"},"https://cluster.example/":{"jwks_uri":"https://b.example/jwks"}}`,
+	} {
+		var first string
+		for i := 0; i < 50; i++ {
+			_, err := buildClusters(raw)
+			if err == nil {
+				t.Fatalf("%s: both spellings accepted", name)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "name the same issuer") || strings.Count(msg, "cluster.example") < 3 {
+				t.Fatalf("%s: error does not name both spellings: %v", name, err)
+			}
+			if i == 0 {
+				first = msg
+			} else if msg != first {
+				t.Fatalf("%s: the refusal changes with map order: %q vs %q", name, first, msg)
+			}
+		}
+	}
+
+	if _, err := buildClusters(`{"https://a.example/":{"jwks_uri":"https://a.example/jwks"},"https://b.example":{"jwks_uri":"https://b.example/jwks"}}`); err != nil {
+		t.Fatalf("two different issuers refused: %v", err)
+	}
+}
+
+// An entry key the parser does not read is not an entry that says what its
+// author meant. The whole map is refused, and the refusal names the entry.
+func TestWorkload_entryWithAnUnreadKeyIsRefused(t *testing.T) {
+	c := newCluster(t, "cluster-key-1")
+	issuers, _ := json.Marshal(map[string]any{
+		c.iss: map[string]string{"jwks_uri": c.jwks, "ca_file": c.ca},
+	})
+	t.Setenv(envClusters, string(issuers))
+
+	for name, raw := range map[string]string{
+		"misspelled issuer": `{"hanzo:pkg":{"org":"hanzo","issuer":"` + c.iss + `","isuer":"https://elsewhere.example"}}`,
+		"second org":        `{"hanzo:pkg":{"org":"hanzo","orgs":["zoo"],"issuer":"` + c.iss + `"}}`,
+		"scopes":            `{"hanzo:pkg":{"org":"hanzo","issuer":"` + c.iss + `","scopes":["admin"]}}`,
+		"old string form":   `{"hanzo:pkg":"hanzo"}`,
+		"null entry":        `{"hanzo:pkg":null}`,
+	} {
+		t.Setenv(envWorkloads, raw)
+		_, err := workloads()
+		if err == nil {
+			t.Errorf("%s: accepted %s", name, raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), `"hanzo:pkg"`) {
+			t.Errorf("%s: the refusal does not name the entry: %v", name, err)
+		}
+	}
+
+	t.Setenv(envWorkloads, `{"hanzo:pkg":{"org":"hanzo","issuer":"`+c.iss+`"}}`)
+	if _, err := workloads(); err != nil {
+		t.Fatalf("a well-formed entry refused: %v", err)
+	}
+}
+
+// Whichever way a service-account exchange is refused, the holder of the
+// assertion hears the same thing, so asking cannot tell which accounts and
+// applications exist. The reason is in the log.
+func TestWorkload_everyRefusalAnswersTheSame(t *testing.T) {
+	home := newCluster(t, "home-key")
+	other := newCluster(t, "other-key")
+	other.iss = "https://other.cluster.example"
+
+	issuers, err := json.Marshal(map[string]any{
+		home.iss:  map[string]string{"jwks_uri": home.jwks, "ca_file": home.ca},
+		other.iss: map[string]string{"jwks_uri": other.jwks, "ca_file": other.ca},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envClusters, string(issuers))
+	t.Setenv(envWorkloads, workloadsOf(t, home.iss, map[string]string{
+		"lux-devnet:luxd": "hanzo", // declared, application exists
+		"hanzo:ghost":     "hanzo", // declared, application never provisioned
+		"hanzo:browser":   "hanzo", // declared, application declares no workload grant
+		"zoo-ns:pkg":      "zoo",   // declared, application lives in another org
+	}))
+	app, db := newServer(t)
+	serviceApp(t, db, "hanzo-luxd")
+	seedApp(t, db, appOpts{clientID: "hanzo-browser", secret: "s", grants: []string{"authorization_code"}})
+	serviceApp(t, db, "zoo-pkg")
+
+	logs := captureWorkloadLogs(t)
+	for name, tc := range map[string]struct {
+		from *fakeCluster
+		kid  string
+		sub  string
+		why  string
+	}{
+		"account nobody configured":        {home, "home-key", "system:serviceaccount:kube-system:pkg", "no organization is configured"},
+		"account of another cluster":       {other, "other-key", "system:serviceaccount:lux-devnet:luxd", "configured for another cluster"},
+		"account with no application":      {home, "home-key", "system:serviceaccount:hanzo:ghost", "not a declared workload application"},
+		"application without the grant":    {home, "home-key", "system:serviceaccount:hanzo:browser", "not a declared workload application"},
+		"application registered elsewhere": {home, "home-key", "system:serviceaccount:zoo-ns:pkg", "not a declared workload application"},
+	} {
+		status, tok := present(t, app, tc.from.assertion(t, tc.kid, tc.sub, audience(), time.Hour), nil)
+		if status != 403 || tok["error"] != "unauthorized_client" || tok["error_description"] != workloadRefusal {
+			t.Errorf("%s: status/error/description = %d/%v/%v, want 403/unauthorized_client/%q", name, status, tok["error"], tok["error_description"], workloadRefusal)
+		}
+		if len(tok) != 2 {
+			t.Errorf("%s: the body carries more than the error and its description: %v", name, tok)
+		}
+		if !strings.Contains(logs.String(), tc.why) {
+			t.Errorf("%s: the log does not carry the reason %q", name, tc.why)
+		}
+	}
+}

@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,14 +232,14 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		w, ok := orgs[namespace+":"+account]
 		if !ok {
-			return tokenError(c, 403, "unauthorized_client", "no organization is configured for the service account "+namespace+":"+account)
+			return refuseWorkload(c, claims, "no organization is configured for the service account")
 		}
 		// The signature proves the cluster that issued this assertion; the
 		// entry says which cluster the account belongs to. A token from any other
 		// trusted cluster, however validly signed, names an account that is not
 		// this one.
 		if normalizeIssuer(claims.Issuer) != w.Issuer {
-			return tokenError(c, 403, "unauthorized_client", "the service account "+namespace+":"+account+" is not configured for this cluster")
+			return refuseWorkload(c, claims, "the service account is configured for another cluster", "configured_issuer", w.Issuer)
 		}
 		org = w.Org
 		clientID = org + "-" + account
@@ -258,7 +260,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	if app == nil || app.Organization != org ||
 		!appGrants(app, grantTypeAssertion) || !appGrants(app, "client_credentials") ||
 		publicTokenEndpointForbidden(app) {
-		return tokenError(c, 403, "unauthorized_client", clientID+" is not a declared workload application")
+		return refuseWorkload(c, claims, "the account's application is not a declared workload application", "client_id", clientID)
 	}
 
 	// 4) Mint what client_credentials would mint for this application — same
@@ -719,7 +721,9 @@ func clusters() (map[string]*cluster, error) {
 // An entry missing its jwks_uri, or naming a CA file that is not a certificate,
 // fails the WHOLE set rather than dropping that issuer: a half-built trust set
 // looks exactly like a working one until the workloads of the dropped cluster
-// start failing to authenticate.
+// start failing to authenticate. Two keys that normalize to one issuer (with and
+// without a trailing slash) fail it too: which one's key source wins would
+// otherwise depend on map order.
 func buildClusters(raw string) (map[string]*cluster, error) {
 	if raw == "" {
 		return nil, nil
@@ -732,12 +736,23 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return nil, fmt.Errorf("%s: invalid JSON: %w", envClusters, err)
 	}
+	spellings := make([]string, 0, len(doc))
+	for spelled := range doc {
+		spellings = append(spellings, spelled)
+	}
+	sort.Strings(spellings)
 	set := make(map[string]*cluster, len(doc))
-	for iss, cfg := range doc {
-		iss = normalizeIssuer(iss)
+	spelledAs := make(map[string]string, len(doc))
+	for _, spelled := range spellings {
+		cfg := doc[spelled]
+		iss := normalizeIssuer(spelled)
 		if iss == "" || cfg.JWKS == "" {
 			return nil, fmt.Errorf("%s: entry %q states no jwks_uri", envClusters, iss)
 		}
+		if first, dup := spelledAs[iss]; dup {
+			return nil, fmt.Errorf("%s: entries %q and %q name the same issuer %q", envClusters, first, spelled, iss)
+		}
+		spelledAs[iss] = spelled
 		client, err := reader(cfg.CA)
 		if err != nil {
 			return nil, fmt.Errorf("%s: entry %q: %w", envClusters, iss, err)
@@ -803,8 +818,10 @@ type workload struct {
 // costs less to read than to keep in step.
 //
 // Every key must name ONE account the way a subject does, and every entry an
-// org and an issuer that IAM_CLUSTER_ISSUERS trusts, or the whole map is
-// refused. A bare namespace reads as "every account in it", which is exactly what
+// org and an issuer that IAM_CLUSTER_ISSUERS trusts and no other key, or the
+// whole map is refused. A key the entry does not read (a misspelled "issuer",
+// an "orgs") is refused too: ignoring it would leave the entry saying less than
+// its author wrote. A bare namespace reads as "every account in it", which is exactly what
 // this map exists not to say; matching nothing instead would make that mistake
 // look like a deployment where no workload speaks. An entry that names no
 // cluster, or one this deployment does not trust, would never match and would
@@ -814,7 +831,7 @@ func workloads() (map[string]workload, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	var doc map[string]workload
+	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return nil, fmt.Errorf("%s: invalid JSON: %w", envWorkloads, err)
 	}
@@ -822,8 +839,19 @@ func workloads() (map[string]workload, error) {
 	if err != nil {
 		return nil, err
 	}
+	accounts := make([]string, 0, len(doc))
+	for sa := range doc {
+		accounts = append(accounts, sa)
+	}
+	sort.Strings(accounts)
 	out := make(map[string]workload, len(doc))
-	for sa, w := range doc {
+	for _, sa := range accounts {
+		var w workload
+		dec := json.NewDecoder(bytes.NewReader(doc[sa]))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&w); err != nil {
+			return nil, fmt.Errorf("%s: %q must map to {org, issuer}: %w", envWorkloads, sa, err)
+		}
 		if ns, _ := serviceAccount(saSubject + sa); ns == "" || w.Org == "" {
 			return nil, fmt.Errorf("%s: %q must map one service account, named <namespace>:<name>, to {org, issuer}", envWorkloads, sa)
 		}
@@ -837,6 +865,22 @@ func workloads() (map[string]workload, error) {
 		out[sa] = w
 	}
 	return out, nil
+}
+
+// workloadRefusal is the one answer to a refused service-account exchange. An
+// account nobody configured, an account configured for another cluster and an
+// account whose application is missing or has not agreed to be spoken for are
+// told apart only in the log: a holder of any trusted assertion would otherwise
+// learn which accounts and applications exist by asking.
+const workloadRefusal = "the assertion is not authorized for a workload application"
+
+func refuseWorkload(c *zip.Ctx, claims *assertionClaims, reason string, attrs ...any) error {
+	slog.Warn("iam: workload exchange refused", append([]any{
+		"iss", normalizeIssuer(claims.Issuer),
+		"sub", claims.Subject,
+		"reason", reason,
+	}, attrs...)...)
+	return tokenError(c, 403, "unauthorized_client", workloadRefusal)
 }
 
 // repository is one IAM_REPOSITORIES entry: the CI application a repository's

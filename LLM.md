@@ -1246,8 +1246,17 @@ by whoever may write its namespace, so the same name elsewhere is another accoun
 and mints nothing — and so is the same name on another trusted cluster: a token
 validly signed by a different issuer than the entry's is refused with 403. A key
 that is not `<namespace>:<name>` (a bare namespace above all), an entry with no
-org, one with no issuer or one IAM_CLUSTER_ISSUERS does not trust (the GitHub
-issuer included) refuses the whole map with `server_error`.
+org, one with no issuer, one IAM_CLUSTER_ISSUERS does not trust (the GitHub
+issuer included) or one carrying a key the parser does not read refuses the whole
+map with `server_error` naming the entry. Two IAM_CLUSTER_ISSUERS keys that
+normalize to one issuer (with and without a trailing slash) refuse the set the
+same way, naming both spellings.
+
+Every refusal of a service-account exchange that would say which accounts and
+applications exist (account not configured, account configured for another
+cluster, application missing, in another org or without the workload grant) is
+ONE answer: 403 `unauthorized_client` with one description. The reason goes to the
+log only.
 
 Both absent → the grant answers `unsupported_grant_type` and discovery does not
 advertise it. Present but unreadable is a DIFFERENT answer (`server_error` naming
