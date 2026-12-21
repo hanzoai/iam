@@ -60,6 +60,7 @@ import (
 // client has a branch for each. These two answer their refusals in their own
 // envelope (see reply), which is what a declared non-2xx is for.
 func Route(r *zip.Group, db orm.DB) {
+	r = r.Group("")
 	r.Post("/v1/iam/admin/applications/upsert", upsertApplication(db),
 		zip.WithOperationID("upsertApplication"),
 		zip.WithStatus(200, 400, 401, 409, 500),

@@ -71,6 +71,7 @@ const (
 // re-scopes every call through principal.Scope, and answers RFC 7644 §3.12 Errors
 // from a dozen branches.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	// Tells your identity provider which parts of SCIM this
 	// directory supports, so it configures itself instead of you filling in a form.
 	//

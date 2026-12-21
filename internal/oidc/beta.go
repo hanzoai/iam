@@ -30,7 +30,7 @@ import (
 // as the delivery sender is bound (server.BindSender): cloud's apps/iam calls
 // BindBetaGate with an implementation that asks the flags plane for the switch.
 // With NO gate bound the answer is FAIL CLOSED — nobody but staff gets a code for
-// a gated host. See BETA_GATE.md for the exact cross-repo contract.
+// a gated host. See LLM.md ("Beta gate") for the cross-repo contract.
 
 // BetaKeyBot and BetaKeyTeam are the platform switches that admit a person to
 // each site. They match the ids registered in cloud apps/flags Betas.

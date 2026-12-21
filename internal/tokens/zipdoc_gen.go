@@ -10,7 +10,7 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/tokens DELETE /v1/iam/tokens/:owner/:name", zip.Doc{
 		Description: "Revokes an access token. Whatever was using it stops being\nauthorized at once.\n\nA token that is already gone answers \"nothing changed\" rather than an error, so\nthe call is safe to repeat.",
 		Fields: map[string]string{
-			"Model[github.com/hanzoai/iam/pkg/schema.Token].id": "Persisted fields",
+			"Model[hanzo.ai/iam/pkg/schema.Token].id": "Persisted fields",
 			"Token.actor":         "Actor is the SuperAdmin (\"owner/name\") who opened this grant AS its User —\nimpersonation, /v1/iam/impersonate — and Reason is why they said they did.\nBoth empty on every grant a person established themselves. A grant with an\nActor mints a short access token that names the actor in `act` and carries\n`imp`, and never a refresh token (issueTokens), and /v1/iam/signin refuses\nits code, so it cannot become a session at the issuer.",
 			"Token.denied":        "Denied records that the person a device authorization (UserCode set) was shown\nto refused it. The device's next poll is told access_denied once and the\ncode is burned (device.go); until then it cannot be approved.",
 			"Token.device":        "Device records that this grant was established by an RFC 8628 approval.\nIts tokens name the approver's tenancy without any reserved org, because\nthe approval is one click on a code anybody can start. Carried across\nrotation, like PublicGrant.",
@@ -27,7 +27,7 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/tokens GET /v1/iam/tokens", zip.Doc{
 		Description: "Returns the access tokens issued in your organization, newest\nfirst, and can be narrowed to one organization. Use it to see what is currently\nauthorized before revoking anything.",
 		Fields: map[string]string{
-			"Model[github.com/hanzoai/iam/pkg/schema.Token].id": "Persisted fields",
+			"Model[hanzo.ai/iam/pkg/schema.Token].id": "Persisted fields",
 			"Token.actor":         "Actor is the SuperAdmin (\"owner/name\") who opened this grant AS its User —\nimpersonation, /v1/iam/impersonate — and Reason is why they said they did.\nBoth empty on every grant a person established themselves. A grant with an\nActor mints a short access token that names the actor in `act` and carries\n`imp`, and never a refresh token (issueTokens), and /v1/iam/signin refuses\nits code, so it cannot become a session at the issuer.",
 			"Token.denied":        "Denied records that the person a device authorization (UserCode set) was shown\nto refused it. The device's next poll is told access_denied once and the\ncode is burned (device.go); until then it cannot be approved.",
 			"Token.device":        "Device records that this grant was established by an RFC 8628 approval.\nIts tokens name the approver's tenancy without any reserved org, because\nthe approval is one click on a code anybody can start. Carried across\nrotation, like PublicGrant.",
@@ -44,7 +44,7 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/tokens GET /v1/iam/tokens/:owner/:name", zip.Doc{
 		Description: "Returns one access token: who and what it was issued to, and when it\nexpires.",
 		Fields: map[string]string{
-			"Model[github.com/hanzoai/iam/pkg/schema.Token].id": "Persisted fields",
+			"Model[hanzo.ai/iam/pkg/schema.Token].id": "Persisted fields",
 			"Token.actor":         "Actor is the SuperAdmin (\"owner/name\") who opened this grant AS its User —\nimpersonation, /v1/iam/impersonate — and Reason is why they said they did.\nBoth empty on every grant a person established themselves. A grant with an\nActor mints a short access token that names the actor in `act` and carries\n`imp`, and never a refresh token (issueTokens), and /v1/iam/signin refuses\nits code, so it cannot become a session at the issuer.",
 			"Token.denied":        "Denied records that the person a device authorization (UserCode set) was shown\nto refused it. The device's next poll is told access_denied once and the\ncode is burned (device.go); until then it cannot be approved.",
 			"Token.device":        "Device records that this grant was established by an RFC 8628 approval.\nIts tokens name the approver's tenancy without any reserved org, because\nthe approval is one click on a code anybody can start. Carried across\nrotation, like PublicGrant.",
@@ -61,7 +61,7 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/tokens POST /v1/iam/tokens", zip.Doc{
 		Description: "Records an access token — the credential an application or integration\npresents on a caller's behalf.",
 		Fields: map[string]string{
-			"Model[github.com/hanzoai/iam/pkg/schema.Token].id": "Persisted fields",
+			"Model[hanzo.ai/iam/pkg/schema.Token].id": "Persisted fields",
 			"Token.actor":         "Actor is the SuperAdmin (\"owner/name\") who opened this grant AS its User —\nimpersonation, /v1/iam/impersonate — and Reason is why they said they did.\nBoth empty on every grant a person established themselves. A grant with an\nActor mints a short access token that names the actor in `act` and carries\n`imp`, and never a refresh token (issueTokens), and /v1/iam/signin refuses\nits code, so it cannot become a session at the issuer.",
 			"Token.denied":        "Denied records that the person a device authorization (UserCode set) was shown\nto refused it. The device's next poll is told access_denied once and the\ncode is burned (device.go); until then it cannot be approved.",
 			"Token.device":        "Device records that this grant was established by an RFC 8628 approval.\nIts tokens name the approver's tenancy without any reserved org, because\nthe approval is one click on a code anybody can start. Carried across\nrotation, like PublicGrant.",
@@ -78,7 +78,7 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/tokens PUT /v1/iam/tokens/:owner/:name", zip.Doc{
 		Description: "Changes an access token's scope or expiry.\n\nA token that is not there answers \"nothing changed\" rather than an error, so\nthe call is safe to repeat.",
 		Fields: map[string]string{
-			"Model[github.com/hanzoai/iam/pkg/schema.Token].id": "Persisted fields",
+			"Model[hanzo.ai/iam/pkg/schema.Token].id": "Persisted fields",
 			"Token.actor":         "Actor is the SuperAdmin (\"owner/name\") who opened this grant AS its User —\nimpersonation, /v1/iam/impersonate — and Reason is why they said they did.\nBoth empty on every grant a person established themselves. A grant with an\nActor mints a short access token that names the actor in `act` and carries\n`imp`, and never a refresh token (issueTokens), and /v1/iam/signin refuses\nits code, so it cannot become a session at the issuer.",
 			"Token.denied":        "Denied records that the person a device authorization (UserCode set) was shown\nto refused it. The device's next poll is told access_denied once and the\ncode is burned (device.go); until then it cannot be approved.",
 			"Token.device":        "Device records that this grant was established by an RFC 8628 approval.\nIts tokens name the approver's tenancy without any reserved org, because\nthe approval is one click on a code anybody can start. Carried across\nrotation, like PublicGrant.",

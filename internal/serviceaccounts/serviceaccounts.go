@@ -79,6 +79,7 @@ const unauthorized = "auth:Unauthorized operation"
 // A refusal is a VALUE here (httpx.Bad), never a returned error: an error renders
 // zip's {"status":<int>,"error":…} instead of this surface's envelope.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get(Path, list(db),
 		zip.WithStatus(200, 400),
 		zip.WithTags("service-accounts"))

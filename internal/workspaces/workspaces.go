@@ -30,6 +30,7 @@ type Handler struct {
 
 // Route registers the workspaces CRUD routes on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/workspaces", h.List, zip.WithTags("workspaces"))
 	app.Post("/v1/iam/workspaces", h.Create, zip.WithTags("workspaces"))

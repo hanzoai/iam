@@ -98,6 +98,17 @@ func serve(ctx context.Context, storeBackend, dbPath, sqlAddr, zapAddr, httpAddr
 	}
 	defer db.Close()
 
+	// Zero-env local workstation boot: when running standalone SQLite with no
+	// deployment env or --init-data outside containers/Kubernetes, auto-provision
+	// a durable FIPS 204 ML-DSA-65 dev key beside the SQLite file and enable
+	// loopback host-relative issuers. Production deployments still fail closed
+	// inside RequireIssuer and RequireSigning below.
+	if shouldBootstrapLocalDev(storeBackend, initData) {
+		if err := bootstrapLocalDev(ctx, db, dbPath); err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+	}
+
 	// Pin the issuers (IAM_ISSUER + IAM_ISSUER_MAP) and the sign-in origins
 	// (IAM_FEDERATION_ORIGIN_MAP) before the listener opens. A bad value fails the
 	// boot LOUD rather than silently minting tokens under the wrong `iss`.

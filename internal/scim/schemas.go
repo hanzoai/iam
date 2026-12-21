@@ -193,6 +193,7 @@ type kind struct {
 // VALUE under a declared 404, never as a returned Go error: zip renders an error
 // as its own {status,code,error} envelope, and a SCIM client parses one shape.
 func routeDiscovery(app *zip.Group) {
+	app = app.Group("")
 	// Returns the attribute definitions this directory understands, so
 	// your identity provider knows which fields it may send and what they mean
 	// before it sends any.

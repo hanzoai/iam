@@ -7,14 +7,22 @@
 
 .DEFAULT_GOAL := generate
 
-.PHONY: test build fmt vet generate debug debug-tools debug-attach debug-dap debug-test
+.PHONY: help run test build fmt vet generate debug debug-tools debug-attach debug-dap debug-test
 
 GO ?= go
 DLV ?= $(CURDIR)/.dev/bin/dlv
 DLV_VERSION ?= latest
+DEV_HTTP_PORT ?= 8000
+DEV_ZAP_PORT ?= 19653
 DEBUG_HTTP_PORT ?= 8000
 DEBUG_ZAP_PORT ?= 19653
 DEBUG_DAP_PORT ?= 38697
+
+help: ## Show this help.
+	@awk 'BEGIN{FS=":.*##";printf "\nUsage: make <target>\n\nTargets:\n"} /^[a-zA-Z_-]+:.*##/{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+run: ## Run standalone IAM locally (zero-env SQLite + auto-generated ML-DSA-65 signing key).
+	$(GO) run . serve --store sqlite --db "$(CURDIR)/.dev/iam.db" --http http://127.0.0.1:$(DEV_HTTP_PORT) --zap 127.0.0.1:$(DEV_ZAP_PORT) --ops ''
 
 # Standalone debug uses only local fixtures; never use deployed keys or stores.
 debug-tools: ## Install or verify the local Delve executable.
@@ -25,11 +33,9 @@ debug-tools: ## Install or verify the local Delve executable.
 	fi
 	@"$(DLV)" version
 
-debug: debug-tools ## Launch standalone IAM under Delve with an isolated local database.
-	@umask 077; mkdir -p .dev/keys; \
-	  if [ ! -s .dev/keys/cert-dev ]; then openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .dev/keys/cert-dev || exit 1; fi; \
-	  if [ ! -f .dev/init_data.json ]; then printf '%s\n' '{"organizations":[{"owner":"admin","name":"hanzo"}],"certs":[{"owner":"admin","name":"cert-dev","cryptoAlgorithm":"RS256"}],"applications":[{"owner":"admin","name":"hanzo-dev","clientId":"hanzo-dev","organization":"hanzo","enablePassword":true}]}' > .dev/init_data.json; fi
-	@IAM_ISSUER= IAM_ISSUER_MAP= IAM_DEV_HOST_RELATIVE=1 IAM_SIGNING_KEYS="$(CURDIR)/.dev/keys" "$(DLV)" debug . -- serve --store sqlite --db "$(CURDIR)/.dev/iam-debug.db" --http http://127.0.0.1:$(DEBUG_HTTP_PORT) --zap 127.0.0.1:$(DEBUG_ZAP_PORT) --ops '' --init-data "$(CURDIR)/.dev/init_data.json"
+debug: debug-tools ## Launch standalone IAM under Delve with an isolated local ML-DSA-65 SQLite database.
+	@mkdir -p .dev
+	@IAM_ISSUER= IAM_ISSUER_MAP= IAM_SIGNING_KEYS= IAM_DEV_HOST_RELATIVE= "$(DLV)" debug . -- serve --store sqlite --db "$(CURDIR)/.dev/iam-debug.db" --http http://127.0.0.1:$(DEBUG_HTTP_PORT) --zap 127.0.0.1:$(DEBUG_ZAP_PORT) --ops ''
 
 debug-attach: debug-tools ## Attach to a local IAM process (PID required).
 	@case "$(PID)" in ''|*[!0-9]*|0) echo 'Set PID to the local debug process ID' >&2; exit 1;; esac
@@ -40,7 +46,6 @@ debug-dap: debug-tools ## Serve local IDE DAP on loopback only.
 
 debug-test: debug-tools ## Debug tests in PKG (default current package).
 	@"$(DLV)" test "$(if $(PKG),$(PKG),.)"
-
 
 # Prose reaches the document ONLY through this step. Go drops comments at compile
 # time, so an operation's description cannot be read off the running binary: the
@@ -53,21 +58,17 @@ debug-test: debug-tools ## Debug tests in PKG (default current package).
 # `test` runs zipdoc -check first: a doc comment edited without regenerating is a
 # red build, not a quietly stale artifact.
 generate: ## Lift every typed handler's doc comment into its zipdoc_gen.go.
-	go generate -run zipdoc ./...
+	$(GO) generate -run zipdoc ./...
 
 test: ## Run the full suite — the gate. Everything must be green to ship.
-	# zipdoc takes package patterns, so ask it once. The loop that stood here ran it
-	# per directory — the generator relinked twenty-four times — and stopped at the
-	# first stale file, so N stale files cost N red runs to discover one at a time.
-	# One invocation is faster and names all of them.
-	@go run zap-proto.io/zip/cmd/zipdoc -check ./... || { echo "run: make generate"; exit 1; }
-	go test ./... -race -count=1 -timeout 20m
+	@$(GO) run zap-proto.io/zip/cmd/zipdoc -check ./... || { echo "run: make generate"; exit 1; }
+	$(GO) test ./... -race -count=1 -timeout 20m
 
 build: ## Build every package.
-	go build ./...
+	$(GO) build ./...
 
 fmt: ## Format.
-	go fmt ./...
+	$(GO) fmt ./...
 
 vet: ## Vet.
-	go vet ./...
+	$(GO) vet ./...

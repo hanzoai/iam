@@ -40,6 +40,7 @@ type Handler struct {
 // never drift, and a body naming a different cert cannot move the write off the
 // one the URL named.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/certs", h.List, zip.WithTags("certs"))
 	app.Post("/v1/iam/certs", h.Create, zip.WithTags("certs"))

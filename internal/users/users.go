@@ -56,6 +56,7 @@ func New(db orm.DB) *API { return &API{db: db} }
 // the path form exists to prevent. The key travels in the body until UpdateInput
 // carries it at top level.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	a := &API{db: db}
 	app.Post("/v1/iam/users", a.Create, zip.WithTags("users"))
 	app.Get("/v1/iam/users", a.List, zip.WithTags("users"))

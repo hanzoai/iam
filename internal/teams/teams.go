@@ -33,6 +33,7 @@ type Handler struct {
 
 // Route registers the teams CRUD routes on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/teams", h.List, zip.WithTags("teams"))
 	app.Post("/v1/iam/teams", h.Create, zip.WithTags("teams"))

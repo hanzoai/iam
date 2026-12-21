@@ -31,10 +31,12 @@ NOT a language SDK. Clients authenticate via the `@hanzo/iam` SDK, never by
 hand-rolling OAuth. Full SDK model: `~/work/hanzo/SDK-ARCHITECTURE.md`.
 
 ## Build & run
-- `go build ./...`
-- `go run . serve --init-data init_data.json`  (SQLite default; `--store sqlite|sql|datastore`)
+- `make run` / `go run . serve --http http://127.0.0.1:8000 --zap 127.0.0.1:19653 --ops ''` (zero-env local dev: embedded SQLite + durable auto-generated ML-DSA-65 signing key beside the DB; production/containers fail closed without `IAM_ISSUER` and `IAM_SIGNING_KEYS`)
+- `make test` (`zipdoc -check ./... && go test ./... -race -count=1 -timeout 20m` — matches `hanzo.yml` CI)
+- `make build` / `make vet` / `make generate`
+- `go run . serve --init-data init_data.json` (SQLite default; `--store sqlite|sql|datastore`)
 - `go run . compare --legacy postgres://…/iam` (needs `-tags migration`)
-- Image: `ghcr.io/hanzoai/iam`. Go 1.26.
+- Image: `ghcr.io/hanzoai/iam` (pulled via `oci.hanzo.ai/hanzoai/iam`). Go 1.27.1 (`crypto/mldsa` native FIPS 204 ML-DSA-65 default; NIST ECDSA permanently disabled).
 
 ## Embedding — a host GRAFTS the app, it does not adapt a handler
 
@@ -2037,39 +2039,17 @@ is bound (fail closed: nobody is known to hold nothing); the first sign-in after
 `finance.Transfer` has carried the balance founds the org. cloud binds it in
 `apps/iam` over `finance_balance`. `charter` (the operator's) is unchanged.
 
-## Restoring the customers archived out of `hanzo`, and carrying their money (2026-12-16, not yet applied)
+## Beta gate (`internal/oidc/beta.go`)
 
-On 12-15 22:31 UTC an admin session set `isForbidden` on about 80 `hanzo` users through the API, two
-seconds apart, and at 05:52 and 06:18 UTC on 12-16 the rows were soft-deleted (`deleted = true`) and
-nothing was audited. 70 of the 83 are customers or test accounts with no live account elsewhere and
-are to be restored into personal orgs of their own. The other 13 are not: 6 have a live account
-elsewhere (a2, aworring98, francomichetti, valerypetrov, ai, ryan), 4 are service accounts and 3 are
-staff (lecce, studio-img-57842, postiz-e2e). The orm cannot read a soft-deleted row (probed), so the
-un-archive is a datastore write and the founding that follows is the API's:
+`hanzo.bot` / `bot.hanzo.ai` (`beta.bot`) and `hanzo.team` / `www.hanzo.team`
+(`beta.team`) are gated at code mint (`MintFor`) by matched redirect host.
+SuperAdmins (`owner == "admin"`) and human brand-org admins of a
+platform-registered app pass directly; all other users require the host-bound
+`server.BetaGate` (`server.BindBetaGate`) to report the switch on for their
+OIDC `sub`. Unbound or errored gates fail closed (`errBetaDenied` /
+`access_denied`).
 
-1. **Restore** (one transaction, in the `hanzo` database; keep `select * ... into` a backup of the 70
-   rows first): `update _entities set deleted = false, data = data - 'isForbidden' - 'isDeleted'
-   where kind = 'users' and deleted and data->>'owner' = 'hanzo' and updated_at between
-   '2026-12-16 05:50+00' and '2026-12-16 06:30+00' and data->>'name' not in (<the 13 names>)`; expect
-   70 rows. Reverse: the same update setting both flags back.
-2. **Found each one's org** with `POST /v1/iam/charter {owner:"hanzo", name, dryRun:true}` and then
-   without `dryRun`, as a SuperAdmin on a platform application's token. 15 of the 70 own a personal
-   org already and are moved into it; 59 get a new one with a default key. Verified on a copy of the
-   production rows: all 70 leave `hanzo`, ids and emails unchanged, 22 keys and 12 tokens carried
-   (plus 59 new default keys), no error. An account holding a key FILED in `hanzo` is refused (409)
-   until the key is re-filed.
-3. **Carry the money** with `POST /v1/billing/transfer` (SuperAdmin; `finance.Transfer`, hanzoai/cloud
-   179a4273 and 92a97119), one call per wallet, `ref` `carry:hanzo/<name>`, source org `hanzo`,
-   source subject `hanzo/<name>`, destination the person's org and an empty subject (the pool):
-   wec324 199.993897001, jonathonmjennings2 195.000000000, studio-a1-cb3733 4.890000000; and the ones
-   whose person is live elsewhere: valerypetrov 10 (org valerypetrov), francomichetti 5 (org
-   francomichetti05), and aworring98@gmail.com 60 (subject `hanzo/aworring98@gmail.com`, destination
-   to be chosen: two live accounts hold that address). Reconcile after: each source reads 0, each
-   destination reads exactly the amount, and `transfer:*` nets to zero across the two books. The four
-   active subscriptions keyed to `hanzo/aworring98@gmail.com` in commerce are re-pointed by commerce,
-   not here.
-
-## Every account holds an address a code proved (owner decision 2026-12-16)
+## Every account holds an address a code proved
 
 A sign-up has no way to skip an email, and a wallet is no exception.
 
@@ -2199,14 +2179,10 @@ kids only, so a tenant token is refused there on both counts.
 - `/v1/` only, never `/api/`. Zen models are our own family — never name upstream models.
 - White-label by domain; never the Hanzo mark on a Lux/Zoo surface.
 
-## Web3 verify-signature (cloud#464)
-- This checkout (hanzoai/iam) has no `idp/web3onboard.go`; native wallet flow is `internal/wallet` (`GET /v1/iam/web3/nonce`, `POST /v1/iam/web3/verify`).
-- `verify.go` parses CAIP-122 signed message, burns single-use server nonce (10m TTL, `burn()` via `GetForUpdate`), checks domain/chain, calls `VerifyProof` (EIP-191 `VerifyEVM` recovers signer and compares case-insensitively to claimed address), identity is recovered `res.Address`, never body.
-- Fixed `store.go:burn/first` to use `orm.IsNotFound` (backend returns `db.ErrNoSuchEntity`/`sql.ErrNoRows`, not `orm.ErrNotFound`) so unknown nonce correctly yields opaque `web3: nonce invalid, already used, or expired` instead of leaking `db: no such entity`.
-- Added `internal/wallet/attack_test.go`: empty payload, forged address/no signature, valid signature by different key, replayed nonce, expired nonce, unknown nonce, happy path with real secp256k1 key.
-- Test output: `ok github.com/hanzoai/iam/internal/wallet 3.291s` (full `./internal/wallet/...`), vet clean.
+## SSH Certificate Authority (`internal/sshca`)
+- `GET /v1/iam/ssh/ca` (public, cacheable OpenSSH `authorized_keys`) and `POST /v1/iam/ssh/certificate` (authenticated human bearer, alias `POST /v1/iam/ssh/ca`). Fails closed (503) when `IAM_SSH_CA_PRIVATE_KEY` / `IAM_SSH_CA_PRIVATE_KEY_FILE` is unset. Accepts Ed25519, FIDO2 Ed25519, FIPS 204 `ssh-mldsa-*`, and RSA >= 3072; rejects NIST ECDSA and DSA.
 
-## Forge scopes in the `scope` claim (`internal/oidc/forgescope.go`)
+## Factory scopes in the `scope` claim (`internal/oidc/forgescope.go`)
 
 An access token's `scope` claim is the one space-separated list (RFC 9068) the
 grant requested, as it always was. The forge (git.hanzo.ai) reads from that list

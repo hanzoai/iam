@@ -77,7 +77,7 @@ func init() {
 		Description: "Lists the factors a held sign-in may be answered with, which\nof them has a code out, and a masked destination for each. A page that did not\nhold the sign-in itself — the one a browser lands on after signing in with another\nidentity provider — has no other way to learn them.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/mfa/challenge", zip.Doc{
-		Description: "Reads the second step a held sign-in is waiting on, from the challenge cookie the sign-in page holds: its kind, and the factors it may be answered with — preferred first, each saying whether a code is already out and showing a masked destination. It changes nothing.",
+		Description: "Reads the second step a held sign-in is waiting on,\nfrom the challenge cookie the sign-in page holds: its kind, and the factors\nit may be answered with — preferred first, each saying whether a code is\nalready out and showing a masked destination. It changes nothing.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc GET /v1/iam/oauth/authorize", zip.Doc{
 		Description: "Starts a sign-in — the address you send a browser to, and the\nbeginning of every OAuth and OpenID Connect flow.\n\nIf the person is ALREADY signed in here, it does not ask them again: it\nreturns them to the application with a one-time code and they never see this\npage. When SEVERAL people are signed in on the browser and the request names\nnone of them, it asks which one, with the account chooser. Otherwise it shows\nthe right way to sign in for the application they are signing in to, or hands\noff to another identity provider if that is what they pick.\n\nA client can say what it wants with `prompt`: `none` means answer without any\nscreen at all — with the code if a session exists, with an error if not\n(`account_selection_required` when several accounts are signed in and none is\nnamed), but never with a page; `login` means ask for the password again even if\na session exists; `select_account` means let the person choose among the\naccounts signed in on this browser, or sign in to another. `login_hint` names\nwhich of those accounts the request is for.\n\nIt returns only to an address the application has registered. That check\nhappens before anything else, so a request naming an unregistered address is\nrefused where the person can see it rather than being bounced onwards.",
@@ -112,15 +112,18 @@ func init() {
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
-		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
-	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/auth/identifier", zip.Doc{
 		Description: "Answers whether an account holds an email address at an\napplication, and whether that account signs in with a password. Only an\napplication that registers strangers answers, since its signup says as much\nalready. The address is resolved exactly as sign-in resolves it, so the screen\nand the sign-in cannot disagree. A client asking faster than a person types is\nrefused with 429.",
 		Fields: map[string]string{
 			"Response.code":             "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 			"identifierBody.clientId":   "ClientId is the application's OAuth client id.",
 			"identifierBody.identifier": "Identifier is the email address the person typed.",
+		},
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/charter", zip.Doc{
+		Description: "Founds the org of one account that never reached it: it moves the\naccount into the org it owns already, or into one founded for it, and answers\nwhich. With dryRun it answers and writes nothing.\n\nThe account keeps its identity — the same stored id, username and address — and\nbrings its keys, passkeys, grants and seats in other orgs with it. Only a\nplatform operator may, and the attempt is recorded whether or not it succeeds.",
+		Fields: map[string]string{
+			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/impersonate", zip.Doc{
@@ -147,6 +150,9 @@ func init() {
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/login/factors", zip.Doc{
 		Description: "Sends a one-time code over the factor the person picked.\nThe request names a factor and never a destination: the address is the account's\nown, and only a factor this sign-in was held offering is served. A code asked for\nagain too soon answers with the one already out.",
 	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
+		Description: "Sends a one-time code for one of the held sign-in's\ndelivered factors (sms or email), to the destination on file and nowhere\nelse. Asked again too soon, it refuses rather than send twice.",
+	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/agent/identity", zip.Doc{
 		Description: "Registers an agent that acts for the person whose email it\nnames. Nothing is granted here: the answer is a code for that person to approve,\nand a claim token the agent polls with until they do.\n\nIt asks for no credential, so it is bounded: per address and per person named,\nan hour at a time, and what is refused is never written.",
 	})
@@ -155,9 +161,6 @@ func init() {
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/callback", zip.Doc{
 		Description: "Completes the round-trip: it resolves and burns the\nsingle-use transaction (checking expiry + browser binding), exchanges and\nverifies the IdP response, links or provisions the local user, and mints the\niam authorization code the relying party expects — then redirects to the\noriginal redirect_uri with code + state. A redirect provider's reply is read\nfrom the query of its GET. A form_post provider's POST is answered with a 303\nto a GET of this address naming a single-use handoff that holds the reply, and\nthat GET finishes the sign-in.",
-	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/mfa/send", zip.Doc{
-		Description: "Sends a one-time code for one of the held sign-in's delivered factors (sms or email), to the destination on file and nowhere else. Asked again too soon, it refuses rather than send twice.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/oauth/device", zip.Doc{
 		Description: "Starts a sign-in on a device with no browser and no keyboard —\na TV, a CLI, a headless box. It returns a short code to show the person and\nthe address to send them to on a phone or laptop.\n\nNothing is granted until a human approves it there; until then the code is\njust a pending request.",
@@ -200,6 +203,9 @@ func init() {
 		Fields: map[string]string{
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
+	})
+	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/service-accounts/runner", zip.Doc{
+		Description: "Mints the credential for the organization the body names, to\nthat organization's administrator presenting their own sign-in.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/signin", zip.Doc{
 		Description: "Completes a sign-in: it exchanges the one-time code your\napplication was handed at the end of the login flow for a live session, and\nreturns the signed-in account.\n\nThe code works once. This is the call that turns a finished login into\nsomething your application can act on.",
@@ -250,6 +256,7 @@ func init() {
 		Description: "Replaces the calling person's password. Only their own —\nthere is no shape of this request that writes somebody else's.\n\nProve who you are with the password you are replacing, or — when you cannot\nsign in at all — with a code sent to the address the account already holds.\nExactly one of the two: a request carrying both proves nothing more than\neither, and answering it would mean deciding which one mattered.\n\nA reset also clears the account lockout, in the SAME transaction as the\ndigest. Replacing a credential retires the run of guesses against the old one,\nand without this a person who reset a forgotten password was still refused for\nup to fifteen more minutes — with the brand-new password they had just chosen.",
 		Fields: map[string]string{
 			"Response.code":             "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
+			"passwordBody.challenge":    "Challenge is a short-lived KindPasswordChange challenge issued when an\naccount flagged needUpdatePassword=true signs in and must set a fresh\npassword before receiving a full session or token.",
 			"passwordBody.code":         "Code is the one-time code delivered to the account's own address.",
 			"passwordBody.oldPassword":  "OldPassword is the credential being replaced, the proof a signed-in caller\ngives instead of a code.",
 			"passwordBody.organization": "The account being recovered, for a caller who cannot be signed in. Read on\nthe CODE arm only — a signed-in caller is resolved from its own session or\ntoken, never from these.",

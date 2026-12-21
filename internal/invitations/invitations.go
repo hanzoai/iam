@@ -34,6 +34,7 @@ type Handler struct {
 
 // Route registers the invitations CRUD routes on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/invitations", h.List, zip.WithTags("invitations"))
 	app.Post("/v1/iam/invitations", h.Create, zip.WithTags("invitations"))

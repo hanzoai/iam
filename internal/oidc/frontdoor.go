@@ -30,6 +30,7 @@ const PathAuthMethods = "/v1/iam/auth/methods"
 // that caller, so — like the rest of this group — they are reachable without a
 // Guard-verified bearer yet never act on anyone but the resolved caller.
 func routeFrontDoor(r *zip.Group, db orm.DB) {
+	r = r.Group("")
 	// The two login-screen descriptors are TYPED ops. Their whole input is a client
 	// id off the query string and their answer is this envelope, so nothing about
 	// them needed a raw handler — and a raw handler is what kept them out of the

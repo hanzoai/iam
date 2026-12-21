@@ -61,6 +61,7 @@ type mutationResult struct {
 
 // Route registers the provider surface on app, closing over the entity store.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get("/v1/iam/providers", listProviders(db),
 		zip.WithOperationID("listProviders"),
 		zip.WithTags("providers"))

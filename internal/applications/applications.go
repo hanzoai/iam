@@ -216,6 +216,7 @@ type DeleteResult struct {
 // one is not a matter of taste; the odd one moved, and the singular is now a
 // retirement notice (internal/gone).
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get("/v1/iam/applications", listApplications(db), zip.WithTags("applications"))
 	app.Post("/v1/iam/applications", Create(db), zip.WithTags("applications"))
 	app.Get("/v1/iam/applications/:owner/:name", getApplication(db), zip.WithTags("applications"))

@@ -555,14 +555,15 @@ func TestConcurrentLastAdminDemotionLeavesOneAdmin(t *testing.T) {
 		switch st {
 		case 200:
 			okCount++
-		case 409, 401:
-			// The loser either hits 409 (last admin) or 401 (if the winner already
-			// committed and voided the loser's bearer before auth resolved).
+		case 409, 401, 403:
+			// The loser hits 409 (last admin inside tx), 401 (winner bumped
+			// tokenEpoch before Guard), or 403 (winner cleared isAdmin before
+			// Authorize ran).
 			conflictCount++
 		}
 	}
 	if okCount != 1 || conflictCount != 1 {
-		t.Fatalf("concurrent demotion statuses = %v, want one 200 and one refusal (409/401)", statuses)
+		t.Fatalf("concurrent demotion statuses = %v, want one 200 and one refusal (409/401/403)", statuses)
 	}
 	admins, err := store.Admins(context.Background(), h.db, "orgb")
 	if err != nil {

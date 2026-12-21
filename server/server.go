@@ -414,7 +414,7 @@ func BindSender(s Sender) { otp.BindSender(s) }
 // IAM (authorize/MintFor) but the flags live in the cloud flags app, which IAM
 // cannot import — cloud imports IAM. So the host that composes both binds it,
 // exactly as it binds Sender. A host that binds nothing fails closed: nobody but
-// staff gets a code for a beta-gated site. See BETA_GATE.md.
+// staff gets a code for a beta-gated site. See LLM.md ("Beta gate").
 type BetaGate = oidc.BetaGate
 
 // BindBetaGate installs the beta-flag source. Call it at boot, before serving.

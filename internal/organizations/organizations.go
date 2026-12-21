@@ -51,6 +51,7 @@ func NewOrganizationAPI(db orm.DB) *OrganizationAPI {
 // validates its key and fails 400 if it is absent, so a missing selector is
 // loud, never a silent full-table action.
 func (h *OrganizationAPI) route(app *zip.Group) {
+	app = app.Group("")
 	app.Post(orgBase, h.Create,
 		zip.WithOperationID("createOrganization"), zip.WithTags("organizations"))
 	app.Get(orgBase, h.List,

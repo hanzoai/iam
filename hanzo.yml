@@ -1,12 +1,11 @@
 # One native build path. The shared CI workflow reads this declaration.
-version: 1.34.202
+version: 1.34.250
 images:
   - name: iam
     context: .
     dockerfile: Dockerfile
     # Written to ghcr.io and pulled as oci.hanzo.ai/hanzoai/iam: oci.hanzo.ai
-    # reads through to ghcr.io (universe registry.yaml `proxy:`) and answers a
-    # push with 405.
+    # reads through to ghcr.io and answers a push with 405.
     repo: ghcr.io/hanzoai/iam
     platforms: [linux/amd64, linux/arm64]
 test:
@@ -14,4 +13,5 @@ test:
     run: |
       set -e
       go build ./...
+      go vet ./...
       make test

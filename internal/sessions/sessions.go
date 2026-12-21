@@ -38,6 +38,7 @@ type Sessions struct{ db orm.DB }
 
 // Route registers the session operations on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Sessions{db: db}
 	app.Get("/v1/iam/sessions", h.List,
 		zip.WithTags("sessions"), zip.WithOperationID("listSessions"))

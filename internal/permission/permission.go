@@ -32,6 +32,7 @@ type Handlers struct {
 // Route registers the permission routes on app, backed by db. It is called
 // from routes.Route once the store is open.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handlers{db: db}
 	app.Get("/v1/iam/permissions", h.List, zip.WithTags("permissions"))
 	app.Post("/v1/iam/permissions", h.Add, zip.WithTags("permissions"))

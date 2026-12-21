@@ -2,7 +2,7 @@
 # Multi-stage Go build → scratch, for both architectures. Pure-Go (CGO_ENABLED=0);
 # hanzoai/sqlite uses the modernc engine so no cgo/musl toolchain is needed.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.1@sha256:162be5298a40ed317005c8339c6de4d10d3eef336d66dc8e9259b03ab9d3a6d2 AS build
+FROM --platform=$BUILDPLATFORM ghcr.io/hanzoai/mirror/golang:1.27.1-bookworm@sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b AS build
 ENV GOTOOLCHAIN=auto
 WORKDIR /src
 
@@ -58,7 +58,7 @@ RUN printf 'hanzo:x:1000:1000::/data:/sbin/nologin\n' > /etc/passwd.iam && \
 #
 # Build it with --target migrator if that cutover is ever re-cut. Doing so also
 # means re-pinning the Job, which is the moment to check the DEK path again.
-FROM alpine:latest@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b AS migrator
+FROM ghcr.io/hanzoai/mirror/alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce AS migrator
 LABEL org.opencontainers.image.source="https://github.com/hanzoai/iam"
 LABEL org.opencontainers.image.title="Hanzo IAM (migrator)"
 RUN apk add --no-cache ca-certificates sqlcipher && update-ca-certificates \

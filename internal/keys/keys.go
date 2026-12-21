@@ -44,6 +44,7 @@ import (
 // entity means every capability keyed on it is dead on one of the two surfaces —
 // the same defect entityNoun was written to fix for the legacy verb spellings.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get("/v1/iam/keys", list(db), zip.WithTags("keys"))
 	app.Post("/v1/iam/keys", create(db), zip.WithTags("keys"))
 	app.Get("/v1/iam/keys/:owner/:name", get(db), zip.WithTags("keys"))

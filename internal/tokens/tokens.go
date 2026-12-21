@@ -63,6 +63,7 @@ type tokenMutation struct {
 
 // Route registers the token surface on app, closing over the entity store.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get("/v1/iam/tokens", listTokens(db),
 		zip.WithOperationID("listTokens"),
 		zip.WithTags("tokens"))

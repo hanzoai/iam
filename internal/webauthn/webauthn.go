@@ -71,6 +71,7 @@ type webauthnCredentialMutationResult struct {
 
 // Route registers the passkey surface on app, closing over the entity store.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	app.Get("/v1/iam/webauthn-credentials", listWebauthnCredentials(db),
 		zip.WithOperationID("listWebauthnCredentials"),
 		zip.WithTags("webauthn_credentials"))

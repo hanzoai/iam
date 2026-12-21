@@ -31,6 +31,7 @@ type Handler struct {
 
 // Route registers the audit-log CRUD routes on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/audit-logs", h.List, zip.WithTags("audit-logs"))
 	app.Post("/v1/iam/audit-logs", h.Create, zip.WithTags("audit-logs"))

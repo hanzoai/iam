@@ -29,6 +29,7 @@ type Handler struct {
 
 // Route registers the projects CRUD routes on app against db.
 func Route(app *zip.Group, db orm.DB) {
+	app = app.Group("")
 	h := &Handler{db: db}
 	app.Get("/v1/iam/projects", h.List, zip.WithTags("projects"))
 	app.Post("/v1/iam/projects", h.Create, zip.WithTags("projects"))
