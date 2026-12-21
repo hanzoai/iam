@@ -32,8 +32,8 @@ import (
 // A Cert whose CryptoAlgorithm is outside this set (e.g. an ACME/SSL TLS cert)
 // is not a token-signing key and is excluded from the JWKS.
 var signingAlgs = map[string]bool{
-	"RS256": true, "RS512": true,
-	"ES256": true, "ES384": true, "ES512": true,
+	"RS256":   true,
+	"RS512":   true,
 	"MLDSA65": true,
 }
 

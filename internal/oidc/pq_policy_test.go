@@ -5,6 +5,7 @@ package oidc
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	policy "hanzo.ai/authz"
 	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -224,13 +226,18 @@ func TestDiscovery_WidensOnlyWithExplicitLegacyOptIn(t *testing.T) {
 		t.Fatalf("default discovery algs = %v, want [%s]", algs, algMLDSA65)
 	}
 
-	// Explicit legacy opt-in: widens to include classical algorithms.
+	// Explicit legacy opt-in: widens to legacy RSA only (classical ECDSA stays disabled).
 	allowLegacyClassicalForTest(t)
 	_, body = do(t, app, formReqNoBody("GET", PathDiscovery))
 	d = decode(t, body)
-	for _, want := range []string{algMLDSA65, "RS256", "RS512", "ES256", "ES384", "ES512"} {
+	for _, want := range []string{algMLDSA65, "RS256", "RS512"} {
 		if !containsStr(d["id_token_signing_alg_values_supported"], want) {
 			t.Errorf("legacy-enabled discovery missing %s", want)
+		}
+	}
+	for _, banned := range []string{"ES256", "ES384", "ES512"} {
+		if containsStr(d["id_token_signing_alg_values_supported"], banned) {
+			t.Errorf("discovery must never advertise retired ECDSA alg %s", banned)
 		}
 	}
 }
@@ -321,5 +328,54 @@ func TestFederationAndWorkloadJWK_VerifyMLDSA65(t *testing.T) {
 	}
 	if fedClaims.Subject != "pq-user-42" {
 		t.Fatalf("federated subject = %q, want pq-user-42", fedClaims.Subject)
+	}
+
+	// 3. IETF draft-ietf-jose-pq-algs AKP / ML-DSA-65 JWK with Go 1.27 crypto/mldsa.
+	akpPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	akpJWKS, err := json.Marshal(map[string]any{
+		"keys": []map[string]any{{
+			"kty": "AKP",
+			"alg": policy.AlgMLDSA65,
+			"use": "sig",
+			"kid": "akp-cluster-1",
+			"pub": base64.RawURLEncoding.EncodeToString(akpPriv.PublicKey().Bytes()),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal akp jwks: %v", err)
+	}
+	akpKeys, err := parseKeys(akpJWKS)
+	if err != nil {
+		t.Fatalf("parseKeys(AKP ML-DSA-65): %v", err)
+	}
+	akpTok := jwt.NewWithClaims(policy.SigningMethodMLDSA65, &assertionClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "https://akp-cluster.example",
+			Subject:   "system:serviceaccount:hanzo:akp-worker",
+			Audience:  jwt.ClaimStrings{"https://hanzo.id"},
+			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+		},
+	})
+	akpTok.Header["kid"] = "akp-cluster-1"
+	akpSigned, err := akpTok.SignedString(akpPriv)
+	if err != nil {
+		t.Fatalf("sign AKP workload assertion: %v", err)
+	}
+	akpSet := map[string]*cluster{
+		"https://akp-cluster.example": {
+			iss:   "https://akp-cluster.example",
+			keys:  akpKeys,
+			until: now.Add(time.Hour),
+		},
+	}
+	akpClaims, err := verifyAssertion(akpSigned, []string{"https://hanzo.id"}, nil, akpSet)
+	if err != nil {
+		t.Fatalf("verifyAssertion(AKP ML-DSA-65): %v", err)
+	}
+	if akpClaims.Subject != "system:serviceaccount:hanzo:akp-worker" {
+		t.Fatalf("akp workload subject = %q", akpClaims.Subject)
 	}
 }

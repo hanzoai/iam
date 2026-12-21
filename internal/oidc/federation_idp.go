@@ -8,6 +8,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/base64"
@@ -24,8 +25,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
+	policy "hanzo.ai/authz"
 	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -294,7 +295,7 @@ func directReason(err error) string {
 // adapter boundary: Google, Apple, Okta, Azure AD, etc. still sign RS/ES, while
 // PQ-capable federated IdPs sign MLDSA65). Isolated from IAM's own PQ-default
 // CryptoPolicy (which emits and verifies MLDSA65 only by default).
-var externalFederationAlgs = []string{algMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+var externalFederationAlgs = []string{algMLDSA65, policy.AlgMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
 
 // oidcVerifyDirectIDToken verifies a directly-presented IdP id_token (e.g. from
 // Google One-Tap) against the provider's discovered JWKS, issuer, client_id
@@ -678,7 +679,9 @@ type jwkSet struct {
 
 type jwk struct {
 	Kty string `json:"kty"`
+	Alg string `json:"alg"`
 	Kid string `json:"kid"`
+	Pub string `json:"pub"`
 	N   string `json:"n"`
 	E   string `json:"e"`
 	Crv string `json:"crv"`
@@ -741,9 +744,22 @@ func (k jwk) publicKey() (any, error) {
 		if err != nil || len(raw) == 0 {
 			return nil, errors.New("federation: bad JWKS MLDSA public key")
 		}
-		pk := new(mldsa65.PublicKey)
-		if err := pk.UnmarshalBinary(raw); err != nil {
+		pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), raw)
+		if err != nil {
 			return nil, fmt.Errorf("federation: bad JWKS MLDSA65 public key: %w", err)
+		}
+		return pk, nil
+	case "AKP":
+		if k.Alg != policy.AlgMLDSA65 {
+			return nil, fmt.Errorf("federation: unsupported AKP alg %q", k.Alg)
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(k.Pub, "="))
+		if err != nil || len(raw) == 0 {
+			return nil, errors.New("federation: bad JWKS AKP public key")
+		}
+		pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), raw)
+		if err != nil {
+			return nil, fmt.Errorf("federation: bad JWKS ML-DSA-65 public key: %w", err)
 		}
 		return pk, nil
 	case "RSA":

@@ -42,7 +42,7 @@ func TestCreate_RefusesLegacyClassicalWithoutOptIn(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 
-	for _, alg := range []string{"RS256", "RS512", "rs256", "ES256", "ES384", "ES512", "PS256", "RSA"} {
+	for _, alg := range []string{"RS256", "RS512", "rs256", "PS256", "RSA"} {
 		t.Run(alg, func(t *testing.T) {
 			_, err := h.Create(ctx, &schema.Cert{
 				Owner:           "admin",
@@ -60,6 +60,25 @@ func TestCreate_RefusesLegacyClassicalWithoutOptIn(t *testing.T) {
 			}
 		})
 	}
+	// Classical ECDSA is unconditionally disabled even with LegacyInterop: true.
+	for _, alg := range []string{"ES256", "ES384", "ES512", "ECDSA", "P256"} {
+		t.Run("ecdsa-always-disabled-"+alg, func(t *testing.T) {
+			for _, legacy := range []bool{false, true} {
+				_, err := h.Create(ctx, &schema.Cert{
+					Owner:           "admin",
+					Name:            "cert-ec-blocked-" + strings.ToLower(alg),
+					CryptoAlgorithm: alg,
+					LegacyInterop:   legacy,
+				})
+				if err == nil {
+					t.Fatalf("Create with %q (LegacyInterop=%v) succeeded; want 400 refusal", alg, legacy)
+				}
+				if got := status(t, err); got != 400 {
+					t.Fatalf("status = %d, want 400: %v", got, err)
+				}
+			}
+		})
+	}
 }
 
 // Creating a cert with a legacy classical algorithm WITH explicit
@@ -68,7 +87,7 @@ func TestCreate_AllowsLegacyClassicalWithExplicitOptIn(t *testing.T) {
 	h := handler(t)
 	ctx := context.Background()
 
-	for _, alg := range []string{"RS256", "RS512", "ES256"} {
+	for _, alg := range []string{"RS256", "RS512"} {
 		t.Run(alg, func(t *testing.T) {
 			name := "cert-legacy-" + strings.ToLower(alg)
 			got, err := h.Create(ctx, &schema.Cert{
@@ -102,7 +121,7 @@ func TestUpdate_GatesLegacyClassicalAlgorithmSwitch(t *testing.T) {
 	}
 
 	// Attempt to downgrade to RS256 without LegacyInterop: refused.
-	for _, alg := range []string{"RS256", "RS512", "ES256"} {
+	for _, alg := range []string{"RS256", "RS512"} {
 		_, err := h.Update(ctx, &schema.Cert{
 			Owner:           "admin",
 			Name:            "cert-pq-switch",

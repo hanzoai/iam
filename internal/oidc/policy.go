@@ -57,9 +57,10 @@ func LegacyClassicalCryptoAllowed() bool {
 // post-quantum ML-DSA-65 (FIPS 204) only.
 var pqAcceptedAlgs = []string{algMLDSA65}
 
-// legacyAcceptedAlgs adds quantum-vulnerable classical RSA/ECDSA algorithms
-// when CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled.
-var legacyAcceptedAlgs = []string{algMLDSA65, "RS256", "RS512", "ES256", "ES384", "ES512"}
+// legacyAcceptedAlgs adds quantum-vulnerable legacy RSA algorithms when
+// CryptoPolicy.AllowLegacyClassicalCrypto is explicitly enabled for external
+// OAuth legacy clients. Classical NIST ECDSA (ES256/ES384/ES512) is disabled.
+var legacyAcceptedAlgs = []string{algMLDSA65, "RS256", "RS512"}
 
 // acceptedAlgsFor returns the closed JWT algorithm allowlist for policy p.
 // Default (zero policy): Pure-PQ MLDSA65 only.

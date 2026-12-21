@@ -4,6 +4,8 @@
 package oidc
 
 import (
+	"crypto"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -17,14 +19,12 @@ import (
 
 // ML-DSA-65 (FIPS 204, NIST security level 3) is the canonical post-quantum
 // JWT signing method and the default across IAM for both signing and
-// verification. Legacy classical algorithms (RS256/RS512/ES256/ES384/ES512)
-// remain behind explicit opt-in (schema.Cert.LegacyInterop and
-// CryptoPolicy.AllowLegacyClassicalCrypto).
-//
-// The signature scheme is pure ML-DSA-65 over the JWS signing input (no context,
-// deterministic), which is exactly what the ML-DSA-65 Verify checks — so a token
-// this method signs round-trips through the same package's verify path, and
-// relying parties read the raw public key published in the JWKS.
+// verification. Go 1.27 stdlib crypto/mldsa is used natively for key
+// generation, deterministic signing, and verification; pre-existing 4032-byte
+// expanded private keys from legacy vault mounts are also accepted on read.
+// Legacy RSA interop (RS256/RS512) remains behind explicit opt-in
+// (schema.Cert.LegacyInterop and CryptoPolicy.AllowLegacyClassicalCrypto).
+// Classical NIST ECDSA (ES256/ES384/ES512/P-256) is disabled for IAM certs.
 
 // algMLDSA65 is the JOSE `alg` value for ML-DSA-65 — the identifier carried in
 // the JWT header and advertised in discovery + JWKS.
@@ -45,28 +45,48 @@ func (signingMethodMLDSA65) Alg() string { return algMLDSA65 }
 
 // Sign produces a deterministic ML-DSA-65 signature over the JWS signing input.
 func (signingMethodMLDSA65) Sign(signingString string, key any) ([]byte, error) {
-	sk, ok := key.(*mldsa65.PrivateKey)
-	if !ok {
+	switch sk := key.(type) {
+	case *mldsa.PrivateKey:
+		if sk == nil || sk.PublicKey().Parameters() != mldsa.MLDSA65() {
+			return nil, jwt.ErrInvalidKeyType
+		}
+		return sk.SignDeterministic([]byte(signingString), nil)
+	case *mldsa65.PrivateKey:
+		if sk == nil {
+			return nil, jwt.ErrInvalidKeyType
+		}
+		return mldsa65.Sign(sk, []byte(signingString), nil, false)
+	default:
 		return nil, jwt.ErrInvalidKeyType
 	}
-	sig, err := mldsa65.Sign(sk, []byte(signingString), nil, false)
-	if err != nil {
-		return nil, err
-	}
-	return sig, nil
 }
 
-// Verify checks an ML-DSA-65 signature; a mismatch is a signature error, never a
-// key/type panic.
+// Verify checks an ML-DSA-65 signature using Go 1.27 stdlib crypto/mldsa; a
+// mismatch is a signature error, never a key/type panic.
 func (signingMethodMLDSA65) Verify(signingString string, sig []byte, key any) error {
-	pk, ok := key.(*mldsa65.PublicKey)
-	if !ok {
+	var pk *mldsa.PublicKey
+	switch k := key.(type) {
+	case *mldsa.PublicKey:
+		if k == nil || k.Parameters() != mldsa.MLDSA65() {
+			return jwt.ErrInvalidKeyType
+		}
+		pk = k
+	case *mldsa65.PublicKey:
+		if k == nil {
+			return jwt.ErrInvalidKeyType
+		}
+		converted, err := mldsa.NewPublicKey(mldsa.MLDSA65(), k.Bytes())
+		if err != nil {
+			return jwt.ErrInvalidKeyType
+		}
+		pk = converted
+	default:
 		return jwt.ErrInvalidKeyType
 	}
-	if len(sig) != mldsa65.SignatureSize {
+	if len(sig) != mldsa.MLDSA65SignatureSize {
 		return jwt.ErrSignatureInvalid
 	}
-	if !mldsa65.Verify(pk, []byte(signingString), nil, sig) {
+	if err := mldsa.Verify(pk, []byte(signingString), sig, nil); err != nil {
 		return jwt.ErrSignatureInvalid
 	}
 	return nil
@@ -82,12 +102,15 @@ func isMLDSACert(cert *schema.Cert) bool {
 }
 
 // parseMLDSA65PrivateKey decodes an ML-DSA-65 private key from a Cert's stored
-// material: a PEM envelope ("MLDSA65 PRIVATE KEY") or bare base64 of the packed
-// key bytes.
-func parseMLDSA65PrivateKey(material string) (*mldsa65.PrivateKey, error) {
+// material: a PEM envelope ("MLDSA65 PRIVATE KEY") or bare base64 of either a
+// Go 1.27 32-byte FIPS 204 seed or a 4032-byte expanded secret key.
+func parseMLDSA65PrivateKey(material string) (crypto.Signer, error) {
 	raw, err := decodeKeyMaterial(material)
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) == mldsa.PrivateKeySize {
+		return mldsa.NewPrivateKey(mldsa.MLDSA65(), raw)
 	}
 	sk := new(mldsa65.PrivateKey)
 	if err := sk.UnmarshalBinary(raw); err != nil {
@@ -96,23 +119,37 @@ func parseMLDSA65PrivateKey(material string) (*mldsa65.PrivateKey, error) {
 	return sk, nil
 }
 
-// parseMLDSA65PublicKey decodes an ML-DSA-65 public key from stored material.
-func parseMLDSA65PublicKey(material string) (*mldsa65.PublicKey, error) {
+// parseMLDSA65PublicKey decodes an ML-DSA-65 public key from stored material
+// into a Go 1.27 stdlib *mldsa.PublicKey.
+func parseMLDSA65PublicKey(material string) (*mldsa.PublicKey, error) {
 	raw, err := decodeKeyMaterial(material)
 	if err != nil {
 		return nil, err
 	}
-	pk := new(mldsa65.PublicKey)
-	if err := pk.UnmarshalBinary(raw); err != nil {
-		return nil, err
+	return mldsa.NewPublicKey(mldsa.MLDSA65(), raw)
+}
+
+// mldsa65PublicFromSigner extracts a Go 1.27 *mldsa.PublicKey from either a
+// Go 1.27 *mldsa.PrivateKey or a legacy 4032-byte *mldsa65.PrivateKey.
+func mldsa65PublicFromSigner(signer crypto.Signer) (*mldsa.PublicKey, error) {
+	switch sk := signer.(type) {
+	case *mldsa.PrivateKey:
+		return sk.PublicKey(), nil
+	case *mldsa65.PrivateKey:
+		pub, ok := sk.Public().(*mldsa65.PublicKey)
+		if !ok {
+			return nil, errors.New("mldsa: derived public key has the wrong type")
+		}
+		return mldsa.NewPublicKey(mldsa.MLDSA65(), pub.Bytes())
+	default:
+		return nil, errors.New("mldsa: unsupported signer type")
 	}
-	return pk, nil
 }
 
 // mldsa65PublicFromCert returns the ML-DSA-65 public key for a cert, from its
 // published Certificate material when present, else derived from the private key
 // (dev certs that store only the key). It never returns private material.
-func mldsa65PublicFromCert(cert *schema.Cert) (*mldsa65.PublicKey, error) {
+func mldsa65PublicFromCert(cert *schema.Cert) (*mldsa.PublicKey, error) {
 	if cert.Certificate != "" {
 		if pk, err := parseMLDSA65PublicKey(cert.Certificate); err == nil {
 			return pk, nil
@@ -122,11 +159,7 @@ func mldsa65PublicFromCert(cert *schema.Cert) (*mldsa65.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	pub, ok := sk.Public().(*mldsa65.PublicKey)
-	if !ok {
-		return nil, errors.New("mldsa: derived public key has the wrong type")
-	}
-	return pub, nil
+	return mldsa65PublicFromSigner(sk)
 }
 
 // decodeKeyMaterial extracts raw key bytes from a PEM envelope or bare base64

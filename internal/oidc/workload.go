@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -148,7 +149,7 @@ type assertionClaims struct {
 // which do not yet emit ML-DSA-65. Isolated from IAM's own PQ-default
 // CryptoPolicy: minted workload access tokens still follow CryptoPolicy
 // (strict MLDSA65 by default). alg:none and every HMAC family are absent.
-var clusterAlgs = []string{algMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+var clusterAlgs = []string{algMLDSA65, policy.AlgMLDSA65, "RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
 
 // workloadGrant handles grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer.
 func workloadGrant(c *zip.Ctx, db orm.DB) error {
@@ -774,7 +775,11 @@ func reader(caFile string) (*http.Client, error) {
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, fmt.Errorf("%s carries no certificate", caFile)
 		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		transport.TLSClientConfig = &tls.Config{
+			RootCAs:          pool,
+			MinVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768},
+		}
 	}
 	return &http.Client{Transport: transport, Timeout: readTimeout}, nil
 }

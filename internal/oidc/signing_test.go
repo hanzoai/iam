@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -25,9 +25,8 @@ import (
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// NewSignerFromCert picks the algorithm from the key type — RSA→RS256,
-// EC-P256→ES256, ML-DSA→MLDSA65 — so a token can never be signed under a
-// mismatched alg.
+// NewSignerFromCert picks the algorithm from the key type — ML-DSA→MLDSA65
+// (default) and legacy RSA→RS256 — and refuses classical NIST ECDSA keys.
 func TestNewSignerFromCert_DispatchesByKeyType(t *testing.T) {
 	cases := []struct {
 		name string
@@ -35,7 +34,6 @@ func TestNewSignerFromCert_DispatchesByKeyType(t *testing.T) {
 		want string
 	}{
 		{"rsa", rsaCert(t, "cert-rsa"), "RS256"},
-		{"ec", ecCert(t, "cert-ec"), "ES256"},
 		{"mldsa", mldsaCert(t, "cert-pq"), "MLDSA65"},
 	}
 	for _, tc := range cases {
@@ -49,34 +47,11 @@ func TestNewSignerFromCert_DispatchesByKeyType(t *testing.T) {
 			}
 		})
 	}
-}
-
-// An ES256 token round-trips: signed under the EC key, verified under its public
-// half, with the expected claims.
-func TestSigner_ES256RoundTrip(t *testing.T) {
-	cert := ecCert(t, "cert-ec")
-	s, err := NewSignerFromCert(cert, testApp(), "https://hanzo.id")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Unix(1_800_000_000, 0)
-	tok, err := s.Sign(testApp(), Identity{Id: "hanzo/alice", Email: "alice@hanzo.ai", Name: "alice", Display: "Alice"}, "openid", "", time.Hour, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, _, _, err := certPublicKey(cert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var claims Claims
-	parsed, err := jwt.ParseWithClaims(tok, &claims, func(*jwt.Token) (any, error) { return pub, nil },
-		jwt.WithValidMethods([]string{"ES256"}), jwt.WithTimeFunc(func() time.Time { return now.Add(time.Minute) }))
-	if err != nil || !parsed.Valid {
-		t.Fatalf("verify ES256: %v", err)
-	}
-	if claims.Subject != "hanzo/alice" || claims.Owner != "hanzo" {
-		t.Fatalf("claims wrong: %+v", claims)
-	}
+	t.Run("ecdsa refused even with legacyInterop", func(t *testing.T) {
+		if _, err := NewSignerFromCert(ecCert(t, "cert-ec"), testApp(), "https://hanzo.id"); err == nil {
+			t.Fatal("classical ECDSA signer succeeded; want refusal")
+		}
+	})
 }
 
 // The post-quantum path is real: an ML-DSA-65 token signed by the Signer
@@ -240,7 +215,7 @@ func ecCert(t *testing.T, name string) *schema.Cert {
 
 func mldsaCert(t *testing.T, name string) *schema.Cert {
 	t.Helper()
-	_, sk, err := mldsa65.GenerateKey(rand.Reader)
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}

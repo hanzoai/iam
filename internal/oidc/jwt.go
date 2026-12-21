@@ -5,7 +5,6 @@ package oidc
 
 import (
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 
@@ -24,10 +22,10 @@ import (
 )
 
 // JWT token signing. Native post-quantum ML-DSA-65 (FIPS 204) is the canonical
-// default for all signing Certs and verifiers. Legacy classical algorithms
-// (RSA RS256/RS512, ECDSA ES256/ES384/ES512) are gated behind explicit opt-in
-// (schema.Cert.LegacyInterop for cert creation/signing and
-// CryptoPolicy.AllowLegacyClassicalCrypto for process-level legacy rotation).
+// default for all signing Certs and verifiers. Legacy RSA interop
+// (RS256/RS512) is gated behind explicit opt-in (schema.Cert.LegacyInterop for
+// cert creation/signing and CryptoPolicy.AllowLegacyClassicalCrypto for
+// process-level legacy rotation). Classical NIST ECDSA is disabled.
 //
 // A Signer's key arrives on the Cert the store hands it. The Cert ROW carries
 // only the key's identity — the `kid`, the algorithm; the private half is not
@@ -240,9 +238,9 @@ type Actor struct {
 // built from so a token can never be signed under a key/alg mismatch.
 type Signer struct {
 	method jwt.SigningMethod
-	key    any    // *rsa.PrivateKey | *ecdsa.PrivateKey | *mldsa65.PrivateKey
+	key    any    // *mldsa.PrivateKey | *mldsa65.PrivateKey | *rsa.PrivateKey
 	kid    string // JWKS key id — the Cert name
-	alg    string // JOSE alg — "RS256" | "ES256" | … | "MLDSA65"
+	alg    string // JOSE alg — "MLDSA65" | "RS256" | "RS512"
 	issuer string
 	// trail records a token carrying SuperAdmin authority (superadmin_trail.go).
 	// A Signer without one refuses to sign such a token.
@@ -291,9 +289,9 @@ func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string
 }
 
 // NewMLDSASigner builds a post-quantum MLDSA65 Signer directly from an
-// ML-DSA-65 private key (FIPS 204), for callers/tests that hold key material
-// directly rather than loading a Cert row.
-func NewMLDSASigner(key *mldsa65.PrivateKey, kid, issuer string) *Signer {
+// ML-DSA-65 private key (Go 1.27 *mldsa.PrivateKey or legacy *mldsa65.PrivateKey),
+// for callers/tests that hold key material directly rather than loading a Cert row.
+func NewMLDSASigner(key crypto.Signer, kid, issuer string) *Signer {
 	return &Signer{method: SigningMethodMLDSA65, key: key, kid: kid, alg: algMLDSA65, issuer: issuer}
 }
 
@@ -617,51 +615,25 @@ func pinnedMethod(app *schema.Application) string {
 	return app.TokenSigningMethod
 }
 
-// methodForKey maps a parsed private key (and an optional app-pinned method
-// within the same family) to a jwt.SigningMethod and its JOSE alg name.
+// methodForKey maps a parsed legacy RSA private key (and an optional app-pinned
+// method within the same family) to a jwt.SigningMethod and its JOSE alg name.
+// Classical NIST ECDSA signing keys are refused.
 func methodForKey(key any, pinned string) (jwt.SigningMethod, string, error) {
-	switch k := key.(type) {
+	switch key.(type) {
 	case *rsa.PrivateKey:
 		if pinned == "RS512" {
 			return jwt.SigningMethodRS512, "RS512", nil
 		}
 		return jwt.SigningMethodRS256, "RS256", nil
-	case *ecdsa.PrivateKey:
-		switch k.Curve.Params().BitSize {
-		case 256:
-			return jwt.SigningMethodES256, "ES256", nil
-		case 384:
-			return jwt.SigningMethodES384, "ES384", nil
-		case 521:
-			return jwt.SigningMethodES512, "ES512", nil
-		}
-		return nil, "", fmt.Errorf("jwt: unsupported EC curve bit size %d", k.Curve.Params().BitSize)
 	default:
 		return nil, "", errors.New("jwt: unsupported private key type")
 	}
 }
 
-// parsePrivateKeyPEM decodes a classical (RSA or EC) PEM private key.
+// parsePrivateKeyPEM decodes a legacy classical RSA PEM private key (PKCS#1 or PKCS#8).
+// Classical ECDSA private keys are refused.
 func parsePrivateKeyPEM(pemText string) (crypto.Signer, error) {
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, errors.New("jwt: private key is not valid PEM")
-	}
-	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
-		return k, nil
-	}
-	k8, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("jwt: parse private key: %w", err)
-	}
-	signer, ok := k8.(crypto.Signer)
-	if !ok {
-		return nil, errors.New("jwt: PKCS#8 key is not a signing key")
-	}
-	return signer, nil
+	return parseRSAPrivateKeyPEM(pemText)
 }
 
 // parseRSAPrivateKeyPEM decodes a PEM RSA private key (PKCS#1 or PKCS#8).

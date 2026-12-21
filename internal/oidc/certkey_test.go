@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -18,15 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"lux.network/crypto/pq/mldsa/mldsa65"
-
 	"hanzo.ai/iam/pkg/schema"
 )
 
 // certkey resolves the PUBLIC half of a signing Cert and encodes it as a JWK.
-// These tests pin the pure encoding helpers (leftPad, ecJWK), the cert→public
-// resolution across every key family and material shape, and the halves-agree
-// guard that a rotation must not slip past.
+// These tests pin the cert→public resolution across ML-DSA-65 and legacy RSA,
+// verify classical ECDSA rejection, and check the halves-agree rotation guard.
 
 // selfSignedPEM issues a self-signed x509 certificate for priv and returns its
 // PEM — the PUBLISHED half a Cert row carries in Certificate.
@@ -45,79 +43,8 @@ func selfSignedPEM(t *testing.T, priv crypto.Signer) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-// leftPad left-zero-pads to a fixed width and never truncates.
-func TestLeftPad(t *testing.T) {
-	cases := []struct {
-		name string
-		in   []byte
-		size int
-		want []byte
-	}{
-		{"pads short", []byte{0x01, 0x02}, 4, []byte{0x00, 0x00, 0x01, 0x02}},
-		{"exact length unchanged", []byte{0x01, 0x02, 0x03, 0x04}, 4, []byte{0x01, 0x02, 0x03, 0x04}},
-		{"longer returned as-is", []byte{0x01, 0x02, 0x03, 0x04, 0x05}, 4, []byte{0x01, 0x02, 0x03, 0x04, 0x05}},
-		{"empty pads to zeros", []byte{}, 3, []byte{0x00, 0x00, 0x00}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := leftPad(tc.in, tc.size)
-			if len(got) != len(tc.want) {
-				t.Fatalf("len = %d, want %d", len(got), len(tc.want))
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Fatalf("byte %d = %#x, want %#x", i, got[i], tc.want[i])
-				}
-			}
-		})
-	}
-}
-
-// ecJWK encodes each supported curve with fixed-width coordinates and refuses
-// any other curve.
-func TestECJWK(t *testing.T) {
-	cases := []struct {
-		name    string
-		curve   elliptic.Curve
-		wantCrv string
-		wantLen int
-	}{
-		{"p256", elliptic.P256(), "P-256", 32},
-		{"p384", elliptic.P384(), "P-384", 48},
-		{"p521", elliptic.P521(), "P-521", 66},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			jwk, err := ecJWK(&key.PublicKey)
-			if err != nil {
-				t.Fatalf("ecJWK: %v", err)
-			}
-			if jwk["kty"] != "EC" || jwk["crv"] != tc.wantCrv {
-				t.Fatalf("kty/crv = %v/%v, want EC/%s", jwk["kty"], jwk["crv"], tc.wantCrv)
-			}
-			for _, coord := range []string{"x", "y"} {
-				raw, err := base64.RawURLEncoding.DecodeString(jwk[coord].(string))
-				if err != nil {
-					t.Fatalf("decode %s: %v", coord, err)
-				}
-				if len(raw) != tc.wantLen {
-					t.Fatalf("%s width = %d, want %d", coord, len(raw), tc.wantLen)
-				}
-			}
-		})
-	}
-	t.Run("unsupported curve", func(t *testing.T) {
-		if _, err := ecJWK(&ecdsa.PublicKey{Curve: elliptic.P224()}); err == nil {
-			t.Fatal("P-224 accepted, want unsupported-curve error")
-		}
-	})
-}
-
-// classicalAlg is key-type authoritative; the declared value only refines RSA.
+// classicalAlg is key-type authoritative; only legacy RSA is supported, while
+// classical NIST ECDSA curves are refused.
 func TestClassicalAlg(t *testing.T) {
 	rsaPub := &sharedKey(t).PublicKey
 	ecPub := func(c elliptic.Curve) *ecdsa.PublicKey {
@@ -137,10 +64,9 @@ func TestClassicalAlg(t *testing.T) {
 		{"rsa default", rsaPub, "", "RS256", false},
 		{"rsa pinned rs512", rsaPub, "RS512", "RS512", false},
 		{"rsa declared ignored when not rs512", rsaPub, "ES256", "RS256", false},
-		{"ec p256", ecPub(elliptic.P256()), "", "ES256", false},
-		{"ec p384", ecPub(elliptic.P384()), "", "ES384", false},
-		{"ec p521", ecPub(elliptic.P521()), "", "ES512", false},
-		{"ec unsupported curve", &ecdsa.PublicKey{Curve: elliptic.P224()}, "", "", true},
+		{"ec p256 refused", ecPub(elliptic.P256()), "", "", true},
+		{"ec p384 refused", ecPub(elliptic.P384()), "", "", true},
+		{"ec p521 refused", ecPub(elliptic.P521()), "", "", true},
 		{"unsupported key type", ed25519.PublicKey{}, "", "", true},
 	}
 	for _, tc := range cases {
@@ -197,16 +123,9 @@ func TestCertPublicKey(t *testing.T) {
 			t.Fatalf("alg = %q, want RS512", alg)
 		}
 	})
-	t.Run("ec from private key only", func(t *testing.T) {
-		pub, alg, _, err := certPublicKey(ecCert(t, "cert-ec"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := pub.(*ecdsa.PublicKey); !ok {
-			t.Fatalf("pub type = %T, want *ecdsa.PublicKey", pub)
-		}
-		if alg != "ES256" {
-			t.Fatalf("alg = %q, want ES256", alg)
+	t.Run("ec cert refused", func(t *testing.T) {
+		if _, _, _, err := certPublicKey(ecCert(t, "cert-ec")); err == nil {
+			t.Fatal("classical EC cert accepted; want refusal")
 		}
 	})
 	t.Run("mldsa", func(t *testing.T) {
@@ -214,8 +133,8 @@ func TestCertPublicKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := pub.(*mldsa65.PublicKey); !ok {
-			t.Fatalf("pub type = %T, want *mldsa65.PublicKey", pub)
+		if _, ok := pub.(*mldsa.PublicKey); !ok {
+			t.Fatalf("pub type = %T, want *mldsa.PublicKey", pub)
 		}
 		if alg != algMLDSA65 || len(x5c) != 0 {
 			t.Fatalf("alg/x5c = %q/%v, want %s/none", alg, x5c, algMLDSA65)
@@ -261,7 +180,6 @@ func TestCertToJWK(t *testing.T) {
 		wantX5c bool
 	}{
 		{"rsa", rsaCert(t, "cert-rsa-jwk"), "RSA", false},
-		{"ec", ecCert(t, "cert-ec-jwk"), "EC", false},
 		{"mldsa", mldsaCert(t, "cert-pq-jwk"), "MLDSA", false},
 		{"rsa with x5c", rsaWithX509, "RSA", true},
 	}
@@ -303,14 +221,16 @@ func TestSigningHalvesAgree(t *testing.T) {
 	match := &schema.Cert{CryptoAlgorithm: "RS256", Certificate: selfSignedPEM(t, rsaA), PrivateKey: rsaKeyToPEM(t, rsaA)}
 	mismatch := &schema.Cert{CryptoAlgorithm: "RS256", Certificate: selfSignedPEM(t, rsaA), PrivateKey: rsaKeyToPEM(t, rsaB)}
 
-	pqPub, pqSk, err := mldsa65.GenerateKey(rand.Reader)
+	pqSk, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pqPub2, _, err := mldsa65.GenerateKey(rand.Reader)
+	pqSk2, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
+	pqPub := pqSk.PublicKey()
+	pqPub2 := pqSk2.PublicKey()
 	pqMatch := &schema.Cert{CryptoAlgorithm: "MLDSA65",
 		Certificate: base64.StdEncoding.EncodeToString(pqPub.Bytes()),
 		PrivateKey:  base64.StdEncoding.EncodeToString(pqSk.Bytes())}

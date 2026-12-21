@@ -18,9 +18,10 @@ const ReadBufferSize = 16 * 1024
 //
 // WARNING: Setting AllowLegacyClassicalCrypto to true exposes JWT signing,
 // JWKS publication, discovery, and token verification to quantum-vulnerable
-// classical algorithms (RS256, RS512, ES256, ES384, ES512). Keep it false
-// (default) unless transiently required while rotating off legacy classical
-// keys or interoperating with relying parties that cannot yet verify MLDSA65.
+// legacy RSA algorithms (RS256, RS512). Keep it false (default) unless
+// transiently required while rotating off legacy RSA keys or interoperating
+// with relying parties that cannot yet verify MLDSA65. Classical ECDSA is
+// disabled.
 type CryptoPolicy = oidc.CryptoPolicy
 
 // SetCryptoPolicy installs the process-wide JWT cryptographic algorithm policy.

@@ -112,10 +112,9 @@ func TestMethodForKey(t *testing.T) {
 	}{
 		{"rsa default", sharedKey(t), "", "RS256", false},
 		{"rsa pinned rs512", sharedKey(t), "RS512", "RS512", false},
-		{"ec p256", ecOf(elliptic.P256()), "", "ES256", false},
-		{"ec p384", ecOf(elliptic.P384()), "", "ES384", false},
-		{"ec p521", ecOf(elliptic.P521()), "", "ES512", false},
-		{"ec unsupported bit size", ecOf(elliptic.P224()), "", "", true},
+		{"ec p256 refused", ecOf(elliptic.P256()), "", "", true},
+		{"ec p384 refused", ecOf(elliptic.P384()), "", "", true},
+		{"ec p521 refused", ecOf(elliptic.P521()), "", "", true},
 		{"unsupported key type", ed25519.PrivateKey{}, "", "", true},
 	}
 	for _, tc := range cases {
@@ -161,9 +160,9 @@ func TestParsePrivateKeyPEM(t *testing.T) {
 			t.Fatalf("pkcs1: %v", err)
 		}
 	})
-	t.Run("sec1 ec", func(t *testing.T) {
-		if _, err := parsePrivateKeyPEM(ecPEM); err != nil {
-			t.Fatalf("ec: %v", err)
+	t.Run("sec1 ec refused", func(t *testing.T) {
+		if _, err := parsePrivateKeyPEM(ecPEM); err == nil {
+			t.Fatal("classical EC PEM key accepted; want refusal")
 		}
 	})
 	t.Run("pkcs8", func(t *testing.T) {

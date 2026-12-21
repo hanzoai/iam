@@ -172,15 +172,23 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		return h.createTenant(ctx, in)
 	}
 	// Non-SSL signing certs default to post-quantum MLDSA65 (FIPS 204).
-	// Legacy classical algorithms (RSA/ECDSA) are refused unless explicitly
-	// opted in with LegacyInterop: true.
+	// Classical ECDSA (ES256/ES384/ES512/P-256) is permanently disabled.
+	// Legacy RSA (RS256/RS512) is refused unless explicitly opted in with
+	// LegacyInterop: true for external OAuth legacy clients.
 	if !strings.EqualFold(in.Type, "SSL") {
-		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" &&
-			schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop {
-			return nil, zip.ErrBadRequest(
-				"legacy classical signing algorithm " + alg +
-					" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
-			)
+		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" {
+			if schema.IsRetiredECDSAAlgorithm(alg) {
+				return nil, zip.ErrBadRequest(
+					"classical ECDSA signing algorithm " + alg +
+						" is disabled; use MLDSA65 (default)",
+				)
+			}
+			if schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop {
+				return nil, zip.ErrBadRequest(
+					"legacy classical signing algorithm " + alg +
+						" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
+				)
+			}
 		}
 	}
 	// A platform cert never takes a name an organization's cert signs under, whatever its case.
@@ -264,16 +272,24 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		}
 		return cert.Mask(), nil
 	}
-	// Refuse setting or switching a signing cert to a legacy classical algorithm
-	// unless LegacyInterop is explicitly enabled (either on the existing row or
-	// in this update). Metadata-only PUTs that omit CryptoAlgorithm are unaffected.
+	// Refuse setting or switching a signing cert to retired ECDSA (always) or
+	// legacy RSA unless LegacyInterop is explicitly enabled (either on the
+	// existing row or in this update). Metadata-only PUTs that omit
+	// CryptoAlgorithm are unaffected.
 	if !strings.EqualFold(cert.Type, "SSL") && !strings.EqualFold(in.Type, "SSL") {
-		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" &&
-			schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop && !cert.LegacyInterop {
-			return nil, zip.ErrBadRequest(
-				"legacy classical signing algorithm " + alg +
-					" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
-			)
+		if alg := strings.TrimSpace(in.CryptoAlgorithm); alg != "" {
+			if schema.IsRetiredECDSAAlgorithm(alg) {
+				return nil, zip.ErrBadRequest(
+					"classical ECDSA signing algorithm " + alg +
+						" is disabled; use MLDSA65 (default)",
+				)
+			}
+			if schema.IsLegacyClassicalAlgorithm(alg) && !in.LegacyInterop && !cert.LegacyInterop {
+				return nil, zip.ErrBadRequest(
+					"legacy classical signing algorithm " + alg +
+						" requires explicit legacyInterop: true opt-in; use MLDSA65 (default)",
+				)
+			}
 		}
 	}
 	dst := reflect.ValueOf(cert).Elem()

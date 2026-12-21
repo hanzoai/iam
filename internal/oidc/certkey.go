@@ -6,7 +6,7 @@ package oidc
 import (
 	"bytes"
 	"crypto"
-	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,8 +14,6 @@ import (
 	"errors"
 	"math/big"
 	"strings"
-
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -79,12 +77,7 @@ func certToJWK(cert *schema.Cert) (map[string]any, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		jwk = rsaJWK(k)
-	case *ecdsa.PublicKey:
-		jwk, err = ecJWK(k)
-		if err != nil {
-			return nil, err
-		}
-	case *mldsa65.PublicKey:
+	case *mldsa.PublicKey:
 		jwk = map[string]any{"kty": "MLDSA", "x": base64.RawURLEncoding.EncodeToString(k.Bytes())}
 	default:
 		return nil, errors.New("jwks: unsupported public key type")
@@ -107,63 +100,20 @@ func rsaJWK(k *rsa.PublicKey) map[string]any {
 	}
 }
 
-// ecJWK encodes an EC public key's curve and fixed-width coordinates (RFC 7518
-// §6.2) and returns the curve's JOSE alg.
-func ecJWK(k *ecdsa.PublicKey) (map[string]any, error) {
-	var crv string
-	var size int
-	switch k.Curve.Params().BitSize {
-	case 256:
-		crv, size = "P-256", 32
-	case 384:
-		crv, size = "P-384", 48
-	case 521:
-		crv, size = "P-521", 66
-	default:
-		return nil, errors.New("jwks: unsupported EC curve")
-	}
-	return map[string]any{
-		"kty": "EC",
-		"crv": crv,
-		"x":   base64.RawURLEncoding.EncodeToString(leftPad(k.X.Bytes(), size)),
-		"y":   base64.RawURLEncoding.EncodeToString(leftPad(k.Y.Bytes(), size)),
-	}, nil
-}
-
-// classicalAlg maps a classical public key (and the Cert's declared algorithm,
-// when it agrees with the key family) to a JOSE alg. The key type is
-// authoritative; the declared value only refines RSA (RS256 default, RS512 when
-// pinned).
+// classicalAlg maps a legacy classical public key (and the Cert's declared
+// algorithm, when it agrees with the key family) to a JOSE alg. Only legacy
+// RSA interop (RS256 default, RS512 when pinned) is supported; NIST ECDSA is
+// disabled.
 func classicalAlg(pub crypto.PublicKey, declared string) (string, error) {
-	switch k := pub.(type) {
+	switch pub.(type) {
 	case *rsa.PublicKey:
 		if strings.EqualFold(declared, "RS512") {
 			return "RS512", nil
 		}
 		return "RS256", nil
-	case *ecdsa.PublicKey:
-		switch k.Curve.Params().BitSize {
-		case 256:
-			return "ES256", nil
-		case 384:
-			return "ES384", nil
-		case 521:
-			return "ES512", nil
-		}
-		return "", errors.New("jwks: unsupported EC curve")
 	default:
 		return "", errors.New("jwks: unsupported public key type")
 	}
-}
-
-// leftPad left-zero-pads b to size bytes (EC coordinates are fixed-width).
-func leftPad(b []byte, size int) []byte {
-	if len(b) >= size {
-		return b
-	}
-	out := make([]byte, size)
-	copy(out[size-len(b):], b)
-	return out
 }
 
 // SigningHalvesAgree reports whether a Cert's PUBLISHED half and its SIGNING half
@@ -195,9 +145,9 @@ func SigningHalvesAgree(cert *schema.Cert) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		signing, ok := sk.Public().(*mldsa65.PublicKey)
-		if !ok {
-			return false, errors.New("mldsa: signing key yields no public half")
+		signing, err := mldsa65PublicFromSigner(sk)
+		if err != nil {
+			return false, err
 		}
 		return bytes.Equal(published.Bytes(), signing.Bytes()), nil
 	}

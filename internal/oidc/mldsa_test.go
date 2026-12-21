@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
@@ -65,13 +66,27 @@ func TestParseMLDSA65Keys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("private round-trip", func(t *testing.T) {
+	t.Run("private round-trip (Go 1.27 32-byte seed)", func(t *testing.T) {
+		seedKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := parseMLDSA65PrivateKey(base64.StdEncoding.EncodeToString(seedKey.Bytes()))
+		if err != nil {
+			t.Fatalf("parse Go 1.27 seed private: %v", err)
+		}
+		gotPub, err := mldsa65PublicFromSigner(got)
+		if err != nil || string(gotPub.Bytes()) != string(seedKey.PublicKey().Bytes()) {
+			t.Fatal("parsed Go 1.27 seed key does not carry the original public half")
+		}
+	})
+	t.Run("private round-trip (legacy 4032-byte expanded)", func(t *testing.T) {
 		got, err := parseMLDSA65PrivateKey(base64.StdEncoding.EncodeToString(sk.Bytes()))
 		if err != nil {
 			t.Fatalf("parse private: %v", err)
 		}
-		gotPub, ok := got.Public().(*mldsa65.PublicKey)
-		if !ok || string(gotPub.Bytes()) != string(pub.Bytes()) {
+		gotPub, err := mldsa65PublicFromSigner(got)
+		if err != nil || string(gotPub.Bytes()) != string(pub.Bytes()) {
 			t.Fatal("parsed private key does not carry the original public half")
 		}
 	})

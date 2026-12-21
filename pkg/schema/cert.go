@@ -26,11 +26,24 @@ func IsPostQuantumAlgorithm(alg string) bool {
 	return NormalizeCryptoAlgorithm(alg) == AlgMLDSA65
 }
 
+// IsRetiredECDSAAlgorithm reports whether alg names a retired NIST ECDSA
+// signing algorithm (ES256, ES384, ES512, ECDSA, P256, P384, P521). Classical
+// ECDSA is permanently disabled for IAM signing certs (even with LegacyInterop).
+func IsRetiredECDSAAlgorithm(alg string) bool {
+	switch NormalizeCryptoAlgorithm(alg) {
+	case "ES256", "ES384", "ES512", "ECDSA", "P256", "P384", "P521":
+		return true
+	default:
+		return false
+	}
+}
+
 // IsLegacyClassicalAlgorithm reports whether alg names a legacy classical
 // signing algorithm (RSA or ECDSA: RS256, RS384, RS512, PS256, PS384, PS512,
-// ES256, ES384, ES512, RSA, ECDSA). Classical algorithms are refused unless
+// ES256, ES384, ES512, RSA, ECDSA). Classical RSA algorithms are refused unless
 // explicitly opted into via Cert.LegacyInterop (for cert creation/signing) and
-// CryptoPolicy.AllowLegacyClassicalCrypto (for token verification).
+// CryptoPolicy.AllowLegacyClassicalCrypto (for token verification); classical
+// ECDSA algorithms are refused unconditionally.
 func IsLegacyClassicalAlgorithm(alg string) bool {
 	switch NormalizeCryptoAlgorithm(alg) {
 	case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512",

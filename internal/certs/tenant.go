@@ -5,6 +5,7 @@ package certs
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -15,8 +16,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -159,16 +158,16 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 }
 
 // generateTenantMLDSA65Key creates a post-quantum ML-DSA-65 (FIPS 204) key pair
-// for an organization's own signing cert, returning PEM-encoded private and
-// public key material and its expiry.
+// using Go 1.27 stdlib crypto/mldsa for an organization's own signing cert,
+// returning PEM-encoded private seed and public key material and its expiry.
 func generateTenantMLDSA65Key(years int) (privPEM, pubPEM string, expires time.Time, err error) {
-	pub, sk, err := mldsa65.GenerateKey(rand.Reader)
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 	expires = time.Now().UTC().AddDate(years, 0, 0)
 	return string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PRIVATE KEY", Bytes: sk.Bytes()})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: pub.Bytes()})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "MLDSA65 PUBLIC KEY", Bytes: sk.PublicKey().Bytes()})),
 		expires, nil
 }
 
