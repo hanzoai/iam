@@ -746,17 +746,29 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 // as hanzoai/cloud's gzipFetchTransport) wraps http.DefaultTransport in a custom
 // http.RoundTripper.
 func baseTransport() *http.Transport {
-	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
-		return tr.Clone()
+	var tr *http.Transport
+	if def, ok := http.DefaultTransport.(*http.Transport); ok && def != nil {
+		tr = def.Clone()
+	} else {
+		tr = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		}
 	}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
+	if tr.TLSClientConfig != nil {
+		tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+	} else {
+		tr.TLSClientConfig = &tls.Config{}
 	}
+	tr.TLSClientConfig.MinVersion = tls.VersionTLS13
+	tr.TLSClientConfig.MaxVersion = tls.VersionTLS13
+	tr.TLSClientConfig.CurvePreferences = []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768}
+	tr.TLSClientConfig.CipherSuites = nil
+	return tr
 }
 
 // reader builds the client that reads one issuer's key set. The CA is the
@@ -778,6 +790,7 @@ func reader(caFile string) (*http.Client, error) {
 		transport.TLSClientConfig = &tls.Config{
 			RootCAs:          pool,
 			MinVersion:       tls.VersionTLS13,
+			MaxVersion:       tls.VersionTLS13,
 			CurvePreferences: []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768},
 		}
 	}
