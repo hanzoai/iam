@@ -53,7 +53,8 @@ import (
 // carries the marker as a bearer nowhere (verifyBearer).
 
 const (
-	envRunnerClient = "IAM_RUNNER_CLIENT"
+	envRunnerClient     = "IAM_RUNNER_CLIENT"
+	defaultRunnerClient = "hanzo-git"
 
 	// PathRunnerCredential is where an administrator mints an organization's runner
 	// credential.
@@ -65,12 +66,16 @@ const (
 	runnerAccessTTL = 10 * time.Minute
 )
 
-// runnerClient is the application runner credentials are issued through
-// (IAM_RUNNER_CLIENT): the Factory's own client. Unset, none are; and none are where it
-// is the application agents register through (IAM_AGENT_CLIENT), which one application
-// cannot be: an agent's exchange would be taken for a runner's.
+// runnerClient is the application runner credentials are issued through:
+// IAM_RUNNER_CLIENT when explicitly set, defaulting to hanzo-git (Factory's
+// canonical IAM client) so zero env vars are required out of the box. It still
+// refuses to share the application agents register through (IAM_AGENT_CLIENT),
+// which one application cannot be: an agent's exchange would be taken for a runner's.
 func runnerClient() string {
 	client := strings.TrimSpace(os.Getenv(envRunnerClient))
+	if client == "" {
+		client = defaultRunnerClient
+	}
 	if conf, _ := agentSettings(); conf.client == client {
 		return ""
 	}

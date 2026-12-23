@@ -447,10 +447,10 @@ func TestRunnerMint_FailsClosedWithoutItsApplication(t *testing.T) {
 			t.Errorf("%s: %d accounts filed", why, n)
 		}
 	}
-	refused("IAM_RUNNER_CLIENT unset")
+	refused("default hanzo-git does not declare jwt-bearer")
 
 	t.Setenv(envRunnerClient, testRunnerClient)
-	refused("the application does not declare jwt-bearer")
+	refused("explicit client does not declare jwt-bearer")
 
 	app2, db2 := newServer(t)
 	t.Setenv(envRunnerClient, "no-such-client")
@@ -460,6 +460,17 @@ func TestRunnerMint_FailsClosedWithoutItsApplication(t *testing.T) {
 	other := seedApp(t, db2, appOpts{clientID: testRunnerClient, grants: []string{grantTypeAssertion}})
 	if resp, m := mintRunner(t, app2, bearerOf(t, db2, other, a2, nil), `{"organization":"acme"}`); resp.StatusCode != 503 {
 		t.Errorf("an unknown client: %d %v", resp.StatusCode, m)
+	}
+
+	// Zero-env default: with IAM_RUNNER_CLIENT unset and hanzo-git declaring jwt-bearer,
+	// minting and exchanging succeed out of the box without any env var.
+	t.Setenv(envRunnerClient, "")
+	resp, m := mintRunner(t, app2, bearerOf(t, db2, other, a2, nil), `{"organization":"acme"}`)
+	if resp.StatusCode != 200 || m["credential"] == nil {
+		t.Fatalf("zero-env default hanzo-git mint: %d %v, want 200", resp.StatusCode, m)
+	}
+	if resp, tok := exchangeRunner(t, app2, m["credential"].(string)); resp.StatusCode != 200 || tok["access_token"] == nil {
+		t.Fatalf("zero-env default hanzo-git exchange: %d %v, want 200", resp.StatusCode, tok)
 	}
 }
 
