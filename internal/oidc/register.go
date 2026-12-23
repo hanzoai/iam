@@ -40,7 +40,7 @@ const PathRegister = "/v1/iam/oauth/register"
 //
 //	IAM_REGISTRATION={"organization":"hanzo","signinUrl":"https://hanzo.ai/login","providers":"hanzo-app"}
 //
-// organization owns every registered client and signs its tokens (cert-<org>).
+// organization owns every registered client and signs its tokens (cert-<org>-mldsa65, its ML-DSA-65 cert).
 // signinUrl is the page a registered client's authorize request is handed to; it
 // is followed only where IAM signs people in (hostedLoginTarget), so it can name
 // the brand's own site and nothing else. providers names the application whose
@@ -279,7 +279,7 @@ func newClient(reg *registrar, in clientMetadata) (*schema.Application, error) {
 		ClientId:     id,
 		Organization: reg.Organization,
 		DisplayName:  name + " (" + hostsOf(uris) + ")",
-		Cert:         "cert-" + reg.Organization,
+		Cert:         "cert-" + reg.Organization + "-mldsa65",
 		GrantTypes:   grants,
 		RedirectUris: uris,
 		IsShared:     true,
