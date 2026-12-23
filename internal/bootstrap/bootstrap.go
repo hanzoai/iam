@@ -354,7 +354,7 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			// than left to be discovered at the token endpoint.
 			//
 			// The cert ROW is deliberately not required to exist yet: an app that
-			// records `cert-hanzo` signs correctly the moment that cert does,
+			// records `cert-hanzo-mldsa65` signs correctly the moment that cert does,
 			// whereas demanding it up front would order application creation
 			// behind cert seeding and break a first-boot reconcile that has not
 			// reached the certs. The name is the durable fact; its resolution is
@@ -700,9 +700,9 @@ func resolveSecret(public bool, requested string, hasExisting bool, existing str
 // is created able to sign rather than left to fail at the exchange.
 //
 //   - requested -> honour it.
-//   - otherwise -> the organization's own cert. Every application here already
-//     follows one signing identity per org (`cert-hanzo`, `cert-lux`,
-//     `cert-adnexus`…), so the default is that convention, not an invention.
+//   - otherwise -> the organization's own ML-DSA-65 cert, schema.SigningCertOf
+//     (`cert-hanzo-mldsa65`, `cert-lux-mldsa65`…), the same name dynamic
+//     registration gives a client.
 //
 // The caller VERIFIES the result resolves to a real cert and refuses the
 // registration otherwise. Only the create path consults this: on an existing
@@ -713,7 +713,7 @@ func resolveCert(requested, org string) string {
 		return r
 	}
 	if org = strings.TrimSpace(org); org != "" {
-		return "cert-" + org
+		return schema.SigningCertOf(org)
 	}
 	return ""
 }

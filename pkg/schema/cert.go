@@ -122,6 +122,11 @@ type Cert struct {
 	PrivateKey string `json:"-" xorm:"-" db:"-"`
 }
 
+// SigningCertOf names an organization's own ML-DSA-65 signing cert, the cert a new
+// application of that organization signs with when it states none: an application
+// declared without one and a client created by dynamic registration.
+func SigningCertOf(org string) string { return "cert-" + org + "-mldsa65" }
+
 // CertDelegation is the Scope of the one kind of signing Cert the JWKS never
 // publishes: the key delegated tokens are signed with (iam LLM.md "Delegation").
 //

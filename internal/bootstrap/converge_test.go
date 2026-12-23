@@ -126,7 +126,7 @@ func TestUpsertUser_refusesAnOwnerThatIsNotTheNameStored(t *testing.T) {
 
 // The same rule on the registration, where the organization is what resolveCert
 // derives the app's signing identity from: an org that only becomes `admin` once
-// it is stored derives `cert-admin`, the platform's own signing cert.
+// it is stored derives `cert-admin-mldsa65`, the platform's own signing cert.
 func TestUpsertApplication_refusesAnOrgThatIsNotTheNameStored(t *testing.T) {
 	app, db := boot(t)
 

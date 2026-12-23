@@ -21,9 +21,9 @@ func TestResolveCert_ANewApplicationCanAlwaysSign(t *testing.T) {
 	}{
 		{name: "explicit wins", requested: "cert-special", org: "hanzo", want: "cert-special"},
 		{name: "explicit wins with no org", requested: "cert-special", want: "cert-special"},
-		{name: "derived from the organization", org: "hanzo", want: "cert-hanzo"},
-		{name: "derived for any brand", org: "lux", want: "cert-lux"},
-		{name: "blank is not a cert", requested: "   ", org: "zoo", want: "cert-zoo"},
+		{name: "derived from the organization", org: "hanzo", want: "cert-hanzo-mldsa65"},
+		{name: "derived for any brand", org: "lux", want: "cert-lux-mldsa65"},
+		{name: "blank is not a cert", requested: "   ", org: "zoo", want: "cert-zoo-mldsa65"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := resolveCert(tc.requested, tc.org); got != tc.want {
