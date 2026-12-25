@@ -104,6 +104,10 @@ type CreateInput struct {
 	// Use Policy, off the wire for the same reason Consent is: only the code that
 	// watched the person accept may state it.
 	Terms *schema.Terms `json:"-"`
+	// PasswordHash is the digest of Password, for code that hashes before it opens
+	// the transaction Create runs in. It is off the wire: a request never states a
+	// digest.
+	PasswordHash string `json:"-"`
 	// Type and Admin are the identity CLASS — what KIND of principal this is, and
 	// whether it administers its org. They are off the wire for the same reason
 	// Consent is: a request must not be able to assert them, and here that is a
@@ -438,11 +442,14 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 	if err := u.SetTerms(in.Terms); err != nil {
 		return nil, zip.ErrBadRequest(err.Error())
 	}
-	if in.Password != "" {
-		hash, err := hashPassword(in.Password)
-		if err != nil {
+	hash := in.PasswordHash
+	if hash == "" && in.Password != "" {
+		var err error
+		if hash, err = hashPassword(in.Password); err != nil {
 			return nil, zip.ErrInternal("hash password: " + err.Error())
 		}
+	}
+	if hash != "" {
 		u.PasswordHash = hash
 		u.PasswordType = cred.TypeArgon2id
 	}

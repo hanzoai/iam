@@ -177,7 +177,11 @@ func provisionAndRespond(c *zip.Ctx, db orm.DB, owner, name, slug, display strin
 		slug: slug, display: display, personal: personal,
 	})
 	if err != nil {
-		if ft, ok := err.(*fault); ok {
+		if a := httpx.Unwritten(err); a != nil {
+			return httpx.Write(c, a)
+		}
+		var ft *fault
+		if errors.As(err, &ft) {
 			return onboardErr(c, ft.status, ft.msg)
 		}
 		return onboardErr(c, 500, "server_error")

@@ -75,16 +75,27 @@ func Refuse(c *zip.Ctx, err error) error {
 	return Err(c, err.Error())
 }
 
+// faulted is the answer to a failed store call, which keeps the failure: the
+// caller reads the answer alone, and a transaction still sees why it failed, a
+// serialization failure it runs again for among them.
+type faulted struct {
+	answer *zip.HTTPError
+	cause  error
+}
+
+func (f faulted) Error() string   { return f.answer.Error() }
+func (f faulted) Unwrap() []error { return []error{f.answer, f.cause} }
+
 // Fault is the error of a typed operation whose store call failed with err.
 func Fault(err error) error {
 	switch {
 	case Unconfirmed(err):
 		slog.Error("iam: a write was not confirmed", "err", err)
-		return &zip.HTTPError{Status: http.StatusGatewayTimeout, Code: CodeUnconfirmed, Msg: unconfirmedMsg}
+		return faulted{&zip.HTTPError{Status: http.StatusGatewayTimeout, Code: CodeUnconfirmed, Msg: unconfirmedMsg}, err}
 	case Untried(err):
 		slog.Error("iam: a write was not made", "err", err)
-		return &zip.HTTPError{Status: http.StatusServiceUnavailable, Code: untriedCode, Msg: untriedMsg}
+		return faulted{&zip.HTTPError{Status: http.StatusServiceUnavailable, Code: untriedCode, Msg: untriedMsg}, err}
 	}
 	slog.Error("iam: the store failed", "err", err)
-	return zip.ErrInternal("server_error")
+	return faulted{zip.ErrInternal("server_error"), err}
 }

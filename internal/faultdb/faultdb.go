@@ -7,6 +7,7 @@ package faultdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -27,26 +28,53 @@ type DB struct {
 
 	wkind string
 	werr  error
+	once  bool
 }
+
+// Commit is the kind FailOnce takes to refuse a commit.
+const Commit = "commit"
+
+// attempts is how often a transaction runs while it fails to serialize, as the
+// sql store runs it.
+const attempts = 5
 
 // FailWrite makes every write of a kind return err. A nil err heals the store.
 func (d *DB) FailWrite(kind string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.wkind, d.werr = kind, err
+	d.wkind, d.werr, d.once = kind, err, false
 }
 
-func (d *DB) refused(key orm.Key) error {
+// FailOnce makes the next write of a kind, or the next commit, return err, and
+// no other.
+func (d *DB) FailOnce(kind string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.werr != nil && key.Kind() == d.wkind {
-		return d.werr
+	d.wkind, d.werr, d.once = kind, err, true
+}
+
+// Waiting reports whether a FailOnce has yet to be met.
+func (d *DB) Waiting() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.once && d.werr != nil
+}
+
+func (d *DB) refused(kind string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.werr == nil || kind != d.wkind {
+		return nil
 	}
-	return nil
+	err := d.werr
+	if d.once {
+		d.werr = nil
+	}
+	return err
 }
 
 func (d *DB) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
-	if err := d.refused(key); err != nil {
+	if err := d.refused(key.Kind()); err != nil {
 		return nil, err
 	}
 	return d.DB.Put(ctx, key, src)
@@ -60,21 +88,21 @@ func (t inTx) RunInTransactionWith(_ context.Context, _ *orm.TxOptions, fn func(
 }
 
 func (d *DB) CreateIfAbsent(ctx context.Context, key orm.Key, src any) (bool, error) {
-	if err := d.refused(key); err != nil {
+	if err := d.refused(key.Kind()); err != nil {
 		return false, err
 	}
 	return d.DB.CreateIfAbsent(ctx, key, src)
 }
 
 func (t inTx) CreateIfAbsent(ctx context.Context, key orm.Key, src any) (bool, error) {
-	if err := t.of.refused(key); err != nil {
+	if err := t.of.refused(key.Kind()); err != nil {
 		return false, err
 	}
 	return t.DB.CreateIfAbsent(ctx, key, src)
 }
 
 func (t inTx) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
-	if err := t.of.refused(key); err != nil {
+	if err := t.of.refused(key.Kind()); err != nil {
 		return nil, err
 	}
 	return t.DB.Put(ctx, key, src)
@@ -100,13 +128,33 @@ func (d *DB) Query(kind string) orm.Query {
 	return query{Query: d.DB.Query(kind), db: d, kind: kind}
 }
 
-// A transaction is the same store: its reads are refused by the same rule.
+// A transaction is the same store: its reads and writes are refused by the same
+// rule.
 func (d *DB) RunInTransaction(ctx context.Context, fn func(orm.DB) error) error {
-	return d.DB.RunInTransaction(ctx, func(tx orm.DB) error { return fn(inTx{tx, d}) })
+	return again(func() error { return d.DB.RunInTransaction(ctx, d.within(fn)) })
 }
 
 func (d *DB) RunInTransactionWith(ctx context.Context, opts *orm.TxOptions, fn func(orm.DB) error) error {
-	return d.DB.RunInTransactionWith(ctx, opts, func(tx orm.DB) error { return fn(inTx{tx, d}) })
+	return again(func() error { return d.DB.RunInTransactionWith(ctx, opts, d.within(fn)) })
+}
+
+func (d *DB) within(fn func(orm.DB) error) func(orm.DB) error {
+	return func(tx orm.DB) error {
+		if err := fn(inTx{tx, d}); err != nil {
+			return err
+		}
+		return d.refused(Commit)
+	}
+}
+
+func again(run func() error) error {
+	var err error
+	for range attempts {
+		if err = run(); !errors.Is(err, orm.ErrSerializationFailure) {
+			break
+		}
+	}
+	return err
 }
 
 type inTx struct {

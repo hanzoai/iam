@@ -41,25 +41,22 @@ import (
 // who founded an org at hanzo.id or platform.hanzo.ai was then told their address
 // had no account and offered a second one.
 //
-// RETRY / PARTIAL-FAILURE convergence is backend-portable — it does NOT depend on a
-// transaction rolling back (production runs a store where each write autocommits
-// independently). The Founder stamp is the resume token: if a prior attempt created
-// the org but failed before moving the caller in, a retry recognises the org as the
-// caller's OWN (org.Founder == caller) and completes it, instead of stranding on a
-// permanent "already exists" 409. So an interrupted signup CONVERGES to one org +
-// admin + key on any backend.
+// RETRY / PARTIAL-FAILURE: the converge is one transaction, and it also works on
+// a store without transactions. The Founder stamp is the resume token: an org
+// created by an attempt that stopped before moving the caller in is recognised as
+// the caller's OWN (org.Founder == caller) and completed, instead of answering a
+// permanent "already exists" 409. So a signup converges to one org + admin + key.
 //
 // Tenant isolation: a pre-existing org is the caller's to complete iff the caller
 // already admins it OR founded it; any other pre-existing org is refused 409. A
 // caller can never join, read, or hijack another tenant's org.
 //
-// CONCURRENCY NOTE: on SQLite (the embedded/dev backend) the enclosing transaction
-// serializes racing onboards, so two identities racing one slug resolve to a single
-// winner. On a pure-autocommit backend WITHOUT a serializing transaction, closing
-// the concurrent-create window needs an atomic conditional write the ORM does not
-// yet expose at its portable DB seam (see the store escalation) — the Founder resume
-// bounds the damage (a loser can never complete the org) but a same-instant race can
-// still transiently co-admit; that residual is tracked for the store layer.
+// CONCURRENCY NOTE: the transaction serializes racing onboards, so two
+// identities racing one slug resolve to a single winner. On a store without
+// transactions, closing the concurrent-create window needs an atomic conditional
+// write the ORM does not expose at its portable DB seam: the Founder resume
+// bounds the damage (a loser can never complete the org), but a same-instant race
+// can still transiently co-admit.
 
 // claim is the caller identity plus the org it is claiming. owner/name identify the
 // caller (an IAM user's org IS its identity, so owner is the caller's current org);
@@ -99,6 +96,19 @@ type fault struct {
 
 func (f *fault) Error() string { return f.msg }
 
+// failed is a fault made of a store error, which it keeps: the transaction runs
+// again for a serialization failure, and a caller can tell a store that did not
+// answer from one that refused.
+type failed struct {
+	*fault
+	cause error
+}
+
+func (f failed) Unwrap() []error { return []error{f.fault, f.cause} }
+
+// broken is the server_error of a store call that failed with err.
+func broken(err error) error { return failed{&fault{500, "server_error"}, err} }
+
 // provision runs the idempotent converge described on the package doc above.
 func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 	// Provision, do NOT promote (defense in depth, independent of the handler's own
@@ -119,6 +129,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 
 	var out provisioned
 	err := db.RunInTransactionWith(ctx, &orm.TxOptions{MaxAttempts: 5}, func(tx orm.DB) error {
+		out = provisioned{} // a run again starts from nothing
 		// Resolve the caller by (owner, name). A user's storage id is a surrogate and
 		// the move re-keys only the Owner FIELD, so the caller is found by query — and
 		// under the target slug too: a retry whose pre-move credential is stale (the
@@ -126,7 +137,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// identity, so the replay converges instead of failing "user does not exist".
 		user, err := store.GetUserByName(ctx, tx, cl.owner, cl.name)
 		if err != nil {
-			return &fault{500, "server_error"}
+			return broken(err)
 		}
 		if user == nil {
 			if u, e := store.GetUserByName(ctx, tx, cl.slug, cl.name); e == nil {
@@ -159,7 +170,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		if cl.move && user.Owner != cl.slug {
 			n, err := store.KeysFiledIn(ctx, tx, user.Owner, user.Name)
 			if err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 			if n > 0 {
 				return &fault{409, fmt.Sprintf("the account holds %d API key(s) filed in %s; re-file them before it moves", n, user.Owner)}
@@ -177,7 +188,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// founder on create.
 		org, err := store.GetOrganizationByName(ctx, tx, cl.slug)
 		if err != nil {
-			return &fault{500, "server_error"}
+			return broken(err)
 		}
 		orgCreated := org == nil
 		if orgCreated {
@@ -198,14 +209,14 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			o.SetId("admin/" + cl.slug)
 			// Rows a removed org of this name left behind would come with it.
 			if held, err := store.OrgHeld(ctx, tx, cl.slug); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			} else if held {
 				return &fault{409, "the organization \"" + cl.slug + "\" already exists"}
 			}
 			// One account founds at most store.MaxFoundedOrgs organizations, as the
 			// membership surface holds it: each holds its name for good.
 			if over, err := store.FoundTooMany(ctx, tx, founder); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			} else if over {
 				return &fault{409, fmt.Sprintf("an account founds at most %d organizations", store.MaxFoundedOrgs)}
 			}
@@ -213,19 +224,19 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			// judged below like any org that already existed, never overwritten.
 			created, err := store.InsertOrganization(ctx, tx, o)
 			if err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 			if !created {
 				if org, err = store.GetOrganizationByName(ctx, tx, cl.slug); err != nil || org == nil {
-					return &fault{500, "server_error"}
+					return broken(err)
 				}
 				orgCreated = false
 			}
 		}
 		out.orgCreated = orgCreated
 
-		// Tenant isolation + partial-failure RESUME — backend-portable, no reliance on
-		// transaction rollback (production autocommits each write independently). A
+		// Tenant isolation + partial-failure RESUME, which holds with or without a
+		// transaction to roll back. A
 		// pre-existing org is the caller's to complete iff the caller already admins it
 		// (a moved founder's replay) OR founded it — its Founder stamp is this caller —
 		// and nobody else owns it: its roster is empty (a prior attempt did not finish)
@@ -240,19 +251,19 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			if !taken {
 				m, err := store.GetMembership(ctx, tx, holder, cl.slug)
 				if err != nil {
-					return &fault{500, "server_error"}
+					return broken(err)
 				}
 				// An org the caller founded by onboarding is theirs by membership under
 				// the identity they hold NOW. A move into it brings that identity to
 				// the org, so the seat it already holds there is the caller's own.
 				if m == nil && cl.move {
 					if m, err = store.GetMembership(ctx, tx, user.Owner+"/"+user.Name, cl.slug); err != nil {
-						return &fault{500, "server_error"}
+						return broken(err)
 					}
 				}
 				if m == nil || m.Role != store.RoleOwner {
 					if taken, err = store.HasOwner(ctx, tx, cl.slug); err != nil {
-						return &fault{500, "server_error"}
+						return broken(err)
 					}
 				}
 			}
@@ -271,7 +282,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			// moment may have moved it since, and a write of the row read above would
 			// put it back under the name it left.
 			if now, err := store.GetUserByName(ctx, tx, user.Owner, user.Name); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			} else if now == nil {
 				return &fault{409, "the account is being founded by another request"}
 			}
@@ -281,7 +292,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			user.IsAdmin = true
 			user.UpdatedTime = provisionNow()
 			if err := user.UpdateCtx(ctx); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 			// The founder of an org is its first admin, and that is a grant like
 			// any other: recorded under the org it was made in.
@@ -290,7 +301,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 				Actor: wasOwner + "/" + user.Name, Org: cl.slug, Reason: "founded " + cl.slug,
 				Request: c.RequestID, IP: c.IP,
 			}.Row(schema.ActionOrgAdmin, map[string]any{"target": holder, "from": false, "to": true})); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 		}
 		if cl.move {
@@ -305,13 +316,13 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// publishable half, never a second key and never the secret again.
 		k, err := orm.Get[schema.Key](tx, cl.slug+"/"+keys.DefaultKeyName)
 		if err != nil && !errors.Is(err, orm.ErrNotFound) {
-			return &fault{500, "server_error"}
+			return broken(err)
 		}
 		keyCreated := errors.Is(err, orm.ErrNotFound)
 		if keyCreated {
 			accessKey, secret, mErr := keys.Issue(ctx, tx, cl.slug, holder, keys.DefaultKeyName, keys.DefaultKeyLabel)
 			if mErr != nil {
-				return &fault{500, "server_error"}
+				return broken(mErr)
 			}
 			out.accessKey = accessKey
 			out.accessSecret = secret // shown once, on the mint that issues it
@@ -329,7 +340,7 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 		// home-org backfill (which would write RoleAdmin) can no longer quietly demote
 		// them. Idempotent on the (user, org) pair, so a replay adds nothing.
 		if _, err := store.EnsureMembership(ctx, tx, holder, cl.slug, store.RoleOwner); err != nil {
-			return &fault{500, "server_error"}
+			return broken(err)
 		}
 		// The move RE-KEYS the caller (user ids are "<owner>/<name>"), which strands
 		// the membership row filed under the OLD id: it names an identity that no
@@ -349,10 +360,10 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			if _, err := store.DeleteMembership(ctx, tx, cl.owner+"/"+cl.name, cl.owner); errors.Is(err, store.ErrLastOwner) {
 				return &fault{409, "the account is the last owner of " + cl.owner + "; it is not moved out"}
 			} else if err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 			if err := store.RekeyIdentity(ctx, tx, cl.owner+"/"+cl.name, cl.slug+"/"+cl.name); err != nil {
-				return &fault{500, "server_error"}
+				return broken(err)
 			}
 		}
 		out.org = cl.slug

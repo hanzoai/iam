@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hanzo.ai/iam/internal/cred"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -316,6 +318,13 @@ func signupHandler(db orm.DB) zip.Handler {
 		// The code, the seat, the account and the org founded for it are one write:
 		// whichever part fails, none of it is made, and the code and the seat serve
 		// again. A wrong code is committed, so that it counts.
+		// Hashed once, before the transaction: it takes a tenth of a second, which no
+		// row or connection is held for.
+		hash, err := cred.Hash(f.Password)
+		if err != nil {
+			slog.Error("iam: a password was not hashed", "err", err)
+			return httpx.Err(c, "server_error")
+		}
 		var created *schema.User
 		var wrong bool
 		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
@@ -368,7 +377,7 @@ func signupHandler(db orm.DB) zip.Handler {
 					RegisterSource: f.Organization + "/" + app.Name,
 					Invitation:     invitationName(invite),
 				},
-				Password: f.Password,
+				PasswordHash: hash,
 				// The answer the screen collected, recorded WITH the account. A new
 				// user therefore starts with an explicit answer instead of silence, and
 				// silence — for any account created by a path that does not ask — still
