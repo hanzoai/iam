@@ -201,3 +201,23 @@ func (t *Token) Issued() int64 {
 	}
 	return at
 }
+
+// Grants reports whether the row can still grant something at now: an access token
+// not yet expired, a refresh token not yet expired, a code not yet redeemed, or a
+// request a person is asked to approve.
+func (t *Token) Grants(now int64) bool {
+	switch {
+	case t.UserCode != "":
+		return true
+	case t.Code != "" && !t.CodeIsUsed && (t.CodeExpireIn == 0 || now <= t.CodeExpireIn):
+		return true
+	case t.RefreshTokenHash != "" && (t.RefreshExpireIn == 0 || now <= t.RefreshExpireIn):
+		return true
+	case t.AccessTokenHash != "":
+		// A code is redeemed by CodeExpireIn at the latest, and the access token
+		// lives from then.
+		from := max(t.Issued(), t.CodeExpireIn)
+		return t.ExpiresIn <= 0 || t.Issued() == 0 || now <= from+int64(t.ExpiresIn)
+	}
+	return false
+}

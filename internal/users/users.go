@@ -892,6 +892,12 @@ func (a *API) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 	// sessions), and the removal is recorded beside that, under its own org.
 	who := existing.Owner + "/" + existing.Name
 	x := Act(ctx, existing.Owner, "account removed")
+	// The account is going, so the rows that grant nothing go first, outside the
+	// transaction and in pages: a machine account holds more of them than one
+	// transaction can delete.
+	if err := store.ForgetSpent(ctx, a.db, existing.Owner, existing.Name); err != nil {
+		return nil, httpx.Fault(err)
+	}
 	err = a.db.RunInTransaction(ctx, func(tx orm.DB) error {
 		// Lock every org where this account administers in deterministic order, then
 		// re-check Last inside the transaction so concurrent removals cannot leave

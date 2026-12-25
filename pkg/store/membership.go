@@ -487,6 +487,26 @@ func ForgetCredentials(ctx context.Context, db orm.DB, owner, name string) error
 	return nil
 }
 
+// ForgetSpent removes the token rows of one account that can grant nothing, a
+// page a transaction. An account about to be removed sheds them first, so that
+// the transaction that removes it holds only the rest.
+func ForgetSpent(ctx context.Context, db orm.DB, owner, name string) error {
+	now := time.Now().Unix()
+	return Each(ctx, db, func(q orm.DB) orm.Query {
+		return q.Query("tokens").Filter("User=", owner+"/"+name)
+	}, func(tx orm.DB, page []Row[schema.Token]) error {
+		for _, row := range page {
+			if row.Val == nil || row.Val.Grants(now) {
+				continue
+			}
+			if err := tx.Delete(ctx, row.Key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // DeleteUser removes an account and everything bound to it by name: its
 // memberships, its credentials, then the row. The row goes last, so a failure part
 // way leaves an account a retry can finish rather than rows naming a removed one.

@@ -353,25 +353,6 @@ func isDelegatedGrant(row *schema.Token) bool {
 	return row != nil && strings.HasPrefix(row.Name, "dl-")
 }
 
-// grants reports whether row can still grant something at now: an access token
-// not yet expired, a refresh token not yet expired, a code not yet redeemed, or a
-// request a person is asked to approve.
-func grants(row *schema.Token, now int64) bool {
-	switch {
-	case row.UserCode != "":
-		return true
-	case row.Code != "" && !row.CodeIsUsed && (row.CodeExpireIn == 0 || now <= row.CodeExpireIn):
-		return true
-	case row.RefreshTokenHash != "" && (row.RefreshExpireIn == 0 || now <= row.RefreshExpireIn):
-		return true
-	case row.AccessTokenHash != "":
-		// A code is redeemed by CodeExpireIn at the latest, and the access token
-		// lives from then.
-		from := max(row.Issued(), row.CodeExpireIn)
-		return row.ExpiresIn <= 0 || row.Issued() == 0 || now <= from+int64(row.ExpiresIn)
-	}
-	return false
-}
 
 // revokeRows deletes every row query matches that can still grant something and
 // that wanted accepts, and the whole refresh family of one already rotated. A
@@ -383,7 +364,7 @@ func revokeRows(ctx context.Context, db orm.DB, query func(orm.DB) orm.Query, wa
 		families := map[string]bool{}
 		for _, row := range page {
 			if t := row.Val; t != nil {
-				if isDelegatedGrant(t) || !grants(t, now) {
+				if isDelegatedGrant(t) || !t.Grants(now) {
 					continue
 				}
 				if yes, err := wanted(tx, t); err != nil {

@@ -569,6 +569,10 @@ change (`store.PastVoid`), so what the person does next holds.
 rows without saying so. A sign-out deletes what can still grant and skips what
 cannot; `tokens.user` and `sessions.name` are indexed, and are built
 `CONCURRENTLY` before a release that needs them.
+Nothing purges token rows: a row that can grant nothing stays until a sign-out
+of an account reads past it. Only removing an account deletes its rows, the ones
+that grant nothing first (`store.ForgetSpent`, a page a transaction) and the
+rest in the transaction that removes it.
 
 **Cloud must ask the row too.** cloud verifies IAM JWTs offline and caches the
 result per token until `exp` (`middleware_identity.go` validatedPrincipal,
