@@ -18,6 +18,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -124,7 +125,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	logs, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{AuditLogs: logs, Total: len(logs)}, nil
 }
@@ -155,7 +156,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.AuditLog, erro
 	case err == nil:
 		return nil, zip.ErrConflict("audit log already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	log := orm.New[schema.AuditLog](h.db)
@@ -169,7 +170,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.AuditLog, erro
 	log.SetId(key(in.Owner, in.Name))
 
 	if err := log.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return log, nil
 }
@@ -196,7 +197,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.AuditLog, erro
 	}
 	apply(log, in)
 	if err := log.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return log, nil
 }
@@ -215,7 +216,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, err
 	}
 	if err := log.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -244,5 +245,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("audit log not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

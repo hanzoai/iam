@@ -81,7 +81,7 @@ func (h *Handler) Send(ctx context.Context, in *SendInput) (*SendOutput, error) 
 		return nil, &zip.HTTPError{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable", Msg: "the sign-in could not be checked; try again"}
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	inv, err := orm.Get[schema.Invitation](h.db, key(in.Owner, in.Name))
 	if err != nil {
@@ -104,7 +104,7 @@ func (h *Handler) Send(ctx context.Context, in *SendInput) (*SendOutput, error) 
 	}
 	org, err := store.GetOrganizationByName(ctx, h.db, inv.Owner)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if org == nil {
 		return nil, zip.ErrNotFound("organization not found")
@@ -115,7 +115,7 @@ func (h *Handler) Send(ctx context.Context, in *SendInput) (*SendOutput, error) 
 	case errors.Is(err, errTooSoon), errors.Is(err, errOrgPace), errors.Is(err, store.ErrMailbox), errors.Is(err, store.ErrMailboxOrg):
 		return nil, zip.Errorf(429, "%s", err.Error())
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	link := strings.TrimRight(claims.Issuer, "/") + PathJoin + "?" + url.Values{

@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 
 	"hanzo.ai/orm"
@@ -131,7 +132,7 @@ func listWebauthnCredentials(db orm.DB) zip.TypedHandler[listWebauthnCredentials
 		rows, err := orm.TypedQuery[schema.WebauthnCredential](db).
 			Filter("User=", user).Order("-CreatedTime").GetAll(ctx)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &listWebauthnCredentialsOut{WebauthnCredentials: rows}, nil
 	}
@@ -146,7 +147,7 @@ func getWebauthnCredential(db orm.DB) zip.TypedHandler[webauthnCredentialKey, we
 			return nil, zip.ErrNotFound("webauthn credential not found: " + webauthnCredentialId(in.Owner, in.Name))
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &webauthnCredentialResult{WebauthnCredential: c}, nil
 	}
@@ -175,7 +176,7 @@ func addWebauthnCredential(db orm.DB) zip.TypedHandler[schema.WebauthnCredential
 		c.Model = model
 		c.SetId(webauthnCredentialId(in.Owner, in.Name))
 		if err := c.CreateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &webauthnCredentialResult{WebauthnCredential: c}, nil
 	}
@@ -199,7 +200,7 @@ func updateWebauthnCredential(db orm.DB) zip.TypedHandler[schema.WebauthnCredent
 			return &webauthnCredentialMutationResult{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		// The stored row names whose device this is. Overwriting it is a write to that
 		// account, whoever the body now names.
@@ -213,7 +214,7 @@ func updateWebauthnCredential(db orm.DB) zip.TypedHandler[schema.WebauthnCredent
 		*c = *in
 		c.Model = model
 		if err := c.UpdateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &webauthnCredentialMutationResult{Affected: true, WebauthnCredential: c}, nil
 	}
@@ -231,7 +232,7 @@ func deleteWebauthnCredential(db orm.DB) zip.TypedHandler[webauthnCredentialKey,
 			return &webauthnCredentialMutationResult{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		// Removing a person's passkey is a write to their account, asked of the person
 		// the stored row names, the way filing one is.
@@ -243,17 +244,17 @@ func deleteWebauthnCredential(db orm.DB) zip.TypedHandler[webauthnCredentialKey,
 		if uOwner, uName, ok := strings.Cut(c.User, "/"); ok && uOwner != "" && uName != "" {
 			u, err := store.GetUserByName(ctx, db, uOwner, uName)
 			if err != nil {
-				return nil, zip.ErrInternal(err.Error())
+				return nil, httpx.Fault(err)
 			}
 			if u != nil {
 				org, err := store.GetOrganizationByName(ctx, db, u.Owner)
 				if err != nil {
-					return nil, zip.ErrInternal(err.Error())
+					return nil, httpx.Fault(err)
 				}
 				if factor.Mandatory(org, u) {
 					n, err := factor.PasskeyCount(ctx, db, u)
 					if err != nil {
-						return nil, zip.ErrInternal(err.Error())
+						return nil, httpx.Fault(err)
 					}
 					if !factor.CanRemovePasskey(org, u, n-1) {
 						return nil, zip.ErrConflict("two-factor authentication is required by your organization; add another factor before removing your last passkey")
@@ -262,7 +263,7 @@ func deleteWebauthnCredential(db orm.DB) zip.TypedHandler[webauthnCredentialKey,
 			}
 		}
 		if err := c.DeleteCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &webauthnCredentialMutationResult{Affected: true}, nil
 	}

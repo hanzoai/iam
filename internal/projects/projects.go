@@ -16,6 +16,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -120,7 +121,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	rows, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{Projects: rows, Total: len(rows)}, nil
 }
@@ -148,7 +149,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Project, error
 	case err == nil:
 		return nil, zip.ErrConflict("project already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	p := orm.New[schema.Project](h.db)
@@ -162,7 +163,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Project, error
 	p.SetId(key(in.Owner, in.Name))
 
 	if err := p.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return p, nil
 }
@@ -179,7 +180,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.Project, error
 	}
 	apply(p, in)
 	if err := p.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return p, nil
 }
@@ -196,7 +197,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := p.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -206,5 +207,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("project not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

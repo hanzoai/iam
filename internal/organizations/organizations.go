@@ -19,6 +19,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -170,7 +171,7 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	case errors.Is(err, orm.ErrNotFound):
 		// free to create
 	default:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	// Accounts, memberships, keys, invitations and the rest name their org by name,
 	// and nothing checks that the org exists, so rows a removed org of this name
@@ -178,7 +179,7 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	// gone.
 	switch held, err := store.OrgHeld(ctx, h.DB, org.Name); {
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	case held:
 		// The same answer a standing org draws: whether a name was ever used is not
 		// the caller's to learn.
@@ -202,7 +203,7 @@ func (h *OrganizationAPI) Create(ctx context.Context, in *CreateOrganizationInpu
 	// The lookup above answers the common case; this insert is what decides.
 	created, err := store.InsertOrganization(ctx, h.DB, entity)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if !created {
 		return nil, zip.ErrConflict("organization already exists")
@@ -221,7 +222,7 @@ func (h *OrganizationAPI) Get(ctx context.Context, in *GetOrganizationInput) (*s
 		return nil, zip.ErrNotFound("organization not found")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return org.Mask(), nil
 }
@@ -244,7 +245,7 @@ func (h *OrganizationAPI) Update(ctx context.Context, in *UpdateOrganizationInpu
 		return nil, zip.ErrNotFound("organization not found")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	model := existing.Model // orm key + pre-update snapshot for the diff hooks
@@ -256,7 +257,7 @@ func (h *OrganizationAPI) Update(ctx context.Context, in *UpdateOrganizationInpu
 		existing.CreatedTime = created
 	}
 	if err := existing.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return existing.Mask(), nil
 }
@@ -288,11 +289,11 @@ func (h *OrganizationAPI) SetAvatar(ctx context.Context, in *SetAvatarInput) (*s
 		return nil, zip.ErrNotFound("organization not found")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	org.Avatar, org.Emoji = mark.Avatar, mark.Emoji
 	if err := org.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return org.Mask(), nil
 }
@@ -320,7 +321,7 @@ func (h *OrganizationAPI) SetProfile(ctx context.Context, in *SetProfileInput) (
 		return nil, zip.ErrNotFound("organization not found")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if in.DisplayName != nil {
 		display, err := schema.OrgDisplayName(*in.DisplayName)
@@ -336,7 +337,7 @@ func (h *OrganizationAPI) SetProfile(ctx context.Context, in *SetProfileInput) (
 		org.Favicon = *in.Favicon
 	}
 	if err := org.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return org.Mask(), nil
 }
@@ -358,7 +359,7 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 		return nil, zip.ErrNotFound("organization not found")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	// A reserved org and one the seed declares hold the platform's own people,
 	// keys and applications, and the seed restores only the org row. The org's own
@@ -370,7 +371,7 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 	// with them filed under it. They are moved or deleted first.
 	switch accounts, err := store.OrgAccounts(ctx, h.DB, existing.Name); {
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	case len(accounts) > 0:
 		return nil, zip.ErrConflict(fmt.Sprintf("the organization still holds %d accounts; move or delete them first", len(accounts)))
 	}
@@ -378,7 +379,7 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 	// restore that application pointing at whoever takes the name next.
 	switch apps, err := store.PlatformAppsServing(ctx, h.DB, existing.Name); {
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	case len(apps) > 0:
 		return nil, zip.ErrConflict(fmt.Sprintf("the platform application %s/%s serves this organization; a SuperAdmin re-points it first", apps[0].Owner, apps[0].Name))
 	}
@@ -390,7 +391,7 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 		if errors.Is(err, schema.ErrScopeName) || errors.Is(err, schema.ErrUnconfined) {
 			return nil, zip.ErrConflict(err.Error())
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	// An org that was founded, or that anything is keyed by, leaves a tombstone:
 	// its name is never free again, not even between these writes. One that was
@@ -401,18 +402,18 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 	// org in place for a retry.
 	left, err := store.OrgRemains(ctx, h.DB, existing.Name)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if existing.Founder != "" || len(left) > 0 {
 		if err := store.BuryOrg(ctx, h.DB, existing); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 	}
 	if err := store.ForgetOrg(ctx, h.DB, existing.Name); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if err := existing.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOrganizationOutput{Affected: true}, nil
 }
@@ -442,7 +443,7 @@ func (h *OrganizationAPI) Tombstone(ctx context.Context, in *ReleaseInput) (*sch
 		return nil, zip.ErrNotFound("no deleted organization holds that name")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return dead, nil
 }
@@ -464,16 +465,16 @@ func (h *OrganizationAPI) Release(ctx context.Context, in *ReleaseInput) (*Relea
 		return nil, zip.ErrNotFound("no deleted organization holds that name")
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	switch left, err := store.OrgRemains(ctx, h.DB, in.Name); {
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	case len(left) > 0:
 		return nil, zip.ErrConflict("still keyed by this name: " + strings.Join(left, ", "))
 	}
 	if err := dead.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ReleaseOutput{Released: true}, nil
 }

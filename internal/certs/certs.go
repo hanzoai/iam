@@ -20,6 +20,7 @@ import (
 
 	policy "hanzo.ai/authz"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
@@ -92,7 +93,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	certs, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	out := make([]*schema.Cert, len(certs))
 	for i, c := range certs {
@@ -196,7 +197,7 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	if policy.IsSigningOwner(in.Owner) {
 		taken, err := store.TenantKidTaken(ctx, h.db, in.Name)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if taken {
 			return nil, zip.ErrConflict("that name is an organization's tenant cert's; choose another")
@@ -206,7 +207,7 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	case err == nil:
 		return nil, zip.ErrConflict("cert already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	// orm.New binds the store and applies defaults; overlay the decoded row,
@@ -224,7 +225,7 @@ func (h *Handler) Create(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 	cert.SetId(key(in.Owner, in.Name))
 
 	if err := cert.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return cert, nil
 }
@@ -269,7 +270,7 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 			cert.DisplayName = in.DisplayName
 		}
 		if err := cert.UpdateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return cert.Mask(), nil
 	}
@@ -309,7 +310,7 @@ func (h *Handler) Update(ctx context.Context, in *schema.Cert) (*schema.Cert, er
 		}
 	}
 	if err := cert.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return cert, nil
 }
@@ -325,7 +326,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := cert.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	// A tenant cert's key goes with its row. With no Vault installed there is no
 	// key to forget.
@@ -342,5 +343,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("cert not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

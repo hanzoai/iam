@@ -171,7 +171,7 @@ func AuthorizeCert(ctx context.Context, db orm.DB, newCert, oldCert string) erro
 	}
 	cert, err := store.GetSigningCert(ctx, db, newCert)
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	if cert == nil {
 		return nil // names no trusted signing cert — references no platform material

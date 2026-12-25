@@ -19,6 +19,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
@@ -136,7 +137,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	invitations, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{Invitations: invitations, Total: len(invitations)}, nil
 }
@@ -257,7 +258,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Invitation, er
 	case err == nil:
 		return nil, zip.ErrConflict("invitation already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	invitation := orm.New[schema.Invitation](h.db)
@@ -278,7 +279,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Invitation, er
 	invitation.SetId(key(in.Owner, in.Name))
 
 	if err := h.written(ctx, invitation, trail, func(i *schema.Invitation) error { return i.CreateCtx(ctx) }); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return invitation, nil
 }
@@ -325,7 +326,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.Invitation, er
 	apply(invitation, in)
 	invitation.Generated = generated
 	if err := h.written(ctx, invitation, trail, func(i *schema.Invitation) error { return i.UpdateCtx(ctx) }); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return invitation, nil
 }
@@ -341,7 +342,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := invitation.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -351,7 +352,7 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("invitation not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }
 
 // codeAlphabet is 32 letters and digits with none that read alike (no 0/O, 1/I),

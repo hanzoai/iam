@@ -18,6 +18,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -87,7 +88,7 @@ func (h *Handlers) List(ctx context.Context, in *ListRequest) (*ListResponse, er
 		Order("-CreatedTime").
 		GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListResponse{Permissions: items}, nil
 }
@@ -103,7 +104,7 @@ func (h *Handlers) Get(ctx context.Context, in *Ref) (*schema.Permission, error)
 		if errors.Is(err, orm.ErrNotFound) {
 			return nil, zip.ErrNotFound("permission not found")
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return p, nil
 }
@@ -125,12 +126,12 @@ func (h *Handlers) Add(ctx context.Context, in *schema.Permission) (*schema.Perm
 	if _, err := orm.Get[schema.Permission](h.db, id); err == nil {
 		return nil, zip.ErrConflict("permission already exists")
 	} else if !errors.Is(err, orm.ErrNotFound) {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	in.Init(h.db)
 	in.SetId(id)
 	if err := in.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return in, nil
 }
@@ -152,13 +153,13 @@ func (h *Handlers) Update(ctx context.Context, in *schema.Permission) (*schema.P
 		if errors.Is(err, orm.ErrNotFound) {
 			return nil, zip.ErrNotFound("permission not found")
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	in.Init(h.db)
 	in.SetKey(existing.Key())
 	in.CreatedAt = existing.CreatedAt
 	if err := in.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return in, nil
 }
@@ -174,10 +175,10 @@ func (h *Handlers) Delete(ctx context.Context, in *Ref) (*DeleteResponse, error)
 		if errors.Is(err, orm.ErrNotFound) {
 			return nil, zip.ErrNotFound("permission not found")
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if err := existing.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteResponse{Deleted: true}, nil
 }

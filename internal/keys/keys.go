@@ -108,11 +108,11 @@ func list(db orm.DB) zip.TypedHandler[ListRequest, ListResponse] {
 		}
 		items, err := q.Order("-CreatedTime").GetAll(ctx)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		seen, err := store.Sightings(ctx, db, owner)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		out := &ListResponse{Keys: make([]schema.Key, 0, len(items))}
 		for _, k := range items {
@@ -139,7 +139,7 @@ func get(db orm.DB) zip.TypedHandler[Ref, schema.Key] {
 			return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return k.Mask(), nil
 	}
@@ -259,7 +259,7 @@ func update(db orm.DB) zip.TypedHandler[schema.Key, schema.Key] {
 			return nil, err
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return out, nil
 	}
@@ -272,7 +272,7 @@ func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
 		return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if k.State == schema.KeyStateRevoked {
 		return nil, zip.ErrConflict("a revoked key is final; create a new key instead")
@@ -328,7 +328,7 @@ func edit(ctx context.Context, db orm.DB, in *schema.Key) (*schema.Key, error) {
 		}
 	}
 	if err := k.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if !wasRevoked && isRevoking {
 		if p, ok := principal.From(ctx); ok && p != nil {
@@ -370,7 +370,7 @@ func revoke(db orm.DB) zip.TypedHandler[RevokeRequest, schema.Key] {
 			return nil, err
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return out, nil
 	}
@@ -383,7 +383,7 @@ func revokeTx(ctx context.Context, db orm.DB, in *RevokeRequest) (*schema.Key, e
 		return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
 	}
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	// Monotonic terminal state: an already-revoked key keeps its first
 	// authoritative revoker, revoke time, and policy fields untouched.
@@ -400,7 +400,7 @@ func revokeTx(ctx context.Context, db orm.DB, in *RevokeRequest) (*schema.Key, e
 	k.RevokeTime = now
 	k.UpdatedTime = now
 	if err := k.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if p, ok := principal.From(ctx); ok && p != nil {
 		store.Record(ctx, db, &schema.AuditLog{
@@ -443,11 +443,11 @@ func del(db orm.DB) zip.TypedHandler[Ref, DeleteResponse] {
 			return nil, zip.ErrNotFound("key not found: " + id(in.Owner, in.Name))
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		keyName := k.Name
 		if err := k.DeleteCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if p, ok := principal.From(ctx); ok && p != nil {
 			store.Record(ctx, db, &schema.AuditLog{
@@ -577,7 +577,7 @@ func application(ctx context.Context, db orm.DB, owner, ref string) error {
 		app, err = store.GetApplicationNamed(ctx, db, ref)
 	}
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	if app == nil || app.Organization != owner {
 		return zip.ErrForbidden("a key names an application of its own organization only")
@@ -618,7 +618,7 @@ func holdable(ctx context.Context, db orm.DB, owner, user, scope string) error {
 	}
 	member, err := store.MemberKey(ctx, db, user, owner)
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	if !member {
 		return zip.ErrBadRequest("key user must be a member of the key's owner")

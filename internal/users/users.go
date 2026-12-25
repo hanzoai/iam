@@ -493,7 +493,7 @@ func (a *API) Get(ctx context.Context, in *Lookup) (*schema.User, error) {
 	case err == store.ErrEmailAmbiguous:
 		return nil, zip.ErrConflict(err.Error())
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	case u == nil:
 		return nil, zip.ErrNotFound("user " + in.Owner + "/" + firstOf(name, email) + " not found")
 	}
@@ -561,7 +561,7 @@ func (a *API) List(ctx context.Context, in *ListInput) (*ListOutput, error) {
 	}
 	total, err := narrow().Count(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	q := narrow().Order("Name")
@@ -573,7 +573,7 @@ func (a *API) List(ctx context.Context, in *ListInput) (*ListOutput, error) {
 	}
 	list, err := q.GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	for i, u := range list {
 		list[i] = u.Mask()
@@ -607,7 +607,7 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 
 	existing, err := a.lookup(ctx, owner, name)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if existing == nil {
 		return nil, zip.ErrNotFound("user " + owner + "/" + name + " not found")
@@ -805,7 +805,7 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if errors.As(err, &he) {
 			return nil, err
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	u.Init(a.db)
 	if moved && !admin {
@@ -827,7 +827,7 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 func (a *API) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 	existing, err := a.lookup(ctx, in.Owner, in.Name)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if existing == nil {
 		return nil, zip.ErrNotFound("user " + in.Owner + "/" + in.Name + " not found")
@@ -912,7 +912,7 @@ func (a *API) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		if errors.As(err, &he) {
 			return nil, err
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -1070,7 +1070,7 @@ func sudoSignupApp(ctx context.Context, db orm.DB, owner, fallback, asked string
 	}
 	app, err := store.GetApplicationNamed(ctx, db, asked)
 	if err != nil {
-		return "", zip.ErrInternal(err.Error())
+		return "", httpx.Fault(err)
 	}
 	if app == nil || policy.IsReservedOrg(app.Organization) {
 		return "", zip.ErrBadRequest("signupApplication must name an existing tenant application")

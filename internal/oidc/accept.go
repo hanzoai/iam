@@ -96,11 +96,11 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 		since := nowFunc().Add(-acceptWindow)
 		refused, err := store.Recorded(ctx, db, schema.ActionInviteRefused, since, "User", userID)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		sent, err := store.Recorded(ctx, db, schema.ActionInviteCodeSent, since, "User", userID)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if refused+sent >= acceptLimit {
 			return httpx.Bad(429, "too many attempts to join an organization; try again in an hour", ""), nil
@@ -116,7 +116,7 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 				RequestUri:   PathInvitationsAccept,
 				StatusCode:   400,
 			}); err != nil {
-				return nil, zip.ErrInternal(err.Error())
+				return nil, httpx.Fault(err)
 			}
 			return httpx.Bad(400, msg, ""), nil
 		}
@@ -126,7 +126,7 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 		}
 		standing, err := store.GetOrganizationByName(ctx, db, org)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if standing == nil {
 			return refuse(unusable)
@@ -135,14 +135,14 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 			return httpx.Good(joined{Org: org, Joined: true}), nil
 		}
 		if m, err := store.GetMembership(ctx, db, userID, org); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		} else if m != nil {
 			return httpx.Good(joined{Org: org, Joined: true}), nil
 		}
 
 		inv, err := invitationByCode(ctx, db, org, code)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if inv == nil || inv.Phone != "" || inv.Username != "" {
 			return refuse(unusable)
@@ -159,7 +159,7 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 			}
 			ok, err := otp.ConsumeFor(ctx, db, otp.PurposeJoin, user, user.Email, strings.TrimSpace(in.EmailCode), nowFunc())
 			if err != nil {
-				return nil, zip.ErrInternal(err.Error())
+				return nil, httpx.Fault(err)
 			}
 			if !ok {
 				return refuse("that code is incorrect or has expired")
@@ -169,7 +169,7 @@ func acceptInvitation(db orm.DB) zip.TypedHandler[acceptBody, httpx.Answer] {
 		f := &signupForm{Organization: org, Invitation: code, Email: user.Email, Username: user.Name}
 		admitted, err := join(ctx, db, inv, f, user)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if !admitted {
 			return refuse(unusable)
@@ -204,14 +204,14 @@ func acceptCaller(ctx context.Context, db orm.DB, in *acceptBody) (*schema.User,
 			return nil, "", Unavailable(), nil
 		}
 		if err != nil {
-			return nil, "", nil, zip.ErrInternal(err.Error())
+			return nil, "", nil, httpx.Fault(err)
 		}
 		u, err := store.GetUserBySubject(ctx, db, claims.Subject)
 		if err = Unanswered("subject", err); IsUnanswered(err) {
 			return nil, "", Unavailable(), nil
 		}
 		if err != nil {
-			return nil, "", nil, zip.ErrInternal(err.Error())
+			return nil, "", nil, httpx.Fault(err)
 		}
 		if u == nil {
 			return nil, "", signIn, nil
@@ -238,7 +238,7 @@ func acceptCaller(ctx context.Context, db orm.DB, in *acceptBody) (*schema.User,
 		return nil, "", Unavailable(), nil
 	}
 	if err != nil {
-		return nil, "", nil, zip.ErrInternal(err.Error())
+		return nil, "", nil, httpx.Fault(err)
 	}
 	if user == nil || user.IsForbidden || user.IsDeleted {
 		return nil, "", signIn, nil
@@ -298,7 +298,7 @@ func joinCode(ctx context.Context, db orm.DB, user *schema.User, standing *schem
 	case errors.Is(err, store.ErrMailbox), errors.Is(err, store.ErrMailboxOrg):
 		return httpx.Bad(429, err.Error(), ""), nil
 	case err != nil:
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	switch err := otp.IssueJoin(ctx, db, sender, org, user, nowFunc()); {
 	case errors.Is(err, otp.ErrTooSoon):

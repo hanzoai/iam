@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 
 	"hanzo.ai/orm"
@@ -146,7 +147,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	teams, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{Teams: teams, Total: len(teams)}, nil
 }
@@ -191,7 +192,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Team, error) {
 	case err == nil:
 		return nil, zip.ErrConflict("team already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	team := orm.New[schema.Team](h.db)
@@ -205,7 +206,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Team, error) {
 	team.SetId(key(owner, in.Name))
 
 	if err := team.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return team, nil
 }
@@ -232,7 +233,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.Team, error) {
 	}
 	apply(team, in)
 	if err := team.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return team, nil
 }
@@ -252,7 +253,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := team.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -275,5 +276,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("team not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

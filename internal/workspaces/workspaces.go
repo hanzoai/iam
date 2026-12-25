@@ -17,6 +17,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -120,7 +121,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	rows, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{Workspaces: rows, Total: len(rows)}, nil
 }
@@ -148,7 +149,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Workspace, err
 	case err == nil:
 		return nil, zip.ErrConflict("workspace already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	w := orm.New[schema.Workspace](h.db)
@@ -162,7 +163,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Workspace, err
 	w.SetId(key(in.Owner, in.Name))
 
 	if err := w.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return w, nil
 }
@@ -179,7 +180,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.Workspace, err
 	}
 	apply(w, in)
 	if err := w.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return w, nil
 }
@@ -195,7 +196,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := w.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -205,5 +206,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("workspace not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

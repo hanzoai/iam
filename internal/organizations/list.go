@@ -212,7 +212,7 @@ func (h *OrganizationAPI) page(ctx context.Context, p *principal.Principal, q st
 		Filter("Owner=", policy.AdminOrg).
 		Order("-CreatedTime").Offset(at).Limit(scanLimit).GetAll(ctx)
 	if err != nil {
-		return nil, "", zip.ErrInternal(err.Error())
+		return nil, "", httpx.Fault(err)
 	}
 	out := make([]*schema.Organization, 0, n)
 	for read, org := range found {

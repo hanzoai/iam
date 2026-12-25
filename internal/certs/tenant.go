@@ -20,6 +20,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -73,7 +74,7 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	}
 	taken, err := store.PlatformKidTaken(ctx, h.db, in.Name)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if taken {
 		return nil, zip.ErrConflict("that name is a platform signing cert's; choose another")
@@ -82,11 +83,11 @@ func (h *Handler) createTenant(ctx context.Context, in *schema.Cert) (*schema.Ce
 	case err == nil:
 		return nil, zip.ErrConflict("cert already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	if n, err := store.CountTenantCerts(ctx, h.db, in.Owner); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	} else if n >= maxTenantCerts {
 		return nil, zip.ErrConflict("an organization holds at most 5 tenant certs; delete one first")
 	}

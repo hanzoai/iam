@@ -11,6 +11,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -81,7 +82,7 @@ func Last(ctx context.Context, db orm.DB, org, owner, name string) error {
 		admins, err = store.Admins(ctx, db, org)
 	}
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	counted, others := false, false
 	for _, id := range admins {
@@ -104,7 +105,7 @@ func Last(ctx context.Context, db orm.DB, org, owner, name string) error {
 func keepsAnAdmin(ctx context.Context, db orm.DB, owner, name string) error {
 	rows, err := store.MembershipsByUser(ctx, db, owner+"/"+name)
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	for _, m := range rows {
 		if m == nil || m.Org == owner || m.Workspace != "" || m.Project != "" ||

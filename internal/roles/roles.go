@@ -16,6 +16,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -112,7 +113,7 @@ func (h *Handler) List(ctx context.Context, in *ListInput) (*ListOutput, error) 
 	}
 	roles, err := q.Order("-createdTime").GetAll(ctx)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &ListOutput{Roles: roles, Total: len(roles)}, nil
 }
@@ -147,7 +148,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Role, error) {
 	case err == nil:
 		return nil, zip.ErrConflict("role already exists")
 	case !errors.Is(err, orm.ErrNotFound):
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 
 	role := orm.New[schema.Role](h.db)
@@ -161,7 +162,7 @@ func (h *Handler) Create(ctx context.Context, in *Input) (*schema.Role, error) {
 	role.SetId(key(in.Owner, in.Name))
 
 	if err := role.CreateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return role, nil
 }
@@ -184,7 +185,7 @@ func (h *Handler) Update(ctx context.Context, in *Input) (*schema.Role, error) {
 	}
 	apply(role, in)
 	if err := role.UpdateCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return role, nil
 }
@@ -200,7 +201,7 @@ func (h *Handler) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		return nil, mapErr(err)
 	}
 	if err := role.DeleteCtx(ctx); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return &DeleteOutput{Deleted: true}, nil
 }
@@ -210,5 +211,5 @@ func mapErr(err error) error {
 	if errors.Is(err, orm.ErrNotFound) {
 		return zip.ErrNotFound("role not found")
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }

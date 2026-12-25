@@ -21,6 +21,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -101,7 +102,7 @@ func listProviders(db orm.DB) zip.TypedHandler[listProvidersIn, listProvidersOut
 		}
 		rows, err := q.Order("-CreatedTime").GetAll(ctx)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		for i, p := range rows {
 			rows[i] = p.Mask() // never emit clientSecret in a list response
@@ -119,7 +120,7 @@ func getProvider(db orm.DB) zip.TypedHandler[providerKey, providerResult] {
 			return nil, zip.ErrNotFound("provider not found: " + providerId(in.Owner, in.Name))
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &providerResult{Provider: p.Mask()}, nil
 	}
@@ -152,7 +153,7 @@ func addProvider(db orm.DB) zip.TypedHandler[schema.Provider, providerResult] {
 		p.Model = model
 		p.SetId(providerId(in.Owner, in.Name))
 		if err := p.CreateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		store.InvalidateProvider(ctx, db, p.Owner, p.Name)
 		return &providerResult{Provider: p.Mask()}, nil
@@ -175,7 +176,7 @@ func updateProvider(db orm.DB) zip.TypedHandler[schema.Provider, mutationResult]
 			return &mutationResult{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		// The cert is authorized against the value being REPLACED, so an editor that
 		// reads a provider and saves it back re-sends the cert it read and is
@@ -190,7 +191,7 @@ func updateProvider(db orm.DB) zip.TypedHandler[schema.Provider, mutationResult]
 		*p = *in
 		p.Model = model
 		if err := p.UpdateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		store.InvalidateProvider(ctx, db, p.Owner, p.Name)
 		return &mutationResult{Affected: true, Provider: p.Mask()}, nil
@@ -209,10 +210,10 @@ func deleteProvider(db orm.DB) zip.TypedHandler[providerKey, mutationResult] {
 			return &mutationResult{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if err := p.DeleteCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		store.InvalidateProvider(ctx, db, p.Owner, p.Name)
 		return &mutationResult{Affected: true}, nil

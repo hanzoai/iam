@@ -22,6 +22,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -106,7 +107,7 @@ func listTokens(db orm.DB) zip.TypedHandler[listTokensIn, listTokensOut] {
 		}
 		rows, err := q.Order("-CreatedTime").GetAll(ctx)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &listTokensOut{Tokens: rows}, nil
 	}
@@ -121,7 +122,7 @@ func getToken(db orm.DB) zip.TypedHandler[tokenKey, tokenResult] {
 			return nil, zip.ErrNotFound("token not found: " + tokenId(in.Owner, in.Name))
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &tokenResult{Token: t}, nil
 	}
@@ -160,7 +161,7 @@ func addToken(db orm.DB) zip.TypedHandler[schema.Token, tokenResult] {
 		t.Minter = ""
 		t.SetId(tokenId(in.Owner, in.Name))
 		if err := t.CreateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &tokenResult{Token: t}, nil
 	}
@@ -183,7 +184,7 @@ func updateToken(db orm.DB) zip.TypedHandler[schema.Token, tokenMutation] {
 			return &tokenMutation{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		// The stored row names whose token this is. Overwriting it is a write to that
 		// subject, whoever the body now names.
@@ -208,7 +209,7 @@ func updateToken(db orm.DB) zip.TypedHandler[schema.Token, tokenMutation] {
 		t.Code, t.UserCode = storedCode, storedUserCode
 		t.Minter = storedMinter
 		if err := t.UpdateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &tokenMutation{Affected: true, Token: t}, nil
 	}
@@ -226,7 +227,7 @@ func deleteToken(db orm.DB) zip.TypedHandler[tokenKey, tokenMutation] {
 			return &tokenMutation{Affected: false}, nil
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		// Revoking a token is a write to the subject the stored row names, asked the
 		// way recording one is.
@@ -234,7 +235,7 @@ func deleteToken(db orm.DB) zip.TypedHandler[tokenKey, tokenMutation] {
 			return nil, err
 		}
 		if err := t.DeleteCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return &tokenMutation{Affected: true}, nil
 	}

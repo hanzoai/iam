@@ -19,6 +19,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -163,7 +164,7 @@ func ensureClientIdUnique(ctx context.Context, db orm.DB, clientId, owner, name 
 	}
 	existing, err := store.ListApplicationsByClientId(ctx, db, clientId)
 	if err != nil {
-		return zip.ErrInternal(err.Error())
+		return httpx.Fault(err)
 	}
 	for _, a := range existing {
 		if a.Owner != owner || a.Name != name {
@@ -248,7 +249,7 @@ func listApplications(db orm.DB) zip.TypedHandler[ApplicationQuery, ApplicationL
 			Order("-CreatedTime").
 			GetAll(ctx)
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		for i, app := range apps {
 			apps[i] = app.Mask() // never emit clientSecret in a list response
@@ -270,7 +271,7 @@ func getApplication(db orm.DB) zip.TypedHandler[ApplicationRef, schema.Applicati
 			return nil, zip.ErrNotFound("application not found: " + id)
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		return app.Mask(), nil
 	}
@@ -319,7 +320,7 @@ func Create(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 		if _, err := orm.Get[schema.Application](db, id); err == nil {
 			return nil, zip.ErrConflict("application already exists: " + id)
 		} else if !errors.Is(err, orm.ErrNotFound) {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 
 		// Global uniqueness: clientId is the mint/Basic-auth resolution key, so it must
@@ -330,7 +331,7 @@ func Create(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 		// And the name: an account records the application that registered it by name
 		// alone (see store.NameHeldElsewhere).
 		if held, err := store.NameHeldElsewhere(ctx, db, in.Owner, in.Name); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		} else if held {
 			return nil, zip.ErrConflict("application name already in use: " + in.Name)
 		}
@@ -383,7 +384,7 @@ func Update(db orm.DB) zip.TypedHandler[schema.Application, schema.Application] 
 			return nil, zip.ErrNotFound("application not found: " + id)
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if err := authz.AuthorizeCert(ctx, db, in.Cert, existing.Cert); err != nil {
 			return nil, err
@@ -469,7 +470,7 @@ func written(err error) error {
 	if errors.Is(err, schema.ErrUnconfined) || errors.Is(err, schema.ErrScopeName) {
 		return zip.ErrBadRequest(err.Error())
 	}
-	return zip.ErrInternal(err.Error())
+	return httpx.Fault(err)
 }
 
 // deleteApplication removes an application. Anyone mid-sign-in through it is
@@ -487,13 +488,13 @@ func deleteApplication(db orm.DB) zip.TypedHandler[ApplicationRef, DeleteResult]
 			return nil, zip.ErrNotFound("application not found: " + id)
 		}
 		if err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		if err := authorizePlatformRow(ctx, app); err != nil {
 			return nil, err
 		}
 		if err := app.Delete(); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		store.InvalidateApplication(ctx, db, app.ClientId)
 		if p, ok := principal.From(ctx); ok && p != nil {

@@ -375,7 +375,7 @@ func administers(ctx context.Context, db orm.DB, in request) error {
 	case store.RoleAdmin:
 		held, err := store.GetMembership(ctx, db, in.User, in.Org)
 		if err != nil {
-			return zip.ErrInternal(err.Error())
+			return httpx.Fault(err)
 		}
 		if held != nil {
 			return nil
