@@ -47,8 +47,8 @@ func WalletsOf(ctx context.Context, db orm.DB, owner, user string) ([]*schema.Wa
 }
 
 // WalletRefs projects the account's wallets onto the claim-side set a token
-// carries. It has MemberOrgRefs' shape and its error policy: a read the store did
-// not answer is its error.
+// carries. It returns the error of a read the store did not answer, for the caller
+// to judge: the claim describes the principal and authorizes nothing.
 //
 // Nil in, nil out, so the claim is omitted rather than emitted empty.
 func WalletRefs(ctx context.Context, db orm.DB, user *schema.User) ([]schema.WalletRef, error) {

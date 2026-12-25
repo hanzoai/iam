@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 
@@ -94,12 +95,23 @@ func TestAnUndecidedGrantSpendsNothing(t *testing.T) {
 	}
 }
 
-// What a token says of its subject is read or there is no token: one minted
-// without the memberships would lock the person out for its whole life.
+// The memberships a token carries are read or there is no token: one minted
+// without them would lock the person out for its whole life. Wallets authorize
+// nothing, so a token and userinfo go without them.
 func TestNoTokenWithoutItsMemberships(t *testing.T) {
 	_, store := newServer(t)
 	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, grants: []string{"authorization_code", "refresh_token", "password"}})
 	seedUser(t, store, "alice", "alice@hanzo.ai", "pw")
+	// A proven address: the only wallet read left in a mint is then the claim's
+	// (an unproven one also asks whether a wallet makes the account unconfirmed).
+	u, err := iamstore.GetUserByName(context.Background(), store, "hanzo", "alice")
+	if err != nil || u == nil {
+		t.Fatal(err)
+	}
+	u.EmailVerified = true
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	db := &faultdb.DB{DB: store}
 	app := zip.New(zip.Config{AppName: "identity-fault", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	Route(app.Group(""), db)
@@ -109,19 +121,31 @@ func TestNoTokenWithoutItsMemberships(t *testing.T) {
 	held := decode(t, raw)
 	access, _ := held["access_token"].(string)
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {"conf"}, "client_secret": {"s3cret"}, "refresh_token": {held["refresh_token"].(string)}}
-	for _, kind := range []string{"membership", "wallet"} {
-		for _, f := range []url.Values{form, refresh} {
-			db.Fail(kind, "", 0, errors.New("store down"))
-			resp, body := do(t, app, formReq("POST", PathToken, f))
-			if db.Failed() == 0 || resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
-				t.Errorf("%s without %s: %d %s", f.Get("grant_type"), kind, resp.StatusCode, body)
-			}
-		}
+	// failing runs one request with every read of kind unanswered.
+	failing := func(kind string, req *http.Request) (int, string, []byte) {
 		db.Fail(kind, "", 0, errors.New("store down"))
+		resp, body := do(t, app, req)
+		if db.Failed() == 0 {
+			t.Errorf("%s %s: no %s read failed", req.Method, req.URL.Path, kind)
+		}
+		return resp.StatusCode, resp.Header.Get("Retry-After"), body
+	}
+	userinfo := func() *http.Request {
 		req := formReqNoBody("GET", PathUserInfo)
 		req.Header.Set("Authorization", "Bearer "+access)
-		if resp, body := do(t, app, req); db.Failed() == 0 || resp.StatusCode != 503 {
-			t.Errorf("userinfo without %s: %d %s", kind, resp.StatusCode, body)
+		return req
+	}
+	for _, f := range []url.Values{form, refresh} {
+		if status, after, body := failing("membership", formReq("POST", PathToken, f)); status != 503 || after == "" {
+			t.Errorf("%s without memberships: %d %s", f.Get("grant_type"), status, body)
+		}
+	}
+	if status, _, body := failing("membership", userinfo()); status != 503 {
+		t.Errorf("userinfo without memberships: %d %s", status, body)
+	}
+	for _, req := range []*http.Request{formReq("POST", PathToken, form), userinfo()} {
+		if status, _, body := failing("wallet", req); status != 200 {
+			t.Errorf("%s without wallets: %d %s", req.URL.Path, status, body)
 		}
 	}
 	db.Fail("", "", 0, nil)

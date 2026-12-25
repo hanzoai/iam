@@ -83,10 +83,7 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		if err = Unanswered("memberships", err); err != nil {
 			return unanswered(c)
 		}
-		wallets, err := store.WalletRefs(ctx, db, user)
-		if err = Unanswered("wallets", err); err != nil {
-			return unanswered(c)
-		}
+		wallets := walletRefs(ctx, db, user)
 		if row.Device {
 			orgs = unreserved(orgs)
 		}

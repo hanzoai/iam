@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -1134,10 +1135,7 @@ func identityOf(ctx context.Context, db orm.DB, u *schema.User) (Identity, error
 	if err != nil {
 		return Identity{}, Unanswered("memberships", err)
 	}
-	wallets, err := store.WalletRefs(ctx, db, u)
-	if err != nil {
-		return Identity{}, Unanswered("wallets", err)
-	}
+	wallets := walletRefs(ctx, db, u)
 	sub := subjectOf(u)
 	return Identity{
 		Id:            sub,
@@ -1151,6 +1149,17 @@ func identityOf(ctx context.Context, db orm.DB, u *schema.User) (Identity, error
 		Wallets:       wallets,
 		DID:           schema.DID(sub),
 	}, nil
+}
+
+// walletRefs is the wallet claim of u, omitted when the store does not answer: it
+// describes the principal and authorizes nothing, so a token without it is still
+// a correct token, and refusing to mint would take sign-in down for every account.
+func walletRefs(ctx context.Context, db orm.DB, u *schema.User) []schema.WalletRef {
+	wallets, err := store.WalletRefs(ctx, db, u)
+	if err != nil {
+		log.Printf("oidc: %v", Unanswered("wallets", err))
+	}
+	return wallets
 }
 
 // kindOf classifies a user row for token claims: a machine account (service
