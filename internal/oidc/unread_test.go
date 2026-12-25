@@ -92,3 +92,34 @@ func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 		})
 	}
 }
+
+// The page a posted request is answered with carries the request again, escaped,
+// and never a secret.
+func TestTheTryAgainPageHoldsNoSecret(t *testing.T) {
+	_, store := newServer(t)
+	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	db := &faultdb.DB{DB: store}
+	app := zip.New(zip.Config{AppName: "unread", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
+	Route(app.Group(""), db)
+	page := func(extra url.Values) string {
+		t.Helper()
+		form := url.Values{"client_id": {"conf"}, "redirect_uri": {testRedirect}, "response_type": {"code"}, "state": {`"><script>x('y')</script>`}}
+		for k, v := range extra {
+			form[k] = v
+		}
+		db.Fail("", "", 0, errors.New("read timed out"))
+		resp, body := do(t, app, navigate(formReq("POST", PathAuthorize, form)))
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("%d %s", resp.StatusCode, body)
+		}
+		return string(body)
+	}
+	if body := page(nil); !strings.Contains(body, `value="&#34;&gt;&lt;script&gt;x(&#39;y&#39;)&lt;/script&gt;"`) || strings.Contains(body, "<script") {
+		t.Errorf("the value is not escaped: %s", body)
+	}
+	for _, name := range []string{"client_secret", "password", "id_token_hint", "code"} {
+		if body := page(url.Values{name: {"hush-hush"}}); strings.Contains(body, "hush-hush") || strings.Contains(body, "<form") {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+}

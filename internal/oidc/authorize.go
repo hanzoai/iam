@@ -506,17 +506,23 @@ func authorizeRedirect(c *zip.Ctx, q authorizeRequest, v url.Values) error {
 
 // authorizeUnanswered answers a sign-in request the store could not be read for:
 // a page for the person, at the address they asked, so that reloading it repeats
-// the request. A posted request is carried by the page's own button.
+// the request. A posted request is carried by the page's own button, and only
+// when every field of it is one carried may name: a page never holds a secret, so
+// a request with any other field has no button.
 func authorizeUnanswered(c *zip.Ctx) error {
 	var again strings.Builder
 	f := c.Fiber()
 	if f.Method() == http.MethodPost {
-		again.WriteString(`<form method="post">`)
+		var fields strings.Builder
+		every := true
 		for k, v := range f.Request().PostArgs().All() {
-			fmt.Fprintf(&again, `<input type="hidden" name="%s" value="%s">`,
+			every = every && carried(string(k))
+			fmt.Fprintf(&fields, `<input type="hidden" name="%s" value="%s">`,
 				html.EscapeString(string(k)), html.EscapeString(string(v)))
 		}
-		again.WriteString(`<button type="submit">Try again</button></form>`)
+		if every {
+			again.WriteString(`<form method="post">` + fields.String() + `<button type="submit">Try again</button></form>`)
+		}
 	} else {
 		again.WriteString(`<p><a href="">Try again</a></p>`)
 	}
@@ -527,6 +533,17 @@ func authorizeUnanswered(c *zip.Ctx) error {
 		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in is not available right now</title>`+
 		`<h1>Sign-in is not available right now</h1>`+
 		`<p>We could not check your request. Nothing was changed. Wait a few seconds and try again.</p>`+again.String())
+}
+
+// carried reports whether a posted authorize field may be written into a page:
+// the parameters of an authorization request. id_token_hint is one of them and is
+// a token, so it is not carried.
+func carried(name string) bool {
+	if name == "id_token_hint" {
+		return false
+	}
+	_, known := paramLimits[name]
+	return known || name == "max_age" || name == "account"
 }
 
 // authorizeUserError answers a request whose client_id/redirect_uri could not be
