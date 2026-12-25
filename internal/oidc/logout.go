@@ -353,7 +353,6 @@ func isDelegatedGrant(row *schema.Token) bool {
 	return row != nil && strings.HasPrefix(row.Name, "dl-")
 }
 
-
 // revokeRows deletes every row query matches that can still grant something and
 // that wanted accepts, and the whole refresh family of one already rotated. A
 // page of rows and the families it names are one transaction, so no rotation
