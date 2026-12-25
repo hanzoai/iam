@@ -266,7 +266,8 @@ func Writer(ctx context.Context, c fiber.Ctx, db orm.DB) (*Cookie, error) {
 }
 
 // WriterValue is Writer for a typed handler, which zip hands the header values
-// rather than the request.
+// rather than the request. Besides ErrForgeable, its error is the store not
+// answering, as [Lookup] reports it.
 func WriterValue(ctx context.Context, raw string, r Request, db orm.DB) (*Cookie, error) {
 	if raw == "" {
 		return nil, nil
@@ -274,11 +275,7 @@ func WriterValue(ctx context.Context, raw string, r Request, db orm.DB) (*Cookie
 	if Forgeable(r) {
 		return nil, ErrForgeable
 	}
-	sc, ok := CurrentValue(ctx, raw, db)
-	if !ok {
-		return nil, nil
-	}
-	return sc, nil
+	return Lookup(ctx, raw, db)
 }
 
 // write puts list on the response as the browser's session cookie, in order. When
@@ -328,11 +325,35 @@ func Current(ctx context.Context, c fiber.Ctx, db orm.DB) (*Cookie, bool) {
 // CurrentValue is Current for a caller holding the cookie VALUE rather than the
 // request — a typed handler, which zip binds headers into and hands no request.
 func CurrentValue(ctx context.Context, raw string, db orm.DB) (*Cookie, bool) {
-	list := AccountsValue(ctx, raw, db)
-	if len(list) == 0 {
+	sc, err := Lookup(ctx, raw, db)
+	if err != nil || sc == nil {
 		return nil, false
 	}
-	return &list[0], true
+	return sc, true
+}
+
+// Lookup is CurrentValue telling a cookie that names no live session (nil, nil)
+// from a store that could not be asked (nil, err). A session that cannot be
+// checked is never passed over for the next one in the cookie, which may be
+// another person's.
+func Lookup(ctx context.Context, raw string, db orm.DB) (*Cookie, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	cert, err := store.PlatformSigningCert(ctx, db)
+	if err != nil || cert == nil {
+		return nil, err
+	}
+	for _, sc := range signed(raw, SessionKey(cert.PrivateKey)) {
+		active, err := sidListed(db, sc.Owner, sc.Name, sc.Application, sc.SID)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			return &sc, nil
+		}
+	}
+	return nil, nil
 }
 
 // Accounts returns every LIVE session this request carries, one per person, the
@@ -359,7 +380,10 @@ func AccountsValue(ctx context.Context, raw string, db orm.DB) []Cookie {
 	}
 	var list []Cookie
 	for _, sc := range signed(raw, key) {
-		if !holds(list, sc.Owner, sc.Name) && sidActive(db, sc.Owner, sc.Name, sc.Application, sc.SID) {
+		if holds(list, sc.Owner, sc.Name) {
+			continue
+		}
+		if sidActive(db, sc.Owner, sc.Name, sc.Application, sc.SID) {
 			list = append(list, sc)
 		}
 	}
@@ -627,14 +651,23 @@ func revokeSID(db orm.DB, owner, name, application, sid string) {
 // sidActive reports whether sid is still listed on the (owner, name, application)
 // session row — false (not an error) when the row or sid is gone (revoked).
 func sidActive(db orm.DB, owner, name, application, sid string) bool {
+	listed, _ := sidListed(db, owner, name, application, sid)
+	return listed
+}
+
+// sidListed is sidActive that also says when the row could not be read.
+func sidListed(db orm.DB, owner, name, application, sid string) (bool, error) {
 	s, err := orm.Get[schema.Session](db, sessionID(owner, name, application))
+	if errors.Is(err, orm.ErrNotFound) {
+		return false, nil
+	}
 	if err != nil || s == nil {
-		return false
+		return false, err
 	}
 	for _, id := range s.SessionId {
 		if id == sid {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

@@ -7,6 +7,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -27,8 +28,11 @@ const PathWhoami = "/v1/iam/whoami"
 func whoamiHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
-		owner, name, ok := readerOf(ctx, c, db)
-		if !ok {
+		owner, name, err := readerOf(ctx, c, db)
+		if IsUnanswered(err) {
+			return httpx.Write(c, Unavailable())
+		}
+		if err != nil {
 			return c.JSON(200, accountResponse{Status: "error", Msg: "please sign in first"})
 		}
 		// The identity essentials. `id`/`sub` is the STABLE subject (the UUID a v2
@@ -37,7 +41,11 @@ func whoamiHandler(db orm.DB) zip.Handler {
 		// the owner/name is still a truthful identity.
 		sub := owner + "/" + name
 		data := map[string]any{"owner": owner, "name": name, "id": sub}
-		if u, err := store.GetUserByName(ctx, db, owner, name); err == nil && u != nil {
+		u, err := store.GetUserByName(ctx, db, owner, name)
+		if err = Unanswered("account", err); IsUnanswered(err) {
+			return httpx.Write(c, Unavailable()) // without the row, sub would be wrong
+		}
+		if err == nil && u != nil {
 			sub = subjectOf(u)
 			data["id"] = sub
 			data["isAdmin"] = u.IsAdmin

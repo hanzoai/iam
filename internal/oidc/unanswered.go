@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 
 	"hanzo.ai/orm"
+
+	"hanzo.ai/iam/internal/httpx"
 
 	"hanzo.ai/iam/pkg/store"
 )
@@ -41,6 +44,20 @@ func Unanswered(read string, err error) error {
 
 // IsUnanswered reports whether err came of the store not answering.
 func IsUnanswered(err error) bool { return errors.Is(err, errStoreUnavailable) }
+
+// Unavailable is the answer to a request whose credential the store could not
+// check: 503, to be tried again. A typed op that returns it declares 503 and
+// Retry-After.
+func Unavailable() *httpx.Answer {
+	return httpx.Later(http.StatusServiceUnavailable, "the sign-in could not be checked; try again",
+		"temporarily_unavailable", RetryAfter)
+}
+
+// answerUnread is [Unavailable] for a read that failed with err, logged under read.
+func answerUnread(read string, err error) *httpx.Answer {
+	_ = Unanswered(read, err)
+	return Unavailable()
+}
 
 func isStoreNotFound(err error) bool {
 	return errors.Is(err, orm.ErrNotFound) || errors.Is(err, sql.ErrNoRows)

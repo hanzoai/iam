@@ -108,8 +108,11 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 		// The administrator's own sign-in: a live account (verifyBearer, so never a
 		// runner's token), not one another acts through (`act`, an impersonation), and
 		// not a machine.
-		owner, name, acted, ok := bearerAccount(ctx, db, httpx.Bearer(c))
-		if !ok {
+		owner, name, acted, err := bearerAccount(ctx, db, httpx.Bearer(c))
+		if IsUnanswered(err) {
+			return unanswered(c)
+		}
+		if err != nil {
 			return tokenError(c, 401, "invalid_token", "present your own access token")
 		}
 		caller, err := store.GetUserByName(ctx, db, owner, name)

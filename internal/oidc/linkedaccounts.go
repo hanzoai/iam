@@ -54,8 +54,11 @@ type linkedAccount struct {
 func linkedAccountsHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
-		owner, name, ok := readerOf(ctx, c, db)
-		if !ok {
+		owner, name, err := readerOf(ctx, c, db)
+		if IsUnanswered(err) {
+			return httpx.Write(c, Unavailable())
+		}
+		if err != nil {
 			return httpx.Err(c, "please sign in first")
 		}
 		user, err := store.GetUserByName(ctx, db, owner, name)

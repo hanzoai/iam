@@ -150,6 +150,9 @@ func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 			return callerAnswer(err), nil
 		}
 		user, err := store.GetUserByName(ctx, db, owner, name)
+		if err = Unanswered("account", err); IsUnanswered(err) {
+			return Unavailable(), nil
+		}
 		if err != nil || user == nil {
 			return httpx.Bad(400, errSignedOut.Error(), CodeLoginRequired), nil
 		}

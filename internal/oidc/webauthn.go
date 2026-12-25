@@ -359,19 +359,25 @@ func registerBegin(db orm.DB) zip.Handler {
 		var enrollID string
 		owner, name, err := callerOf(ctx, c, db)
 		if err != nil {
-			if errors.Is(err, sessions.ErrForgeable) {
+			if errors.Is(err, sessions.ErrForgeable) || IsUnanswered(err) {
 				return refuseCaller(c, err, "please sign in first")
 			}
 			// Also accept an enrollment-only KindEnroll challenge so users subject
 			// to mandatory 2FA can register their first WebAuthn passkey before any
 			// full session or access token exists.
 			eu, ech, eerr := ResolveEnrollChallenge(c, db)
+			if IsUnanswered(eerr) {
+				return httpx.Write(c, Unavailable())
+			}
 			if eerr != nil || eu == nil || !EnrollOffers(ech, factor.WebAuthn) {
 				return refuseCaller(c, err, "please sign in first")
 			}
 			user, enrollID = eu, ech.Name
 		} else {
 			user, err = store.GetUserByName(ctx, db, owner, name)
+			if err = Unanswered("account", err); IsUnanswered(err) {
+				return httpx.Write(c, Unavailable())
+			}
 			if err != nil || user == nil {
 				return httpx.Err(c, "please sign in first")
 			}

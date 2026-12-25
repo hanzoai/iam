@@ -213,8 +213,11 @@ func acceptCaller(ctx context.Context, db orm.DB, in *acceptBody) (*schema.User,
 		owner, name, sender = u.Owner, u.Name, app.Organization
 	} else {
 		sc, err := sessions.WriterValue(ctx, sessionCookie(in.Cookie), sessions.Request{Method: http.MethodPost, Site: in.Site, Origin: in.Origin, Host: in.Host, Type: in.Type}, db)
-		if err != nil {
+		if errors.Is(err, sessions.ErrForgeable) {
 			return nil, "", httpx.Bad(http.StatusForbidden, err.Error(), ""), nil
+		}
+		if err != nil {
+			return nil, "", answerUnread("session", err), nil
 		}
 		if sc == nil {
 			return nil, "", signIn, nil

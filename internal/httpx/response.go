@@ -102,7 +102,24 @@ func ServiceTokenAuth(c *zip.Ctx) bool { return ServiceAuth(c.Header("Authorizat
 // them answer a status zip then refuses.
 type Answer struct {
 	Response
-	code int
+	code  int
+	after string
+}
+
+// Later is [Bad] for a request worth repeating once after seconds have passed.
+func Later(status int, msg, code, after string) *Answer {
+	a := Bad(status, msg, code)
+	a.after = after
+	return a
+}
+
+// ResponseHeaders is [zip.HeaderCoder]: an answer made by [Later] carries
+// Retry-After, which the op declares with [zip.WithResponseHeader].
+func (a *Answer) ResponseHeaders() map[string]string {
+	if a.after == "" {
+		return nil
+	}
+	return map[string]string{"Retry-After": a.after}
 }
 
 // StatusCode is [zip.StatusCoder]: the status this answer rides on. Zero means
@@ -132,21 +149,23 @@ func Bad(status int, msg, code string) *Answer {
 
 // Ok writes 200 { status:"ok", data }.
 func Ok(c *zip.Ctx, data any, more ...any) error {
-	return write(c, Good(data, more...))
+	return Write(c, Good(data, more...))
 }
 
 // Fail writes { status:"error", msg, code } under an HTTP status that MATCHES it.
 // ONE implementation writes the error envelope; everything below names a status
 // for it, and nothing else in this package may write one.
 func Fail(c *zip.Ctx, status int, msg, code string) error {
-	return write(c, Bad(status, msg, code))
+	return Write(c, Bad(status, msg, code))
 }
 
-// write sends an Answer through a raw handler's Ctx. Unexported: a typed op
-// RETURNS its answer and never needs this, so the only callers are the two
-// writers above — which is what makes Good/Bad the one place each variant of the
+// Write sends an Answer through a raw handler's Ctx. A typed op RETURNS its
+// answer instead, so Good, Bad and Later are the one place each variant of the
 // envelope is built, whether it is returned or written.
-func write(c *zip.Ctx, a *Answer) error {
+func Write(c *zip.Ctx, a *Answer) error {
+	for name, value := range a.ResponseHeaders() {
+		c.SetHeader(name, value)
+	}
 	return c.JSON(a.StatusCode(), a.Response)
 }
 

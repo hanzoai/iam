@@ -44,11 +44,17 @@ func getAccount(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		ctx := c.Context()
 
-		owner, name, ok := readerOf(ctx, c, db)
-		if !ok {
-			return c.JSON(200, accountResponse{Status: "error", Msg: "please sign in first"})
+		owner, name, err := readerOf(ctx, c, db)
+		if IsUnanswered(err) {
+			return httpx.Write(c, Unavailable())
+		}
+		if err != nil {
+			return c.JSON(200, accountResponse{Status: "error", Msg: err.Error()})
 		}
 		env, status := accountEnvelopeFor(ctx, db, owner, name)
+		if status == http.StatusInternalServerError {
+			return httpx.Write(c, Unavailable()) // only a failed read answers 500
+		}
 		return c.JSON(status, env)
 	}
 }
@@ -204,7 +210,8 @@ type asker struct {
 // callerOf resolves the principal a WRITE acts as, by SESSION COOKIE first (the
 // portal) then bearer access token (the API) — two credentials, one identity.
 // errSignedOut means neither names a live account; sessions.ErrForgeable means
-// the cookie came on a request another page could have sent, with no bearer.
+// the cookie came on a request another page could have sent, with no bearer; an
+// IsUnanswered error means the store could not say, which is neither.
 //
 // It answers the account's HOLDER, which is who every self-service write acts
 // as: a bearer someone else acts through resolves nobody here — an impersonation,
@@ -234,12 +241,11 @@ func callerOf(ctx context.Context, c *zip.Ctx, db orm.DB) (owner, name string, e
 // not be spent.
 func callerFrom(ctx context.Context, db orm.DB, a asker) (owner, name string, err error) {
 	sc, err := sessions.WriterValue(ctx, a.Cookie, sessions.Request{Method: a.Method, Site: a.Site, Origin: a.Origin, Host: a.Host, Type: a.Type}, db)
+	if err != nil && !errors.Is(err, sessions.ErrForgeable) {
+		return "", "", unread("session", err)
+	}
 	if sc != nil {
-		owner, name, ok := sessionAccount(ctx, db, sc)
-		if !ok {
-			return "", "", errSignedOut
-		}
-		return owner, name, nil
+		return sessionAccount(ctx, db, sc)
 	}
 	if a.Bearer == "" {
 		if err != nil {
@@ -247,8 +253,11 @@ func callerFrom(ctx context.Context, db orm.DB, a asker) (owner, name string, er
 		}
 		return "", "", errSignedOut
 	}
-	owner, name, acted, ok := bearerAccount(ctx, db, a.Bearer)
-	if !ok || acted {
+	owner, name, acted, err := bearerAccount(ctx, db, a.Bearer)
+	if err != nil {
+		return "", "", err
+	}
+	if acted {
 		return "", "", errSignedOut
 	}
 	return owner, name, nil
@@ -258,6 +267,9 @@ func callerFrom(ctx context.Context, db orm.DB, a asker) (owner, name string, er
 // on a request another page could have sent, else the handler's own sign-in
 // refusal msg.
 func refuseCaller(c *zip.Ctx, err error, msg string) error {
+	if IsUnanswered(err) {
+		return httpx.Write(c, Unavailable())
+	}
 	if errors.Is(err, sessions.ErrForgeable) {
 		return httpx.Fail(c, http.StatusForbidden, err.Error(), "")
 	}
@@ -266,6 +278,9 @@ func refuseCaller(c *zip.Ctx, err error, msg string) error {
 
 // callerAnswer is refuseCaller for a typed handler, which returns its answer.
 func callerAnswer(err error) *httpx.Answer {
+	if IsUnanswered(err) {
+		return Unavailable()
+	}
 	if errors.Is(err, sessions.ErrForgeable) {
 		return httpx.Bad(http.StatusForbidden, err.Error(), "")
 	}
@@ -276,9 +291,9 @@ func callerAnswer(err error) *httpx.Answer {
 // the person it names, so an operator sees that person's account as they would.
 // Never for a write — a password, a passkey, a linked sign-in, a profile, an org —
 // which is how an impersonation would outlive its fifteen minutes.
-func readerOf(ctx context.Context, c *zip.Ctx, db orm.DB) (owner, name string, ok bool) {
-	owner, name, _, ok = accountOf(ctx, db, c.Fiber().Cookies(sessions.CookieName), httpx.Bearer(c))
-	return owner, name, ok
+func readerOf(ctx context.Context, c *zip.Ctx, db orm.DB) (owner, name string, err error) {
+	owner, name, _, err = accountOf(ctx, db, c.Fiber().Cookies(sessions.CookieName), httpx.Bearer(c))
+	return owner, name, err
 }
 
 // accountOf is the resolution behind readerOf: the account a session cookie or a
@@ -288,45 +303,69 @@ func readerOf(ctx context.Context, c *zip.Ctx, db orm.DB) (owner, name string, o
 // A suspended or deleted account resolves nobody on either credential: a session
 // outlives the suspension that ends its account, so the account is read on every
 // call, not trusted from the session.
-func accountOf(ctx context.Context, db orm.DB, sessionCookie, bearer string) (owner, name string, acted, ok bool) {
-	if sc, ok := sessions.CurrentValue(ctx, sessionCookie, db); ok {
-		owner, name, ok := sessionAccount(ctx, db, sc)
-		return owner, name, false, ok
+func accountOf(ctx context.Context, db orm.DB, sessionCookie, bearer string) (owner, name string, acted bool, err error) {
+	sc, err := sessions.Lookup(ctx, sessionCookie, db)
+	if err != nil {
+		return "", "", false, unread("session", err)
+	}
+	if sc != nil {
+		owner, name, err = sessionAccount(ctx, db, sc)
+		return owner, name, false, err
 	}
 	if bearer == "" {
-		return "", "", false, false
+		return "", "", false, errSignedOut
 	}
 	return bearerAccount(ctx, db, bearer)
 }
 
-// sessionAccount is the live account a verified session names.
-func sessionAccount(ctx context.Context, db orm.DB, sc *sessions.Cookie) (owner, name string, ok bool) {
-	u, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name)
-	if err != nil || u == nil || u.IsForbidden || u.IsDeleted {
-		return "", "", false
+// unread is what a failed read of the caller's session or account says: that the
+// store did not answer, or else that nobody is signed in.
+func unread(read string, err error) error {
+	if err = Unanswered(read, err); IsUnanswered(err) {
+		return err
 	}
-	return u.Owner, u.Name, true
+	return errSignedOut
+}
+
+// sessionAccount is the live account a verified session names.
+func sessionAccount(ctx context.Context, db orm.DB, sc *sessions.Cookie) (owner, name string, err error) {
+	u, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name)
+	if err != nil {
+		return "", "", unread("account", err)
+	}
+	if u == nil || u.IsForbidden || u.IsDeleted {
+		return "", "", errSignedOut
+	}
+	return u.Owner, u.Name, nil
 }
 
 // bearerAccount is the live account a bearer speaks for, and whether someone else
 // acts through it.
-func bearerAccount(ctx context.Context, db orm.DB, bearer string) (owner, name string, acted, ok bool) {
+func bearerAccount(ctx context.Context, db orm.DB, bearer string) (owner, name string, acted bool, err error) {
 	claims, err := verifyBearer(ctx, db, bearer)
+	if IsUnanswered(err) {
+		return "", "", false, err
+	}
 	if err != nil {
-		return "", "", false, false
+		return "", "", false, errSignedOut
 	}
 	// The `sub` is a stable UUID for a v2 token; resolve it to the real (owner,name)
 	// so the account/whoami envelope reports the identity, not the opaque subject. A
 	// subject with no user row (a machine token) is not an account caller.
 	u, err := store.GetUserBySubject(ctx, db, claims.Subject)
-	if err != nil || u == nil || u.IsForbidden || u.IsDeleted {
-		return "", "", false, false
+	if err != nil {
+		return "", "", false, unread("subject", err)
+	}
+	if u == nil || u.IsForbidden || u.IsDeleted {
+		return "", "", false, errSignedOut
 	}
 	// An impersonation reads only while its operator may still impersonate.
 	if claims.Imp {
-		if _, err := Operator(ctx, db, claims); err != nil {
-			return "", "", false, false
+		if _, err := Operator(ctx, db, claims); IsUnanswered(err) {
+			return "", "", false, err
+		} else if err != nil {
+			return "", "", false, errSignedOut
 		}
 	}
-	return u.Owner, u.Name, claims.Imp || claims.Act != nil, true
+	return u.Owner, u.Name, claims.Imp || claims.Act != nil, nil
 }

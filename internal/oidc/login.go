@@ -200,6 +200,9 @@ func loginHandler(db orm.DB) zip.Handler {
 			// the session is read.
 			if f.Type == "code" || f.Type == "device" {
 				sc, err := sessions.Writer(ctx, c.Fiber(), db)
+				if err != nil && !errors.Is(err, sessions.ErrForgeable) {
+					return httpx.Write(c, answerUnread("session", err))
+				}
 				if err != nil {
 					return httpx.Fail(c, http.StatusForbidden, err.Error(), "")
 				}

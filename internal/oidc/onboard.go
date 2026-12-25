@@ -74,6 +74,9 @@ func onboardHandler(db orm.DB) zip.Handler {
 		if errors.Is(err, sessions.ErrForgeable) {
 			return onboardErr(c, http.StatusForbidden, err.Error())
 		}
+		if IsUnanswered(err) {
+			return httpx.Write(c, Unavailable())
+		}
 		if err != nil {
 			return onboardErr(c, 401, "please sign in first")
 		}

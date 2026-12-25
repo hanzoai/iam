@@ -40,7 +40,7 @@ func TestOnboard_ADelegatedTokenFoundsNothing(t *testing.T) {
 	if owner, name, err := callerFrom(ctx, db, asker{Method: "POST", Bearer: delegated}); err == nil {
 		t.Fatalf("a delegated token resolved as the account holder %s/%s", owner, name)
 	}
-	if owner, _, _, ok := accountOf(ctx, db, "", delegated); !ok || owner != "hanzo" {
-		t.Fatalf("a delegated token no longer reads as the person it names: %q %v", owner, ok)
+	if owner, _, _, err := accountOf(ctx, db, "", delegated); err != nil || owner != "hanzo" {
+		t.Fatalf("a delegated token no longer reads as the person it names: %q %v", owner, err)
 	}
 }
