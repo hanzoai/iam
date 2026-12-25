@@ -86,9 +86,13 @@ type faulted struct {
 func (f faulted) Error() string   { return f.answer.Error() }
 func (f faulted) Unwrap() []error { return []error{f.answer, f.cause} }
 
-// Fault is the error of a typed operation whose store call failed with err.
+// Fault is the error of a typed operation whose store call failed with err. A
+// serialization failure is not logged here: the transaction runs again, and the
+// store reports the statement.
 func Fault(err error) error {
 	switch {
+	case errors.Is(err, orm.ErrSerializationFailure) || errors.Is(err, ormdb.ErrSerializationFailure):
+		return faulted{&zip.HTTPError{Status: http.StatusServiceUnavailable, Code: untriedCode, Msg: untriedMsg}, err}
 	case Unconfirmed(err):
 		slog.Error("iam: a write was not confirmed", "err", err)
 		return faulted{&zip.HTTPError{Status: http.StatusGatewayTimeout, Code: CodeUnconfirmed, Msg: unconfirmedMsg}, err}

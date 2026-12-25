@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -114,7 +115,16 @@ func connect(backend, path, addr string, read time.Duration) (orm.DB, error) {
 
 // report logs what a store statement failed with. The error a caller gets names
 // only the statement, so no database text reaches a client through it.
-func report(err error) { slog.Error("iam: store", "err", err) }
+func report(err error) {
+	level := slog.LevelError
+	// A transaction the database refused to serialize (40001, or 40P01 for a
+	// deadlock) is run again, so one is not yet a failure.
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && (state.SQLState() == "40001" || state.SQLState() == "40P01") {
+		level = slog.LevelWarn
+	}
+	slog.Log(context.Background(), level, "iam: store", "err", err)
+}
 
 // hostPort resolves a Hanzo SQL / datastore address to the host:port the ZAP
 // transport dials. It accepts the scheme-qualified form (sql://host, datastore://host)
