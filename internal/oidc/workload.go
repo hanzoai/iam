@@ -238,7 +238,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	app, err := store.GetApplicationByClientId(ctx, db, clientID)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	// The application must ALREADY exist, belong to the org the account is
 	// configured in, and declare BOTH grants in play: jwt-bearer, which says a pod may speak
@@ -294,8 +294,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 				})
 				return tokenError(c, 400, "invalid_grant", err.Error())
 			default:
-				slog.Error("iam: workload jti replay claim failed", "iss", normalizeIssuer(claims.Issuer), "err", err)
-				return tokenError(c, 500, "server_error", "")
+				return tokenUnread(c, "assertion replay record", err)
 			}
 		}
 	}

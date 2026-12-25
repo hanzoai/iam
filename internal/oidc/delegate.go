@@ -140,7 +140,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 
 	user, err := store.GetUserBySubject(ctx, db, d.subject)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "subject", err)
 	}
 	if user == nil || user.IsForbidden || user.IsDeleted || user.Machine() {
 		return refuse(400, "invalid_grant", "the subject is not a person who may be acted for")
@@ -158,7 +158,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	}
 	ref, ok, err := membership(ctx, db, user, d.org)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "membership", err)
 	}
 	if !ok {
 		return refuse(403, "access_denied", "the subject is not a member of "+d.org)
@@ -196,6 +196,9 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	signer, err := delegationSigner(ctx, db, iss)
 	if errors.Is(err, ErrNoSigningCert) {
 		return refuse(503, "temporarily_unavailable", keyNotMounted)
+	}
+	if IsUnanswered(err) {
+		return tokenUnavailable(c)
 	}
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
@@ -268,7 +271,7 @@ func actorProof(ctx context.Context, db orm.DB, c *zip.Ctx, client *schema.Appli
 func delegationCerts(ctx context.Context, db orm.DB) ([]*schema.Cert, error) {
 	certs, err := store.ListCerts(ctx, db)
 	if err != nil {
-		return nil, err
+		return nil, Unanswered("signing key", err)
 	}
 	out := certs[:0]
 	for _, c := range certs {
@@ -362,7 +365,7 @@ func delegationKeysHandler(db orm.DB) zip.Handler {
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, id)
 		if err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return tokenUnread(c, "client", err)
 		}
 		if app == nil || app.ClientSecret == "" || !app.Proves(secret) {
 			return tokenErrorClient(c, "client authentication failed")
@@ -372,7 +375,7 @@ func delegationKeysHandler(db orm.DB) zip.Handler {
 		}
 		certs, err := delegationCerts(ctx, db)
 		if err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return tokenUnread(c, "signing key", err)
 		}
 		keys := make([]any, 0, len(certs))
 		for _, cert := range certs {

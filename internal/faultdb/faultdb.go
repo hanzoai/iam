@@ -45,6 +45,24 @@ func (d *DB) Query(kind string) orm.Query {
 	return query{Query: d.DB.Query(kind), db: d, kind: kind}
 }
 
+// A transaction is the same store: its reads are refused by the same rule.
+func (d *DB) RunInTransaction(ctx context.Context, fn func(orm.DB) error) error {
+	return d.DB.RunInTransaction(ctx, func(tx orm.DB) error { return fn(inTx{tx, d}) })
+}
+
+func (d *DB) RunInTransactionWith(ctx context.Context, opts *orm.TxOptions, fn func(orm.DB) error) error {
+	return d.DB.RunInTransactionWith(ctx, opts, func(tx orm.DB) error { return fn(inTx{tx, d}) })
+}
+
+type inTx struct {
+	orm.DB
+	of *DB
+}
+
+func (t inTx) Query(kind string) orm.Query {
+	return query{Query: t.DB.Query(kind), db: t.of, kind: kind}
+}
+
 func (d *DB) refusal(kind, filters string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

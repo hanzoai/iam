@@ -100,7 +100,7 @@ func introspectHandler(db orm.DB) zip.Handler {
 		// resource, and a public client_id is unauthenticated by construction.
 		app, proved, ok, err := client(ctx, db, c)
 		if err != nil {
-			return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+			return tokenStoreUnavailable(c)
 		}
 		if !ok || !proved || app.ClientSecret == "" {
 			return tokenErrorClient(c, "client authentication failed")
@@ -114,12 +114,12 @@ func introspectHandler(db orm.DB) zip.Handler {
 		// Liveness: the grant row must still exist (a revoked/rotated token has none).
 		row, err := store.GetTokenByAccessTokenHash(ctx, db, h)
 		if err != nil && !isStoreNotFound(err) {
-			return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+			return tokenStoreUnavailable(c)
 		}
 		if row == nil {
 			row, err = store.GetTokenByRefreshHash(ctx, db, h)
 			if err != nil && !isStoreNotFound(err) {
-				return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+				return tokenStoreUnavailable(c)
 			}
 		}
 		if row == nil {
@@ -128,7 +128,7 @@ func introspectHandler(db orm.DB) zip.Handler {
 		claims, err := parseIssued(ctx, db, tokenStr)
 		if err != nil {
 			if errors.Is(err, errStoreUnavailable) {
-				return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+				return tokenStoreUnavailable(c)
 			}
 			return c.JSON(200, inactiveToken())
 		}
@@ -136,7 +136,7 @@ func introspectHandler(db orm.DB) zip.Handler {
 		if claims.Imp {
 			if _, err := Operator(ctx, db, claims); err != nil {
 				if !errors.Is(err, ErrImpersonation) {
-					return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+					return tokenStoreUnavailable(c)
 				}
 				return c.JSON(200, inactiveToken())
 			}
@@ -146,7 +146,7 @@ func introspectHandler(db orm.DB) zip.Handler {
 		if schema.Confined(claims.Scope) && claims.Act != nil && !claims.Imp {
 			u, err := store.GetUserBySubject(ctx, db, claims.Subject)
 			if err != nil && !isStoreNotFound(err) {
-				return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+				return tokenStoreUnavailable(c)
 			}
 			if u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
 				return c.JSON(200, inactiveToken())
@@ -154,7 +154,7 @@ func introspectHandler(db orm.DB) zip.Handler {
 			if claims.Organization != "" {
 				ref, ok, err := membership(ctx, db, u, claims.Organization)
 				if err != nil && !isStoreNotFound(err) {
-					return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+					return tokenStoreUnavailable(c)
 				}
 				if !ok || !store.Acts(claims.Organization, u, ref.Role) {
 					return c.JSON(200, inactiveToken())
@@ -232,7 +232,7 @@ func revokeHandler(db orm.DB) zip.Handler {
 		ctx := c.Context()
 		app, proved, ok, err := client(ctx, db, c)
 		if err != nil {
-			return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+			return tokenStoreUnavailable(c)
 		}
 		if !ok {
 			return tokenErrorClient(c, "client authentication failed")
@@ -249,29 +249,43 @@ func revokeHandler(db orm.DB) zip.Handler {
 
 		row, err := store.GetTokenByAccessTokenHash(ctx, db, h)
 		if err != nil && !isStoreNotFound(err) {
-			return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+			return tokenStoreUnavailable(c)
 		}
 		if row != nil {
 			if mayRevoke(row) {
-				_ = store.DeleteToken(ctx, db, row)
+				if err := store.DeleteToken(ctx, db, row); err != nil && !isStoreNotFound(err) {
+					return tokenStoreUnavailable(c)
+				}
 			}
 			return revoked(c)
 		}
 		row, err = store.GetTokenByRefreshHash(ctx, db, h)
 		if err != nil && !isStoreNotFound(err) {
-			return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
+			return tokenStoreUnavailable(c)
 		}
 		if row != nil {
 			if mayRevoke(row) {
-				family, _ := store.ListTokensByRefreshFamily(ctx, db, row.RefreshFamily)
+				family, err := store.ListTokensByRefreshFamily(ctx, db, row.RefreshFamily)
+				if err != nil {
+					return tokenStoreUnavailable(c)
+				}
 				for _, t := range family {
-					_ = store.DeleteToken(ctx, db, t)
+					if err := store.DeleteToken(ctx, db, t); err != nil && !isStoreNotFound(err) {
+						return tokenStoreUnavailable(c)
+					}
 				}
 			}
 			return revoked(c)
 		}
 		return revoked(c)
 	}
+}
+
+// tokenStoreUnavailable answers introspection or revocation when the store did
+// not answer.
+func tokenStoreUnavailable(c *zip.Ctx) error {
+	c.SetHeader("Retry-After", RetryAfter)
+	return tokenError(c, http.StatusServiceUnavailable, "temporarily_unavailable", "token store unavailable")
 }
 
 // inactiveToken is the RFC 7662 response for a token that is not active.

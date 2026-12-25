@@ -51,7 +51,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	clientApp, err := store.GetApplicationByClientId(ctx, db, clientID)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	if clientApp == nil || clientApp.ClientSecret == "" || !clientApp.Proves(clientSecret) {
 		return tokenErrorClient(c, "client authentication failed")
@@ -76,6 +76,9 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_request", "unsupported subject_token_type")
 	}
 	claims, err := verifyToken(ctx, db, subjectToken)
+	if IsUnanswered(err) {
+		return tokenUnavailable(c)
+	}
 	if err != nil {
 		return tokenError(c, 400, "invalid_grant", "subject_token is invalid or expired")
 	}
@@ -92,7 +95,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	// stable UUID for a v2-minted token (store.GetUserBySubject decodes Id-or-name).
 	user, err := store.GetUserBySubject(ctx, db, claims.Subject)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "subject", err)
 	}
 	if user == nil || user.IsForbidden || user.IsDeleted {
 		return tokenError(c, 400, "invalid_grant", "the subject is unknown or forbidden")
@@ -127,6 +130,9 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 500, "server_error", "")
 	}
 	signer, err := signerFor(ctx, db, clientApp, iss, originOf(c))
+	if IsUnanswered(err) {
+		return tokenUnavailable(c)
+	}
 	if err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
@@ -147,7 +153,9 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	// its clock.
 	actor := ""
 	if claims.Imp {
-		if actor, err = Operator(ctx, db, claims); err != nil {
+		if actor, err = Operator(ctx, db, claims); IsUnanswered(err) {
+			return tokenUnavailable(c)
+		} else if err != nil {
 			trail{actor: actorKey(claims.Act), target: natural, client: clientApp.ClientId, ip: httpx.ClientIP(c),
 				method: "POST", uri: PathToken, org: owner}.record(ctx, db, 400, "the impersonation is no longer permitted")
 			return tokenError(c, 400, "invalid_grant", "the impersonation is no longer permitted")

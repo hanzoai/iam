@@ -98,7 +98,7 @@ func tenantSigner(ctx context.Context, db orm.DB, app *schema.Application) (*Sig
 	}
 	cert, err := store.GetTenantCert(ctx, db, app.Owner, app.Cert)
 	if err != nil {
-		return nil, err
+		return nil, Unanswered("signing key", err)
 	}
 	if cert == nil {
 		// A tenant cert whose name a platform cert has since taken is refused, not
@@ -106,14 +106,14 @@ func tenantSigner(ctx context.Context, db orm.DB, app *schema.Application) (*Sig
 		// signing under the platform's key and issuer.
 		row, err := store.GetCert(ctx, db, app.Owner, app.Cert)
 		if err != nil || row == nil || !row.Tenant() {
-			return nil, err
+			return nil, Unanswered("signing key", err)
 		}
 		return nil, &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert,
 			why: "names the organization's own cert " + descSafe(app.Cert) + ", whose name a platform signing cert now holds",
 			fix: " Create a new cert for the organization under another name and set the application's cert to it."}
 	}
 	if org, err := store.GetOrganizationByName(ctx, db, app.Owner); err != nil || org == nil {
-		return nil, err
+		return nil, Unanswered("organization", err)
 	}
 	iss, err := tenantIssuer(app.Owner)
 	if err != nil {

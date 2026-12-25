@@ -389,11 +389,15 @@ func Operator(ctx context.Context, db orm.DB, claims *Claims) (string, error) {
 // rule again: the operator who opened the grant, still a SuperAdmin, and a
 // target that is still somebody they may be.
 func actorOf(ctx context.Context, db orm.DB, row *schema.Token, app *schema.Application) (*Actor, error) {
-	if _, why := permitted(ctx, db, row.Actor, row.User, app); why != "" {
-		return nil, ErrImpersonation
-	}
+	// Both accounts are read first: an unread one is not a refusal.
 	op, err := userAt(ctx, db, row.Actor)
-	if err != nil || op == nil {
+	if err != nil {
+		return nil, Unanswered("operator", err)
+	}
+	if _, err := userAt(ctx, db, row.User); err != nil {
+		return nil, Unanswered("subject", err)
+	}
+	if _, why := permitted(ctx, db, row.Actor, row.User, app); why != "" || op == nil {
 		return nil, ErrImpersonation
 	}
 	return &Actor{Sub: subjectOf(op), Owner: op.Owner, Name: op.Name}, nil

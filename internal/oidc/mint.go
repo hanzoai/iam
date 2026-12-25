@@ -70,10 +70,10 @@ func RefuseUnconfirmed(ctx context.Context, db orm.DB, userID string) error {
 	}
 	u, err := store.GetUserByName(ctx, db, owner, name)
 	if err != nil {
-		return err
+		return Unanswered("account", err)
 	}
 	if need, err := NeedsEmail(ctx, db, u); err != nil {
-		return err
+		return Unanswered("account", err)
 	} else if need {
 		return ErrEmailRequired
 	}

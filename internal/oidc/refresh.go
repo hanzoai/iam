@@ -38,14 +38,14 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 
 	tok, err := store.GetTokenByRefreshHash(ctx, db, hashToken(presented))
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "refresh token", err)
 	}
 	if tok == nil {
 		return tokenError(c, 400, "invalid_grant", "refresh token is invalid or revoked")
 	}
 	app, err := resolveTokenApp(ctx, db, tok)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	if app == nil {
 		return tokenError(c, 400, "invalid_grant", "refresh token is invalid or revoked")
@@ -104,13 +104,15 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	storageID := tok.Key().Encode()
 	var resp tokenResponse
+	entered := false
 	err = db.RunInTransactionWith(ctx, nil, func(tx orm.DB) error {
+		entered = true
 		cur, err := orm.GetForUpdate[schema.Token](tx, storageID)
 		if orm.IsNotFound(err) {
 			return errReplay
 		}
 		if err != nil {
-			return err
+			return Unanswered("refresh token", err)
 		}
 		if cur.RefreshConsumed {
 			return errReplay
@@ -160,6 +162,9 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_grant", "refresh token expired")
 	}
 	if err != nil {
+		if !entered {
+			return tokenUnread(c, "refresh token", err)
+		}
 		return mintError(c, err)
 	}
 	return c.JSON(200, resp)

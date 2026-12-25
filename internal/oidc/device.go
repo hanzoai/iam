@@ -358,7 +358,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	row, err := store.GetTokenByCode(ctx, db, presented)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "device code", err)
 	}
 	// Unknown, not a device authorization, or already redeemed. isDevice is what
 	// stops an authorization code being redeemed HERE, where neither its PKCE
@@ -374,7 +374,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 
 	app, err := resolveTokenApp(ctx, db, row)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	if app == nil {
 		return tokenError(c, 400, "invalid_grant", "the device code is invalid")
@@ -431,7 +431,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 		}
 	})
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "device code", err)
 	}
 	switch verdict {
 	case "dead":
@@ -450,7 +450,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	owner, name := splitSub(row.User)
 	approver, err := store.GetUserByName(ctx, db, owner, name)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "account", err)
 	}
 	if approver == nil || approver.IsForbidden || approver.IsDeleted || !mayApprove(approver, row, app) {
 		_ = store.DeleteToken(ctx, db, row)

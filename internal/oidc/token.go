@@ -99,6 +99,22 @@ func tokenError(c *zip.Ctx, status int, code, desc string) error {
 	return c.JSON(status, body)
 }
 
+// tokenUnavailable answers a grant the store could not decide: 503, to be tried
+// again with the same credential.
+func tokenUnavailable(c *zip.Ctx) error {
+	c.SetHeader("Retry-After", RetryAfter)
+	return tokenError(c, 503, "temporarily_unavailable", "the grant could not be checked; try again")
+}
+
+// tokenUnread answers for a read that failed with err, logged under read. A row
+// that answered, if not usably, is a server_error.
+func tokenUnread(c *zip.Ctx, read string, err error) error {
+	if IsUnanswered(Unanswered(read, err)) {
+		return tokenUnavailable(c)
+	}
+	return tokenError(c, 500, "server_error", "")
+}
+
 // tokenErrorClient answers a client-authentication failure: 401 invalid_client.
 // The Basic challenge is sent only to a client that authenticated with HTTP
 // Basic, the scheme it names (RFC 6749 §5.2). A client that sent its id in the
@@ -185,11 +201,11 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 
 	tok, err := store.GetTokenByCode(ctx, db, code)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "authorization code", err)
 	}
 	app, err := resolveTokenApp(ctx, db, tok)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	// Unknown code, an app that vanished, or a row that is a DEVICE authorization or
 	// an agent registration rather than an authorization code — one opaque answer, no
@@ -257,13 +273,15 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 	// one is refused the moment it tries to refresh.
 	storageID := tok.Key().Encode()
 	var resp tokenResponse
+	entered := false
 	err = db.RunInTransactionWith(ctx, nil, func(tx orm.DB) error {
+		entered = true
 		fresh, err := orm.GetForUpdate[schema.Token](tx, storageID)
 		if orm.IsNotFound(err) {
 			return ErrCodeUsed
 		}
 		if err != nil {
-			return err
+			return Unanswered("authorization code", err)
 		}
 		if fresh.CodeIsUsed {
 			return ErrCodeUsed
@@ -286,7 +304,10 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 		return redeemErrToResponse(c, err)
 	}
 	if err != nil {
-		if tok.Actor != "" {
+		if !entered {
+			return tokenUnread(c, "authorization code", err)
+		}
+		if tok.Actor != "" && !IsUnanswered(err) {
 			// A refused impersonation code is spent, not parked until the rule
 			// happens to admit it again.
 			tok.CodeIsUsed = true
@@ -327,7 +348,7 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	app, err := store.GetApplicationByClientId(ctx, db, clientID)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	// A public client (no secret) can never use client_credentials.
 	if app == nil || app.ClientSecret == "" || !app.Proves(clientSecret) {
@@ -444,7 +465,7 @@ func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema
 func granted(ctx context.Context, db orm.DB, sub string) ([]schema.OrgRef, error) {
 	rows, err := store.MembershipsByUser(ctx, db, sub)
 	if err != nil {
-		return nil, err
+		return nil, Unanswered("memberships", err)
 	}
 	kept := rows[:0]
 	for _, m := range rows {
@@ -513,7 +534,7 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	app, err := store.GetApplicationByClientId(ctx, db, clientID)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	if app == nil {
 		return tokenErrorClient(c, "client authentication failed")
@@ -582,9 +603,18 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 
 	user, err := resolveLoginUser(ctx, db, org, username, false)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "account", err)
 	}
-	orgPasswordType := loginOrgPasswordType(ctx, db, org)
+	// The organization says how its passwords are stored: without it a right password
+	// would be counted as a wrong one.
+	signinOrg, err := store.GetOrganizationByName(ctx, db, org)
+	if err = Unanswered("organization", err); IsUnanswered(err) {
+		return tokenUnread(c, "organization", err)
+	}
+	orgPasswordType := ""
+	if signinOrg != nil {
+		orgPasswordType = signinOrg.PasswordType
+	}
 	// Credential verify through the ONE lockout-enforcing choke point (F-D1) —
 	// users.Authenticate: a run of wrong passwords locks the account, so the public ROPC
 	// endpoint is not an online brute-force oracle. The lockout refusal is distinct from
@@ -609,7 +639,7 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	// password grant can never bypass 2FA.
 	userOrg, err := store.GetOrganizationByName(ctx, db, user.Owner)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "organization", err)
 	}
 	if factor.Enabled(user) || factor.Mandatory(userOrg, user) {
 		return tokenError(c, 400, "invalid_grant", "two-factor authentication is required; sign in interactively")
@@ -919,7 +949,7 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	if app.Cert != "" {
 		row, err := store.GetCert(ctx, db, app.Owner, app.Cert)
 		if err != nil {
-			return nil, err
+			return nil, Unanswered("signing key", err)
 		}
 		if row != nil && row.Tenant() {
 			return nil, &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert,
@@ -929,7 +959,7 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 	}
 	cert, err := store.GetSigningCert(ctx, db, app.Cert)
 	if err != nil {
-		return nil, err
+		return nil, Unanswered("signing key", err)
 	}
 	// An application never signs with the delegation key, whatever its row names:
 	// that key is unpublished so that what it signs is refused everywhere a
@@ -957,6 +987,9 @@ var errReservedConfined = errors.New("oidc: reserved-org subject is confined to 
 // anything internal, and a named one for the misconfiguration a client operator
 // can actually act on. ONE place, so every grant answers alike.
 func mintError(c *zip.Ctx, err error) error {
+	if IsUnanswered(err) {
+		return tokenUnavailable(c)
+	}
 	if u := (*unsignableError)(nil); errors.As(err, &u) {
 		return tokenError(c, 500, "server_error", u.describe())
 	}
@@ -1118,7 +1151,7 @@ func userClaims(ctx context.Context, db orm.DB, userID string) (Identity, error)
 	}
 	u, err := store.GetUserByName(ctx, db, owner, uname)
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, Unanswered("subject", err)
 	}
 	if u == nil || u.IsDeleted || u.IsForbidden {
 		return Identity{}, ErrNoSubject

@@ -35,7 +35,7 @@ const RetryAfter = "5"
 // it. A row that is not there, or two where one is wanted, is an answer and is
 // returned unchanged, as is nil. read names what was being read.
 func Unanswered(read string, err error) error {
-	if err == nil || isStoreNotFound(err) || errors.Is(err, store.ErrAmbiguous) {
+	if err == nil || isStoreNotFound(err) || errors.Is(err, store.ErrAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) {
 		return err
 	}
 	logUnanswered(read, err)

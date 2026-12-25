@@ -510,7 +510,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 	}
 	row, err := store.GetTokenByCode(ctx, db, hashToken(presented))
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "registration", err)
 	}
 	// Unknown, a device authorization, or already claimed: one answer. isAgent is
 	// what stops a device code being claimed here, where nobody's email was checked.
@@ -523,7 +523,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 	}
 	app, err := resolveTokenApp(ctx, db, row)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	// Re-gated at the claim: an application that stopped registering agents since
 	// the registration must not still mint.
@@ -556,7 +556,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		}
 	})
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "registration", err)
 	}
 	switch verdict {
 	case "dead":
@@ -574,7 +574,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 	// allowed may have changed with them.
 	approver, err := approverOf(ctx, db, row)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "account", err)
 	}
 	if approver == nil || !mayClaim(approver, row) {
 		return tokenError(c, 400, "access_denied", "the approval no longer stands")
@@ -682,26 +682,29 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_grant", "agent registration is not offered here")
 	}
 	claims, err := verifyAgentAssertion(ctx, db, raw, iss)
+	if IsUnanswered(err) {
+		return tokenUnavailable(c)
+	}
 	if err != nil {
 		return tokenError(c, 400, "invalid_grant", "the assertion is invalid or expired")
 	}
 	app, runner, err := assertionApp(ctx, db, iss, assertedClient(raw))
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "client", err)
 	}
 	if app == nil {
 		return tokenError(c, 400, "invalid_grant", "the registration is unknown")
 	}
 	row, err := agentRegistrationRow(ctx, db, app, claims.Subject)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "registration", err)
 	}
 	if row == nil {
 		return tokenError(c, 400, "invalid_grant", "the registration is unknown")
 	}
 	sa, err := agentAccount(ctx, db, row)
 	if err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return tokenUnread(c, "account", err)
 	}
 	if sa == nil || (runner && !isRunnerAccount(sa)) {
 		return tokenError(c, 400, "invalid_grant", "the agent's service account no longer exists")
@@ -713,7 +716,7 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 		scope = runnerScope
 		var owns bool
 		if owns, err = runnerMinterOwns(ctx, db, row, sa.Owner); err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return tokenUnread(c, "membership", err)
 		}
 		if !owns {
 			recordRunner(c, db, schema.ActionRunnerToken, cmp.Or(row.Minter, sa.Owner+"/"+sa.Name), sa, claims.Subject, http.StatusForbidden)

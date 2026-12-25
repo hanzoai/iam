@@ -328,7 +328,7 @@ func recordRunner(c *zip.Ctx, db orm.DB, action, user string, sa *schema.User, r
 func runnerAccess(ctx context.Context, db orm.DB, app *schema.Application, sa *schema.User, regID, iss string, at origin, now time.Time) (string, time.Duration, error) {
 	sa, err := runnerSubject(ctx, db, sa)
 	if err != nil {
-		return "", 0, err
+		return "", 0, Unanswered("account", err)
 	}
 	signer, err := signerFor(ctx, db, app, iss, at)
 	if err != nil {
