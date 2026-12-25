@@ -9,6 +9,7 @@ import (
 
 	"hanzo.ai/iam/internal/faultdb"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/schema"
 )
 
 // A sign-out the server cannot finish clears the browser and says so; it is
@@ -48,5 +49,32 @@ func TestAnUnfinishedSignoutIsNotAnsweredAsDone(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// What that answer says to do is true: signing in again and out ends the grants
+// the unfinished sign-out left.
+func TestSigningInAndOutAgainEndsWhatAnUnfinishedSignoutLeft(t *testing.T) {
+	for _, kind := range []string{"tokens", "sessions"} {
+		good, rows := newServer(t)
+		seedApp(t, rows, appOpts{clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
+		refreshToken := grantViaPKCE(t, good, "conf", "openid offline_access")["refresh_token"].(string)
+		old := signIn(t, good, "conf")
+		app, db := faulty(rows)
+		db.FailWrite(kind, errors.New("connection refused"))
+		if resp := logout(t, app, old, "", ""); resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("%s: status %d", kind, resp.StatusCode)
+		}
+		db.FailWrite(kind, nil)
+
+		logout(t, app, signIn(t, app, "conf"), "", "")
+		if n := many[schema.Token](t, rows, "User=", "hanzo/alice"); n != 0 {
+			t.Errorf("%s: %d token rows left", kind, n)
+		}
+		if status, out := refresh(t, app, "conf", refreshToken, nil); status == 200 {
+			t.Errorf("%s: the grant still renews: %v", kind, out)
+		}
+		t.Logf("%s: the old session cookie still resolves: %v", kind, sessionLives(t, app, old))
 	}
 }

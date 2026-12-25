@@ -260,7 +260,7 @@ func everywhere(c *zip.Ctx) bool {
 
 // signoutUnfinishedMessage is what a person is told when this browser is signed
 // out and the server could not end everything.
-const signoutUnfinishedMessage = "Signed out here. We could not end your other sessions; please try again."
+const signoutUnfinishedMessage = "You are signed out in this browser. Some apps may still be signed in. To end them, sign in again and then sign out."
 
 // signoutUnfinished answers such a sign-out: a page for a browser, the refusal
 // envelope for a program.
@@ -271,7 +271,7 @@ func signoutUnfinished(c *zip.Ctx) error {
 	}
 	c.SetHeader("Content-Type", "text/html; charset=utf-8")
 	return c.String(http.StatusServiceUnavailable, `<!doctype html><html lang="en"><meta charset="utf-8">`+
-		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out here</title>`+
+		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out in this browser</title>`+
 		`<p>`+signoutUnfinishedMessage+`</p>`)
 }
 
