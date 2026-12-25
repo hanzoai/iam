@@ -407,7 +407,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			//
 			// An invited account founds nothing: it joins the org whose admin asked it to.
 			if invite == nil && app.OrgChoiceMode == orgChoiceCreate {
-				org, err := found(ctx, tx, created)
+				org, err := charter(ctx, tx, created)
 				if err != nil {
 					return err
 				}
