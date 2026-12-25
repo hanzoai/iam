@@ -158,59 +158,57 @@ func (h *Sessions) Get(_ context.Context, in *SessionRef) (*schema.Session, erro
 func (h *Sessions) Create(_ context.Context, in *CreateSessionIn) (*schema.Session, error) {
 	id := sessionID(in.Owner, in.Name, in.Application)
 
-	existing, err := orm.Get[schema.Session](h.db, id)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return nil, err
-	}
-
 	// The sign-in mints its own cookie id. The list on a session row is what a
 	// presented cookie is checked against, so an id in it is a browser that stays
 	// authenticated — the one thing signing in produces and never something a
 	// request names. NewSID is the same 256 bits of randomness every other sign-in
 	// here draws, so the CRUD and the sign-in ceremony mint one identically.
 	sid := NewSID()
-	if existing != nil {
-		existing.SessionId = mergeSessionIds(existing.SessionId, []string{sid}, in.ExclusiveSignin)
-		existing.CreatedTime = now()
-		if err := existing.Update(); err != nil {
-			return nil, err
+	var out *schema.Session
+	err := change(h.db, id, func(tx orm.DB, existing *schema.Session) error {
+		if existing != nil {
+			existing.SessionId = mergeSessionIds(existing.SessionId, []string{sid}, in.ExclusiveSignin)
+			existing.CreatedTime = now()
+			out = existing
+			return existing.Update()
 		}
-		return existing, nil
-	}
-
-	s := orm.New[schema.Session](h.db)
-	s.SetId(id)
-	s.Owner = in.Owner
-	s.Name = in.Name
-	s.Application = in.Application
-	s.SessionId = []string{sid}
-	s.CreatedTime = now()
-	if err := s.Create(); err != nil {
+		s := orm.New[schema.Session](tx)
+		s.SetId(id)
+		s.Owner = in.Owner
+		s.Name = in.Name
+		s.Application = in.Application
+		s.SessionId = []string{sid}
+		s.CreatedTime = now()
+		out = s
+		return s.Create()
+	})
+	if err != nil {
 		return nil, err
 	}
-	return s, nil
+	return out, nil
 }
 
 // Update names the browsers a session keeps — signing out the ones you leave off
 // while the session itself stays live. A session that does not exist is reported
 // as missing rather than created.
 func (h *Sessions) Update(_ context.Context, in *UpdateSessionIn) (*schema.Session, error) {
-	s, err := orm.Get[schema.Session](h.db, sessionID(in.Owner, in.Name, in.Application))
-	if err != nil {
-		if errors.Is(err, orm.ErrNotFound) {
-			return nil, zip.ErrNotFound("session not found")
+	var out *schema.Session
+	err := change(h.db, sessionID(in.Owner, in.Name, in.Application), func(_ orm.DB, s *schema.Session) error {
+		if s == nil {
+			return zip.ErrNotFound("session not found")
 		}
+		// Keeping is the whole operation: the result is the browsers already on the
+		// row that the request kept, so leaving one off signs it out and naming one
+		// that is not there adds nothing. A row's ids come from signing in, so an
+		// update can only ever take them away.
+		s.SessionId = keepSessionIds(s.SessionId, in.SessionId)
+		out = s
+		return s.Update()
+	})
+	if err != nil {
 		return nil, err
 	}
-	// Keeping is the whole operation: the result is the browsers already on the row
-	// that the request kept, so leaving one off signs it out and naming one that is
-	// not there adds nothing. A row's ids come from signing in, so an update can
-	// only ever take them away.
-	s.SessionId = keepSessionIds(s.SessionId, in.SessionId)
-	if err := s.Update(); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return out, nil
 }
 
 // Delete signs a person out of one application — the session ends and every

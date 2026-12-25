@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/fiber/v3"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -646,27 +647,45 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 			keep = sc.SID
 		}
 	}
-	rows, err := orm.TypedQuery[schema.Session](db).
-		Filter("Owner=", owner).Filter("Name=", name).GetAll(ctx)
-	if err != nil {
-		return err
-	}
-	for _, s := range rows {
-		kept := make([]string, 0, 1)
-		for _, sid := range s.SessionId {
-			if sid == keep {
-				kept = append(kept, sid)
-			}
-		}
-		if len(kept) == len(s.SessionId) {
-			continue
-		}
-		s.SessionId = kept
-		if err := s.Update(); err != nil {
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		rows, err := orm.TypedQuery[schema.Session](tx).
+			Filter("Owner=", owner).Filter("Name=", name).GetAll(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		for _, s := range rows {
+			kept := make([]string, 0, 1)
+			for _, sid := range s.SessionId {
+				if sid == keep {
+					kept = append(kept, sid)
+				}
+			}
+			if len(kept) == len(s.SessionId) {
+				continue
+			}
+			s.SessionId = kept
+			if err := s.Update(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// change hands fn the session row id as the lock holder reads it, nil when there
+// is none, in one transaction with whatever fn writes. A sign-in and a sign-out
+// write the same list, and neither writes over what the other did.
+func change(db orm.DB, id string, fn func(tx orm.DB, s *schema.Session) error) error {
+	return db.RunInTransaction(context.Background(), func(tx orm.DB) error {
+		s, err := orm.GetForUpdate[schema.Session](tx, id)
+		if errors.Is(err, orm.ErrNotFound) || errors.Is(err, ormdb.ErrNoSuchEntity) {
+			return fn(tx, nil)
+		}
+		if err != nil {
+			return err
+		}
+		return fn(tx, s)
+	})
 }
 
 // registerSID appends sid to the (owner, name, application) session row's active
@@ -674,45 +693,45 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 // Mirrors the Sessions.Create persist path exactly (one way to write a session).
 func registerSID(db orm.DB, owner, name, application, sid string) error {
 	id := sessionID(owner, name, application)
-	existing, err := orm.Get[schema.Session](db, id)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return err
-	}
-	if existing != nil {
-		existing.SessionId = capSessionIds(append(existing.SessionId, sid))
-		return existing.Update()
-	}
-	s := orm.New[schema.Session](db)
-	s.SetId(id)
-	s.Owner, s.Name, s.Application = owner, name, application
-	s.SessionId = []string{sid}
-	s.CreatedTime = now()
-	return s.Create()
+	return change(db, id, func(tx orm.DB, existing *schema.Session) error {
+		if existing != nil {
+			existing.SessionId = capSessionIds(append(existing.SessionId, sid))
+			return existing.Update()
+		}
+		s := orm.New[schema.Session](tx)
+		s.SetId(id)
+		s.Owner, s.Name, s.Application = owner, name, application
+		s.SessionId = []string{sid}
+		s.CreatedTime = now()
+		return s.Create()
+	})
 }
 
 // revokeSID drops one sid from the (owner, name, application) session row — the
 // inverse of registerSID, so a cookie carried over to a new key cannot be replayed
 // under the old one. A missing row is already revoked.
 func revokeSID(db orm.DB, owner, name, application, sid string) error {
-	s, err := orm.Get[schema.Session](db, sessionID(owner, name, application))
-	// A row that is not there, or cannot be read, lists no session as live.
-	if errors.Is(err, orm.ErrNotFound) || store.Unreadable(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	kept := make([]string, 0, len(s.SessionId))
-	for _, id := range s.SessionId {
-		if id != sid {
-			kept = append(kept, id)
+	err := change(db, sessionID(owner, name, application), func(_ orm.DB, s *schema.Session) error {
+		if s == nil {
+			return nil
 		}
-	}
-	if len(kept) == len(s.SessionId) {
+		kept := make([]string, 0, len(s.SessionId))
+		for _, id := range s.SessionId {
+			if id != sid {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == len(s.SessionId) {
+			return nil
+		}
+		s.SessionId = kept
+		return s.Update()
+	})
+	// A row that cannot be read lists no session as live.
+	if store.Unreadable(err) {
 		return nil
 	}
-	s.SessionId = kept
-	return s.Update()
+	return err
 }
 
 // sidActive reports whether sid is still listed on the (owner, name, application)
