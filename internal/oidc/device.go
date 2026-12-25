@@ -329,6 +329,7 @@ func deviceHandler(db orm.DB) zip.Handler {
 			Requested:      now.Unix(),
 		}
 		row.Name = "dc-" + deviceCode[:24]
+		// No account to hold: nobody has approved the request yet.
 		if err := store.PersistToken(ctx, db, row); err != nil {
 			return mintError(c, err)
 		}

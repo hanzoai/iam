@@ -22,6 +22,7 @@ import (
 	fiber "zap-proto.io/fiber/v3"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/internal/users"
@@ -586,14 +587,16 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 	}
 	codeRow.RedirectUri = p.RedirectUri
 	codeRow.Nonce = p.AppNonce
-	if err := store.PersistToken(ctx, db, codeRow); err != nil {
+	if err := grantRow(ctx, db, codeRow, sessions.Since(c.Fiber())); err != nil {
 		return "", err
 	}
 	// Someone just proved who they are to this IdP through another provider, so the
 	// IdP remembers them — the same tail loginGrant has. Without it a Google or
 	// GitHub sign-in left the person anonymous on hanzo.id itself and re-prompted by
 	// every other app: the relying party got its code and the IdP forgot the human.
-	_ = sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, app.Name, true)
+	if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, app.Name, true); errors.Is(err, errVoided) {
+		return "", err
+	}
 	v := url.Values{}
 	v.Set("code", codeRow.Code)
 	setIfPresent(v, "state", p.AppState)
@@ -692,7 +695,24 @@ func fedMintErrorRedirect(c *zip.Ctx, st *schema.FederationState, err error) err
 	if err == errPKCERequired {
 		return fedErrorRedirect(c, st, "invalid_request", "PKCE is required for public clients")
 	}
+	if errors.Is(err, errVoided) {
+		return fedErrorRedirect(c, st, "access_denied", "the account ended its sign-ins; sign in again")
+	}
 	return fedResolveErrorRedirect(c, st, err)
+}
+
+// fedResumeError answers a federated sign-in that was parked and whose code
+// could not be minted.
+func fedResumeError(c *zip.Ctx, err error) error {
+	switch {
+	case err == errPKCERequired:
+		return httpx.Err(c, "PKCE is required for public clients")
+	case errors.Is(err, errAddressHeld):
+		return httpx.Err(c, msgAddressHeld)
+	case errors.Is(err, errVoided):
+		return signedOut(c)
+	}
+	return httpx.Err(c, "internal error")
 }
 
 // The ways resolving a local identity is REFUSED rather than broken. Each is a

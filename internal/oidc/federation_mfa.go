@@ -5,7 +5,6 @@ package oidc
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -104,13 +103,7 @@ func federationMfaHandler(db orm.DB) zip.Handler {
 		}
 		loc, err := federationMint(c, db, app, user, p, nowFunc())
 		if err != nil {
-			if err == errPKCERequired {
-				return httpx.Err(c, "PKCE is required for public clients")
-			}
-			if errors.Is(err, errAddressHeld) {
-				return httpx.Err(c, msgAddressHeld)
-			}
-			return httpx.Err(c, "internal error")
+			return fedResumeError(c, err)
 		}
 		// The SPA navigates the browser to this RP redirect (redirect_uri?code&state).
 		return httpx.Ok(c, loc)
@@ -187,13 +180,7 @@ func federationEnrollFinish(c *zip.Ctx, db orm.DB, id string) error {
 	}
 	loc, err := federationMint(c, db, app, user, *p.Fed, now)
 	if err != nil {
-		if err == errPKCERequired {
-			return httpx.Err(c, "PKCE is required for public clients")
-		}
-		if errors.Is(err, errAddressHeld) {
-			return httpx.Err(c, msgAddressHeld)
-		}
-		return httpx.Err(c, "internal error")
+		return fedResumeError(c, err)
 	}
 	return httpx.Ok(c, loc)
 }
@@ -257,13 +244,7 @@ func federationPasswordFinish(c *zip.Ctx, db orm.DB, id string) error {
 	}
 	loc, err := federationMint(c, db, app, user, *p.Fed, now)
 	if err != nil {
-		if err == errPKCERequired {
-			return httpx.Err(c, "PKCE is required for public clients")
-		}
-		if errors.Is(err, errAddressHeld) {
-			return httpx.Err(c, msgAddressHeld)
-		}
-		return httpx.Err(c, "internal error")
+		return fedResumeError(c, err)
 	}
 	return httpx.Ok(c, loc)
 }

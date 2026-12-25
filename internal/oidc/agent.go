@@ -459,6 +459,8 @@ func agentIdentityHandler(db orm.DB) zip.Handler {
 			Requested:      now.Unix(),
 			LoginHint:      hint,
 		}
+		// No account to hold: a registration is pending until a person approves it
+		// (approveDevice, which holds theirs).
 		if err := store.PersistToken(ctx, db, row); err != nil {
 			return mintError(c, err)
 		}

@@ -292,3 +292,65 @@ func TestAParkedSignInEndsWithAReset(t *testing.T) {
 		t.Errorf("token rows %d->%d", rows, n)
 	}
 }
+
+// A sign-in through another provider that is under way when the account ends its
+// sign-ins writes no code and no session.
+func TestAProviderSignInUnderWayEndsWithAReset(t *testing.T) {
+	app, rows := newServer(t)
+	seedApp(t, rows, appOpts{clientID: "webapp", signup: true, redirectURIs: []string{testRedirect}})
+	m := newMockOIDC(t, fedGoogleCID)
+	seedOIDCProvider(t, rows, "webapp", m)
+	signin := func(app *zip.App) (state, cookie string) {
+		q, cookie := beginAuthorize(t, app, "webapp", fedProvGoogle)
+		m.mu.Lock()
+		m.nonce = q.Get("nonce")
+		m.mu.Unlock()
+		return q.Get("state"), cookie
+	}
+	state, cookie := signin(app)
+	requireRedirect(t, callback(t, app, state, "idp-code-1", cookie), testRedirect)
+	users1, err := orm.TypedQuery[schema.User](rows).GetAll(context.Background())
+	if err != nil || len(users1) != 1 {
+		t.Fatalf("accounts: %d %v", len(users1), err)
+	}
+	who := users1[0]
+	held := func() (sessions, tokens int) {
+		ss, err := orm.TypedQuery[schema.Session](rows).Filter("Name=", who.Name).GetAll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range ss {
+			sessions += len(s.SessionId)
+		}
+		n, err := orm.TypedQuery[schema.Token](rows).Count(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sessions, n
+	}
+
+	gated, db := holding(rows)
+	state, cookie = signin(gated)
+	arrived, release := db.hold("oidc.grantRow", 1)
+	done := make(chan *http.Response, 1)
+	go func() { done <- callback(t, gated, state, "idp-code-2", cookie) }()
+	select {
+	case <-arrived:
+	case resp := <-done:
+		t.Fatalf("the code was written without holding the account: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if err := rows.RunInTransaction(context.Background(), func(tx orm.DB) error {
+		return store.Void(context.Background(), tx, who.Owner, who.Name, "", users.Act(context.Background(), who.Owner, "password reset"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessionsBefore, tokensBefore := held()
+	release()
+	resp := <-done
+	if loc := mustQuery(t, resp.Header.Get("Location")); loc.Get("code") != "" || loc.Get("error") != "access_denied" {
+		t.Errorf("%d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if s, n := held(); s != sessionsBefore || n != tokensBefore {
+		t.Errorf("sessions %d->%d, token rows %d->%d", sessionsBefore, s, tokensBefore, n)
+	}
+}

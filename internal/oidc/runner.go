@@ -197,6 +197,9 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			Minter:       caller.Owner + "/" + caller.Name,
 			Requested:    now.Unix(),
 		}
+		// No account lock: this files a service account's registration on a minter's
+		// authority, no password proves it, and each use asks the account
+		// (agentAccount).
 		if err := store.PersistToken(ctx, db, row); err != nil {
 			return mintError(c, err)
 		}

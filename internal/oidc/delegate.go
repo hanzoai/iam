@@ -223,6 +223,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	// 'dl-' beside 'tx-', 'iut-' and 'as-': revocable by the client that asked,
 	// and live to introspection while the row stands.
 	row.Name = "dl-" + hashToken(access)[:32]
+	// A delegated run holds no account: no void ends it (store.Voided).
 	if err := store.PersistToken(ctx, db, row); err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}

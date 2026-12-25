@@ -165,6 +165,8 @@ func (h *Sessions) Create(_ context.Context, in *CreateSessionIn) (*schema.Sessi
 	// here draws, so the CRUD and the sign-in ceremony mint one identically.
 	sid := NewSID()
 	var out *schema.Session
+	// No account lock (store.Hold): an administrator writing a row is not the
+	// person proving themselves, and no cookie carries the id.
 	err := change(h.db, id, func(tx orm.DB, existing *schema.Session) error {
 		if existing != nil {
 			existing.SessionId = mergeSessionIds(existing.SessionId, []string{sid}, in.ExclusiveSignin)

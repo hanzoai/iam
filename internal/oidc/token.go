@@ -320,6 +320,7 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 			// A refused impersonation code is spent, not parked until the rule
 			// happens to admit it again.
 			tok.CodeIsUsed = true
+			// Spends the code and grants nothing, so it holds no account.
 			_ = store.SaveToken(ctx, db, tok)
 		}
 		return mintError(c, err)
@@ -478,6 +479,8 @@ func (m *machine) token(ctx context.Context, db orm.DB, app *schema.Application,
 		AccessTokenHash: hashToken(access),
 	}
 	row.Name = mark + "-" + hashToken(access)[:32]
+	// An application's own token holds no account: no password proves it, and a
+	// machine client mints one every few seconds.
 	if err := store.PersistToken(ctx, db, row); err != nil {
 		return tokenResponse{}, err
 	}

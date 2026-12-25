@@ -144,6 +144,8 @@ func addToken(db orm.DB) zip.TypedHandler[schema.Token, tokenResult] {
 		// orm.New binds the store and applies defaults; copy the decoded domain
 		// fields over it, then restore the bound Model so its db handle and key
 		// survive the assignment.
+		// No account lock: an administrator writing a row is not the person proving
+		// themselves.
 		t := orm.New[schema.Token](db)
 		model := t.Model
 		*t = *in
