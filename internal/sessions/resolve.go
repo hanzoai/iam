@@ -78,8 +78,14 @@ func Open(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application 
 	// session is: this is the one place a human has just done it, whatever they did
 	// it with. Before the live-session check, because the fact being recorded is
 	// the PROOF that just happened, not whether a cookie had to be minted for it.
-	store.RecordSignin(ctx, db, owner, name)
-	list := Accounts(ctx, c, db)
+	// Only a failed read is returned; the stamp itself is best-effort.
+	if err := store.RecordSignin(ctx, db, owner, name); err != nil {
+		return err
+	}
+	list, err := Accounts(ctx, c, db)
+	if err != nil {
+		return err
+	}
 	for i, sc := range list {
 		if sc.Owner != owner || sc.Name != name {
 			continue
@@ -125,12 +131,16 @@ func set(ctx context.Context, c fiber.Ctx, db orm.DB, sc Cookie) error {
 	if _, err := keyFor(ctx, db); err != nil {
 		return err
 	}
+	others, err := Accounts(ctx, c, db)
+	if err != nil {
+		return err
+	}
 	sc.SID = NewSID()
 	if err := registerSID(db, sc.Owner, sc.Name, sc.Application, sc.SID); err != nil {
 		return err
 	}
 	list := []Cookie{sc}
-	for _, held := range Accounts(ctx, c, db) {
+	for _, held := range others {
 		if held.Owner == sc.Owner && held.Name == sc.Name {
 			revokeSID(db, held.Owner, held.Name, held.Application, held.SID)
 			continue
@@ -363,31 +373,36 @@ func Lookup(ctx context.Context, raw string, db orm.DB) (*Cookie, error) {
 // the admin org fails it), expiry, and the sid still being listed on the Session
 // row — so a logout, a re-key, or an operator revoking a session kills a captured
 // copy of the cookie immediately rather than at expiry. A session that fails any
-// of them is skipped, and the rest still resolve.
-func Accounts(ctx context.Context, c fiber.Ctx, db orm.DB) []Cookie {
+// of them is skipped, and the rest still resolve. A store that could not be asked
+// is an error and no list: who is signed in here is then not known.
+func Accounts(ctx context.Context, c fiber.Ctx, db orm.DB) ([]Cookie, error) {
 	return AccountsValue(ctx, c.Cookies(CookieName), db)
 }
 
-// AccountsValue is Accounts for a caller holding the cookie VALUE. Accounts and
-// Current both delegate here, so every reader runs the identical checks.
-func AccountsValue(ctx context.Context, raw string, db orm.DB) []Cookie {
+// AccountsValue is Accounts for a caller holding the cookie VALUE.
+func AccountsValue(ctx context.Context, raw string, db orm.DB) ([]Cookie, error) {
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
-	key, err := keyFor(ctx, db)
-	if err != nil {
-		return nil
+	cert, err := store.PlatformSigningCert(ctx, db)
+	if err != nil || cert == nil {
+		return nil, err
 	}
+	key := SessionKey(cert.PrivateKey)
 	var list []Cookie
 	for _, sc := range signed(raw, key) {
 		if holds(list, sc.Owner, sc.Name) {
 			continue
 		}
-		if sidActive(db, sc.Owner, sc.Name, sc.Application, sc.SID) {
+		active, err := sidListed(db, sc.Owner, sc.Name, sc.Application, sc.SID)
+		if err != nil {
+			return nil, err
+		}
+		if active {
 			list = append(list, sc)
 		}
 	}
-	return list
+	return list, nil
 }
 
 // signed returns the sessions in a cookie value whose signature and expiry
@@ -477,7 +492,10 @@ func End(ctx context.Context, c fiber.Ctx, db orm.DB, named func(Cookie) bool) (
 	if c.Cookies(CookieName) != "" && !RequestOf(c).ends() {
 		return nil, ErrForgeable
 	}
-	list := Accounts(ctx, c, db)
+	list, err := Accounts(ctx, c, db)
+	if err != nil {
+		return nil, err
+	}
 	kept := make([]Cookie, 0, len(list))
 	var ended []Cookie
 	for _, sc := range list {
@@ -513,7 +531,10 @@ func Switch(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name string) (bo
 	if Forgeable(RequestOf(c)) {
 		return false, ErrForgeable
 	}
-	list := Accounts(ctx, c, db)
+	list, err := Accounts(ctx, c, db)
+	if err != nil {
+		return false, err
+	}
 	for i, sc := range list {
 		if sc.Owner != owner || sc.Name != name {
 			continue
@@ -548,8 +569,8 @@ func Switch(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name string) (bo
 //
 // Reports whether the cookie was re-issued.
 func Rekey(ctx context.Context, c fiber.Ctx, db orm.DB, newOwner string) bool {
-	list := Accounts(ctx, c, db)
-	if newOwner == "" || len(list) == 0 || list[0].Owner == newOwner || !fromIssuer(c) {
+	list, err := Accounts(ctx, c, db)
+	if err != nil || newOwner == "" || len(list) == 0 || list[0].Owner == newOwner || !fromIssuer(c) {
 		return false
 	}
 	old := list[0]
@@ -581,7 +602,9 @@ func Rekey(ctx context.Context, c fiber.Ctx, db orm.DB, newOwner string) bool {
 // Best-effort throughout: a session that cannot be read is one that will not resolve.
 func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name string) {
 	keep := ""
-	for _, sc := range Accounts(ctx, c, db) {
+	// A browser that cannot be read keeps nothing: every session ends.
+	held, _ := Accounts(ctx, c, db)
+	for _, sc := range held {
 		if sc.Owner == owner && sc.Name == name {
 			keep = sc.SID
 		}

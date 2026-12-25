@@ -135,11 +135,11 @@ func TestHotCache_ApplicationAndProviderL1L2AndInvalidation(t *testing.T) {
 	}
 
 	// FindLinkedProvider resolves provider-google directly and populates cache.
-	p1 := FindLinkedProvider(ctx, db, got3, "provider-google", nil)
+	p1, _ := FindLinkedProvider(ctx, db, got3, "provider-google", nil)
 	if p1 == nil || p1.ClientId != "google-client-1" {
 		t.Fatalf("FindLinkedProvider exact match = %+v", p1)
 	}
-	p2 := FindLinkedProvider(ctx, db, got3, "google", nil)
+	p2, _ := FindLinkedProvider(ctx, db, got3, "google", nil)
 	if p2 == nil || p2.ClientId != "google-client-1" {
 		t.Fatalf("FindLinkedProvider type match = %+v", p2)
 	}
@@ -207,7 +207,7 @@ func BenchmarkFindLinkedProvider(b *testing.B) {
 			if err != nil || a == nil {
 				b.Fatalf("app err=%v", err)
 			}
-			if p := FindLinkedProvider(ctx, db, a, "provider-google", nil); p == nil {
+			if p, _ := FindLinkedProvider(ctx, db, a, "provider-google", nil); p == nil {
 				b.Fatal("provider nil")
 			}
 		}
@@ -216,14 +216,14 @@ func BenchmarkFindLinkedProvider(b *testing.B) {
 		EnableCache(time.Minute, nil)
 		defer DisableCache()
 		a0, _ := GetApplicationByClientId(ctx, db, "hanzo-app")
-		_ = FindLinkedProvider(ctx, db, a0, "provider-google", nil)
+		_, _ = FindLinkedProvider(ctx, db, a0, "provider-google", nil)
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			a, err := GetApplicationByClientId(ctx, db, "hanzo-app")
 			if err != nil || a == nil {
 				b.Fatalf("app err=%v", err)
 			}
-			if p := FindLinkedProvider(ctx, db, a, "provider-google", nil); p == nil {
+			if p, _ := FindLinkedProvider(ctx, db, a, "provider-google", nil); p == nil {
 				b.Fatal("provider nil")
 			}
 		}

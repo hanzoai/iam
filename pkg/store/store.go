@@ -1239,7 +1239,11 @@ func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) {
 		if item == nil || item.Name == "" {
 			continue
 		}
-		if p, err := GetProvider(ctx, db, ProviderOwner(item), item.Name); err == nil && p != nil {
+		p, err := GetProvider(ctx, db, ProviderOwner(item), item.Name)
+		if err != nil {
+			return // a store that does not answer is not asked about the next link
+		}
+		if p != nil {
 			item.Provider = p
 		}
 	}

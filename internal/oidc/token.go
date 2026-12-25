@@ -641,7 +641,10 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 	// users.Authenticate: a run of wrong passwords locks the account, so the public ROPC
 	// endpoint is not an online brute-force oracle. The lockout refusal is distinct from
 	// a bad credential but still reveals nothing about correctness.
-	ok, locked := users.Authenticate(ctx, db, user, password, orgPasswordType, now)
+	ok, locked, err := users.Authenticate(ctx, db, user, password, orgPasswordType, now)
+	if err != nil {
+		return tokenUnread(c, "account", err)
+	}
 	if locked {
 		return tokenError(c, 400, "invalid_grant", "too many failed attempts; the account is temporarily locked")
 	}

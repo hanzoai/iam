@@ -75,7 +75,7 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 	// token beforehand.
 	missing, err := factor.RequiredFactors(ctx, db, org, user)
 	if err != nil {
-		return true, err
+		return true, Unanswered("factors", err)
 	}
 	if len(missing) > 0 {
 		allow, err := proofBeforeEnroll(c, db, user, org, verificationType, now)
@@ -115,7 +115,7 @@ func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organiz
 
 	n, err := factor.PasskeyCount(ctx, db, user)
 	if err != nil {
-		return true, err
+		return true, Unanswered("factors", err)
 	}
 	hasPasskey := n > 0
 

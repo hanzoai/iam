@@ -26,16 +26,17 @@ import (
 // provider all arrive there, so none of them needs to remember to record it and
 // none of them can disagree about what it means.
 //
-// Best effort, and it takes no error back to the caller: the person HAS signed in,
-// and failing their login because a timestamp would not persist trades a working
-// sign-in for a bookkeeping field.
-func RecordSignin(ctx context.Context, db orm.DB, owner, name string) {
+// The write is best effort: the person HAS signed in, and failing their login
+// because a timestamp would not persist trades a working sign-in for a
+// bookkeeping field. The error is of the read before it, so that a caller asks a
+// store that did not answer nothing more.
+func RecordSignin(ctx context.Context, db orm.DB, owner, name string) error {
 	if owner == "" || name == "" {
-		return
+		return nil
 	}
 	keyed, err := GetUserByName(ctx, db, owner, name)
 	if err != nil || keyed == nil {
-		return
+		return err
 	}
 	stamp := time.Now().UTC().Format(time.RFC3339)
 	_ = db.RunInTransaction(ctx, func(tx orm.DB) error {
@@ -46,4 +47,5 @@ func RecordSignin(ctx context.Context, db orm.DB, owner, name string) {
 		fresh.LastSigninTime = stamp
 		return fresh.UpdateCtx(ctx)
 	})
+	return nil
 }

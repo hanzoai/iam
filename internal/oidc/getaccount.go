@@ -83,18 +83,29 @@ type browserAccount struct {
 func getAccounts(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		c.SetHeader("Cache-Control", "no-store")
-		return httpx.Ok(c, browserAccounts(c, db))
+		list, err := browserAccounts(c, db)
+		if err != nil {
+			return httpx.Write(c, Unavailable())
+		}
+		return httpx.Ok(c, list)
 	}
 }
 
 // browserAccounts is everyone signed in on the calling browser, the current
 // account first, each read from its own row: an account forbidden or deleted since
 // it signed in is left out.
-func browserAccounts(c *zip.Ctx, db orm.DB) []browserAccount {
+func browserAccounts(c *zip.Ctx, db orm.DB) ([]browserAccount, error) {
 	ctx := c.Context()
 	list := []browserAccount{}
-	for _, sc := range sessions.Accounts(ctx, c.Fiber(), db) {
+	held, err := sessions.Accounts(ctx, c.Fiber(), db)
+	if err != nil {
+		return nil, Unanswered("session", err)
+	}
+	for _, sc := range held {
 		u, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name)
+		if err = Unanswered("account", err); IsUnanswered(err) {
+			return nil, err
+		}
 		if err != nil || u == nil || u.IsForbidden || u.IsDeleted {
 			continue
 		}
@@ -107,7 +118,7 @@ func browserAccounts(c *zip.Ctx, db orm.DB) []browserAccount {
 			Avatar:      u.Picture(),
 		})
 	}
-	return list
+	return list, nil
 }
 
 // accountsBody names the account to make current, by its subject.
@@ -136,9 +147,15 @@ func putAccounts(db orm.DB) zip.Handler {
 			return httpx.Fail(c, http.StatusBadRequest, "name the account to switch to by its subject", "")
 		}
 		var found *sessions.Cookie
-		list := sessions.Accounts(ctx, c.Fiber(), db)
+		list, err := sessions.Accounts(ctx, c.Fiber(), db)
+		if err != nil {
+			return httpx.Write(c, answerUnread("session", err))
+		}
 		for i := range list {
 			u, err := store.GetUserByName(ctx, db, list[i].Owner, list[i].Name)
+			if err = Unanswered("account", err); IsUnanswered(err) {
+				return httpx.Write(c, Unavailable())
+			}
 			if err == nil && u != nil && !u.IsForbidden && !u.IsDeleted && subjectOf(u) == in.Current {
 				found = &list[i]
 				break
@@ -152,7 +169,10 @@ func putAccounts(db orm.DB) zip.Handler {
 		}
 		// The list is read from the cookie the request carried, so put the chosen
 		// account first here rather than reading it back from the response.
-		out := browserAccounts(c, db)
+		out, err := browserAccounts(c, db)
+		if err != nil {
+			return httpx.Write(c, Unavailable())
+		}
 		for i, a := range out {
 			if a.Sub == in.Current {
 				out = append(append([]browserAccount{a}, out[:i]...), out[i+1:]...)

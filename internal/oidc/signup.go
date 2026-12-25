@@ -546,7 +546,7 @@ func Settle(ctx context.Context, db orm.DB, app *schema.Application, user *schem
 func seatedAbove(ctx context.Context, db orm.DB, user *schema.User) (bool, error) {
 	seats, err := store.MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
 	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return false, err
+		return false, Unanswered("memberships", err)
 	}
 	for _, m := range seats {
 		if m.Org == user.Owner && m.Role != store.RoleMember {

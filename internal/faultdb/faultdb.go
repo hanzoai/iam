@@ -100,6 +100,13 @@ func (q query) GetAll(ctx context.Context, dst any) ([]orm.Key, error) {
 	return q.Query.GetAll(ctx, dst)
 }
 
+func (q query) ById(id string, dst any) (orm.Key, bool, error) {
+	if err := q.db.refusal(q.kind, q.filters+" "+id); err != nil {
+		return nil, false, err
+	}
+	return q.Query.ById(id, dst)
+}
+
 func (q query) First(dst any) (orm.Key, bool, error) {
 	if err := q.db.refusal(q.kind, q.filters); err != nil {
 		return nil, false, err

@@ -54,7 +54,7 @@ type jwksSource struct {
 func (s *jwksSource) serve(c *zip.Ctx) error {
 	body, etag, err := s.set.current(func() ([]byte, string, error) { return publish(c.Context(), s.db) })
 	if err != nil {
-		return c.JSON(500, map[string]string{"error": "server_error"})
+		return keysUnread(c, err)
 	}
 	c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(jwksTTL/time.Second)))
 	c.SetHeader("ETag", etag)
@@ -89,6 +89,7 @@ type keySet struct {
 	etag   string
 	at     time.Time // when the held set was read
 	failed time.Time // when a read last failed; zero once one succeeds
+	err    error     // the last failed read's
 }
 
 // jwksRetry is how often a store that is failing is asked again while a good set is
@@ -98,9 +99,19 @@ type keySet struct {
 // behind its own attempt, which is slower than the per-request read this replaced.
 const jwksRetry = 5 * time.Second
 
+// keysUnread answers a key set that could not be made: 503 when the store did not
+// answer, so that a verifier asks again.
+func keysUnread(c *zip.Ctx, err error) error {
+	if IsUnanswered(err) {
+		return unanswered(c)
+	}
+	return c.JSON(500, map[string]string{"error": "server_error"})
+}
+
 // current returns the held set, calling read only when nothing is held or the TTL has
 // passed. It knows nothing about certificates or a database — it holds bytes.
 func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, error) {
+	asked := time.Now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.body != nil && time.Since(k.at) < jwksTTL {
@@ -109,10 +120,15 @@ func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, e
 	if k.body != nil && !k.failed.IsZero() && time.Since(k.failed) < jwksRetry {
 		return k.body, k.etag, nil // asked recently and it did not answer; the held set still verifies
 	}
+	// With nothing held, the callers that waited behind a failed read take its
+	// error rather than each waiting out a read of their own.
+	if k.body == nil && k.err != nil && time.Since(k.failed) < jwksRetry && k.failed.After(asked) {
+		return nil, "", k.err
+	}
 	body, etag, err := read()
 	if err != nil {
+		k.failed, k.err = time.Now(), err
 		if k.body != nil {
-			k.failed = time.Now()
 			return k.body, k.etag, nil // the keys we already published still verify
 		}
 		return nil, "", err
@@ -125,7 +141,7 @@ func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, e
 func publish(ctx context.Context, db orm.DB) ([]byte, string, error) {
 	certs, err := store.ListCerts(ctx, db)
 	if err != nil {
-		return nil, "", err
+		return nil, "", Unanswered("certs", err)
 	}
 	keys := make([]any, 0, len(certs))
 	seen := make(map[string]bool, len(certs))

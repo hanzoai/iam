@@ -260,7 +260,7 @@ func dropTenantSet(org string) {
 func publishTenant(ctx context.Context, db orm.DB, org string) ([]byte, string, error) {
 	certs, err := store.ListTenantCerts(ctx, db, org)
 	if err != nil {
-		return nil, "", err
+		return nil, "", Unanswered("certs", err)
 	}
 	keys := make([]any, 0, len(certs))
 	for _, cert := range certs {
@@ -300,13 +300,18 @@ func tenantKeys(c *zip.Ctx, db orm.DB) (org string, body []byte, etag string, ok
 		return notFound()
 	}
 	ctx := c.Context()
-	if o, err := store.GetOrganizationByName(ctx, db, org); err != nil || o == nil {
+	o, err := store.GetOrganizationByName(ctx, db, org)
+	if err = Unanswered("organization", err); IsUnanswered(err) {
+		_ = unanswered(c)
+		return notFound()
+	}
+	if err != nil || o == nil {
 		_ = c.JSON(404, map[string]string{"error": "not_found"})
 		return notFound()
 	}
-	body, etag, err := tenantSetOf(org).current(func() ([]byte, string, error) { return publishTenant(ctx, db, org) })
+	body, etag, err = tenantSetOf(org).current(func() ([]byte, string, error) { return publishTenant(ctx, db, org) })
 	if err != nil {
-		_ = c.JSON(500, map[string]string{"error": "server_error"})
+		_ = keysUnread(c, err)
 		return notFound()
 	}
 	if bytes.Equal(body, noTenantKeys) {

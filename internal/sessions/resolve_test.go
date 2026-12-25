@@ -117,7 +117,11 @@ func newHarness(t *testing.T) *harness {
 		return c.String(http.StatusOK, "ok")
 	})
 	app.Raw(http.MethodGet, "/accounts", func(c *zip.Ctx) error {
-		c.SetHeader("X-People", people(Accounts(context.Background(), c.Fiber(), db)))
+		held, err := Accounts(context.Background(), c.Fiber(), db)
+		if err != nil {
+			return err
+		}
+		c.SetHeader("X-People", people(held))
 		return c.String(http.StatusOK, "ok")
 	})
 	app.Raw(http.MethodPost, "/rekey", func(c *zip.Ctx) error {

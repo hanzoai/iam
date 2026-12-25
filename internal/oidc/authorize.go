@@ -4,6 +4,8 @@
 package oidc
 
 import (
+	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,6 +123,9 @@ func authorizeHandler(db orm.DB) zip.Handler {
 			return authorizeUserError(c, "client_id is required")
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, q.clientID)
+		if err = Unanswered("client", err); IsUnanswered(err) {
+			return authorizeUnanswered(c)
+		}
 		if err != nil {
 			return authorizeUserError(c, "internal error")
 		}
@@ -213,7 +218,10 @@ func authorizeHandler(db orm.DB) zip.Handler {
 				return authorizeErrorRedirect(c, q, errLoginRequired, "no session at this sign-in origin may answer without the person")
 			}
 		} else if !p.interactive() {
-			code, refusal := silentGrant(c, db, app, q)
+			code, refusal, err := silentGrant(c, db, app, q)
+			if IsUnanswered(err) {
+				return authorizeUnanswered(c)
+			}
 			if refusal == "" {
 				return authorizeCodeRedirect(c, q, code)
 			}
@@ -494,6 +502,31 @@ func authorizeRedirect(c *zip.Ctx, q authorizeRequest, v url.Values) error {
 		sep = "&"
 	}
 	return c.Redirect(302, q.redirectURI+sep+v.Encode())
+}
+
+// authorizeUnanswered answers a sign-in request the store could not be read for:
+// a page for the person, at the address they asked, so that reloading it repeats
+// the request. A posted request is carried by the page's own button.
+func authorizeUnanswered(c *zip.Ctx) error {
+	var again strings.Builder
+	f := c.Fiber()
+	if f.Method() == http.MethodPost {
+		again.WriteString(`<form method="post">`)
+		for k, v := range f.Request().PostArgs().All() {
+			fmt.Fprintf(&again, `<input type="hidden" name="%s" value="%s">`,
+				html.EscapeString(string(k)), html.EscapeString(string(v)))
+		}
+		again.WriteString(`<button type="submit">Try again</button></form>`)
+	} else {
+		again.WriteString(`<p><a href="">Try again</a></p>`)
+	}
+	c.SetHeader("Retry-After", RetryAfter)
+	c.SetHeader("Cache-Control", "no-store")
+	c.SetHeader("Content-Type", "text/html; charset=utf-8")
+	return c.String(http.StatusServiceUnavailable, `<!doctype html><html lang="en"><meta charset="utf-8">`+
+		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in is not available right now</title>`+
+		`<h1>Sign-in is not available right now</h1>`+
+		`<p>We could not check your request. Nothing was changed. Wait a few seconds and try again.</p>`+again.String())
 }
 
 // authorizeUserError answers a request whose client_id/redirect_uri could not be

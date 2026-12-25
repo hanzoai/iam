@@ -464,7 +464,11 @@ func (h *handler) userByPassword(ctx context.Context, id, secret string) (*schem
 		if err != nil {
 			return nil, err
 		}
-		if ok, _ := users.Authenticate(ctx, h.db, u, secret, scheme, time.Now()); ok {
+		ok, _, err := users.Authenticate(ctx, h.db, u, secret, scheme, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			return u, nil
 		}
 	}

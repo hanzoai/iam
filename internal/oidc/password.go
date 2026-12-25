@@ -204,8 +204,14 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			}
 			// The one human-credential check, so a rotation is subject to the same
 			// lockout as a login and a correct old password clears the running count.
-			ok, locked := users.Authenticate(ctx, db, user, in.OldPassword,
-				loginOrgPasswordType(ctx, db, user.Owner), nowFunc())
+			scheme, err := loginOrgPasswordType(ctx, db, user.Owner)
+			if err != nil {
+				return answerUnread("organization", err), nil
+			}
+			ok, locked, err := users.Authenticate(ctx, db, user, in.OldPassword, scheme, nowFunc())
+			if err != nil {
+				return answerUnread("account", err), nil
+			}
 			if locked {
 				return httpx.Bad(400, "too many failed attempts; the account is temporarily locked", ""), nil
 			}

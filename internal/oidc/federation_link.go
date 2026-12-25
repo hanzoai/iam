@@ -180,6 +180,9 @@ func follow(db orm.DB) zip.Handler {
 		ctx := c.Context()
 		now := nowFunc()
 		begun, err := store.GetFederationState(ctx, db, param(c, "state"))
+		if err = Unanswered("federation", err); IsUnanswered(err) {
+			return authorizeUnanswered(c)
+		}
 		if err != nil {
 			return authorizeUserError(c, "internal error")
 		}
@@ -188,7 +191,11 @@ func follow(db orm.DB) zip.Handler {
 		if begun == nil || begun.Subject == "" || begun.BindHash != "" {
 			return authorizeUserError(c, "this link is not one we issued — start again")
 		}
-		if !topLevelNavigation(c) || !signedInHere(c, db, begun.Subject) {
+		here, err := signedInHere(c, db, begun.Subject)
+		if err != nil {
+			return authorizeUnanswered(c)
+		}
+		if !here || !topLevelNavigation(c) {
 			return authorizeUserError(c, "sign in here as the account you are connecting, then start again")
 		}
 		if _, err := store.BurnFederationState(ctx, db, begun.Name, now); err != nil {

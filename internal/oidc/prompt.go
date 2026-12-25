@@ -167,26 +167,33 @@ const (
 // key, carries its own expiry, and has its sid checked against the Session row
 // on every resolve, so it is revocable and it only ever exists downstream of a
 // full sign-in, second factor included.
-func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequest) (string, string) {
+func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequest) (string, string, error) {
 	ctx := c.Context()
 
 	// A framed or fetched request is not a sign-in, it is a harvest. Only a
 	// document navigation may spend the session.
 	if !topLevelNavigation(c) {
-		return "", errInteractionRequired
+		return "", errInteractionRequired, nil
 	}
 
-	sc, user, many := signedIn(c, db, app, q.loginHint, param(c, "id_token_hint"))
+	sc, user, many, err := signedIn(c, db, app, q.loginHint, param(c, "id_token_hint"))
+	if err != nil {
+		return "", errLoginRequired, err
+	}
 	if many {
-		return "", errAccountSelectionRequired
+		return "", errAccountSelectionRequired, nil
 	}
 	if user == nil {
-		return "", errLoginRequired
+		return "", errLoginRequired, nil
 	}
 	// A pre-existing session established before mandatory 2FA took effect must
 	// not mint fresh grants silently: divert to interactive sign-in/enrollment.
-	if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
-		return "", errLoginRequired
+	needs, err := sessionNeedsEnroll(ctx, db, user)
+	if err = Unanswered("organization", err); IsUnanswered(err) {
+		return "", errLoginRequired, err
+	}
+	if err != nil || needs {
+		return "", errLoginRequired, nil
 	}
 
 	// max_age: the relying party is asking for a sign-in no older than N seconds.
@@ -194,7 +201,7 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 	// and it is the specific lie a client asks this question to avoid before a
 	// sensitive operation.
 	if !freshEnough(sc.AuthTime, param(c, "max_age")) {
-		return "", errLoginRequired
+		return "", errLoginRequired, nil
 	}
 
 	// The same request may come back without its prompt — the hosted page
@@ -202,15 +209,18 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 	// first time still holds (demand.go): a fresh sign-in for prompt=login, a named
 	// account for select_account.
 	d, err := demandOf(db, demandKey(q.clientID, q.redirectURI, q.state, q.codeChallenge))
+	if err = Unanswered("demand", err); IsUnanswered(err) {
+		return "", errAccessDenied, err
+	}
 	if err != nil {
-		return "", errAccessDenied
+		return "", errAccessDenied, nil
 	}
 	hinted := q.loginHint != "" || param(c, "id_token_hint") != ""
 	if d.Choose && !hinted {
-		return "", errAccountSelectionRequired
+		return "", errAccountSelectionRequired, nil
 	}
 	if !d.met(sc.AuthTime, hinted) {
-		return "", errLoginRequired
+		return "", errLoginRequired, nil
 	}
 
 	code, err := MintFor(ctx, db, app, user.Owner+"/"+user.Name, Mint{
@@ -228,15 +238,15 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 		// The application requires an interactive sign-in, or the account owes an
 		// address only a person at the page can give: the page asks, and a
 		// prompt=none client is told interaction_required.
-		return "", errInteractionRequired
+		return "", errInteractionRequired, nil
 	}
 	if err != nil {
 		// A policy refusal, not a missing session. Re-asking for the password
 		// would fail the same way, so the client is told it was denied rather
 		// than sent round a loop it cannot win.
-		return "", errAccessDenied
+		return "", errAccessDenied, err
 	}
-	return code, ""
+	return code, "", nil
 }
 
 // signedIn picks, among the people signed in on this browser, the one a request
@@ -257,22 +267,32 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 //
 // The account is re-read, never taken from the cookie: an identity forbidden or
 // deleted since sign-in is refused rather than riding its old session.
-func signedIn(c *zip.Ctx, db orm.DB, app *schema.Application, loginHint, idTokenHint string) (*sessions.Cookie, *schema.User, bool) {
+func signedIn(c *zip.Ctx, db orm.DB, app *schema.Application, loginHint, idTokenHint string) (*sessions.Cookie, *schema.User, bool, error) {
 	ctx := c.Context()
 	subject := ""
 	if idTokenHint != "" {
 		claims, err := verifyHint(ctx, db, idTokenHint)
+		if IsUnanswered(err) {
+			return nil, nil, false, err
+		}
 		if err != nil {
-			return nil, nil, false
+			return nil, nil, false, nil
 		}
 		subject = claims.Subject
 	}
 	hinted := loginHint != "" || subject != ""
-	list := eligible(app, sessions.Accounts(ctx, c.Fiber(), db))
+	held, err := sessions.Accounts(ctx, c.Fiber(), db)
+	if err != nil {
+		return nil, nil, false, Unanswered("session", err)
+	}
+	list := eligible(app, held)
 	var found *sessions.Cookie
 	var who *schema.User
 	for i := range list {
 		user, err := store.GetUserByName(ctx, db, list[i].Owner, list[i].Name)
+		if err = Unanswered("account", err); IsUnanswered(err) {
+			return nil, nil, false, err
+		}
 		if err != nil || user == nil || user.IsForbidden || user.IsDeleted {
 			continue
 		}
@@ -285,11 +305,11 @@ func signedIn(c *zip.Ctx, db orm.DB, app *schema.Application, loginHint, idToken
 		if who != nil {
 			// Two people answer: a hint that names both is no answer, and no hint
 			// at all is a choice the person makes.
-			return nil, nil, !hinted
+			return nil, nil, !hinted, nil
 		}
 		found, who = &list[i], user
 	}
-	return found, who, false
+	return found, who, false, nil
 }
 
 // eligible narrows list to the sessions whose org app can serve when at least

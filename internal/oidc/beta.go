@@ -88,6 +88,9 @@ func betaAdmit(ctx context.Context, db orm.DB, app *schema.Application, key, use
 	// The account is re-read, like every other mint rule: a forbidden, deleted or
 	// vanished identity is refused, not admitted on the strength of a session.
 	user, err := store.GetUserByName(ctx, db, org, name)
+	if err = Unanswered("account", err); IsUnanswered(err) {
+		return err
+	}
 	if err != nil || user == nil {
 		return errBetaDenied
 	}

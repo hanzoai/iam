@@ -67,10 +67,10 @@ const (
 // a password hash — that would serialize every concurrent login in the process behind
 // one verify, a self-inflicted DoS. Only its boolean result crosses into the atomic
 // counter update, which is the sole part that must be serialized.
-func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, orgPasswordType string, now time.Time) (ok, locked bool) {
+func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, orgPasswordType string, now time.Time) (ok, locked bool, err error) {
 	passwordOK := VerifyPassword(user, password, orgPasswordType)
 	if user == nil {
-		return false, false
+		return false, false, nil
 	}
 	return recordAttempt(ctx, db, user.Owner, user.Name, passwordOK, now)
 }
@@ -106,17 +106,20 @@ func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, o
 // through the SAME row lock (internal/oidc updateUser reads the row fresh under the lock
 // and preserves the counter), so no snapshot can overwrite it (Red PoC4). Atomicity
 // comes from the lock, not column scoping (a JSON-document store has no per-column write).
-func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordOK bool, now time.Time) (ok, locked bool) {
+func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordOK bool, now time.Time) (ok, locked bool, err error) {
 	keyed, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil || keyed == nil {
-		// No row to lock (deleted under us, or a transient read fault). The counter is
-		// best-effort — a persist fault must never turn a correct login into an error —
-		// so fall back to the stateless verify verdict.
-		return passwordOK, false
+	if err != nil {
+		// The count was not read, so whether the account is locked is not known.
+		return false, false, err
+	}
+	if keyed == nil {
+		// No row to lock: deleted under us. The stateless verdict stands.
+		return passwordOK, false, nil
 	}
 	storageID := keyed.Key().Encode()
 
 	var outOK, outLocked bool
+	var unread error
 	txErr := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		fresh, err := orm.GetForUpdate[schema.User](tx, storageID)
 		if err != nil {
@@ -124,6 +127,7 @@ func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordO
 				outOK, outLocked = passwordOK, false
 				return nil
 			}
+			unread = err
 			return err
 		}
 		// Authoritative lock decision on the FRESH counter, under the row lock. A
@@ -159,12 +163,15 @@ func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordO
 		outLocked = fresh.SigninWrongTimes >= LockThreshold
 		return nil
 	})
+	if unread != nil {
+		return false, false, unread
+	}
 	if txErr != nil {
 		// Persist fault: keep the best-effort contract — the correct/wrong verdict still
 		// holds, we just could not record the attempt (never a spurious lock).
-		return passwordOK, false
+		return passwordOK, false, nil
 	}
-	return outOK, outLocked
+	return outOK, outLocked, nil
 }
 
 // withinLockWindow reports whether the last wrong attempt is recent enough that the

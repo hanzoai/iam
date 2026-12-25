@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -253,10 +254,17 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 	if tk.Actor == "" || tk.Client != app.ClientId {
 		return refuse(errAccessDenied, "the impersonation was issued for another application")
 	}
-	if !signedInHere(c, db, tk.Actor) {
+	here, err := signedInHere(c, db, tk.Actor)
+	if err != nil {
+		return authorizeUnanswered(c)
+	}
+	if !here {
 		return refuse(errAccessDenied, "the operator who asked for this impersonation is not signed in on this browser")
 	}
-	if _, why := permitted(ctx, db, tk.Actor, row.Subject, app); why != "" {
+	if status, why := permitted(ctx, db, tk.Actor, row.Subject, app); why != "" {
+		if status == http.StatusInternalServerError {
+			return authorizeUnanswered(c) // only a failed read answers 500
+		}
 		return refuse(errAccessDenied, why)
 	}
 	code, err := MintFor(ctx, db, app, row.Subject, Mint{
@@ -271,6 +279,9 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 		Actor:               tk.Actor,
 		Reason:              tk.Reason,
 	})
+	if IsUnanswered(err) {
+		return authorizeUnanswered(c)
+	}
 	if err != nil {
 		return refuse(errAccessDenied, err.Error())
 	}
@@ -280,13 +291,17 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 
 // signedInHere reports whether actor ("owner/name") holds a live session on the
 // browser making this request — the operator's own proof, beside the hint.
-func signedInHere(c *zip.Ctx, db orm.DB, actor string) bool {
-	for _, sc := range sessions.Accounts(c.Context(), c.Fiber(), db) {
+func signedInHere(c *zip.Ctx, db orm.DB, actor string) (bool, error) {
+	list, err := sessions.Accounts(c.Context(), c.Fiber(), db)
+	if err != nil {
+		return false, Unanswered("session", err)
+	}
+	for _, sc := range list {
 		if sc.Owner+"/"+sc.Name == actor {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // permitted asks the whole rule again of the rows as they stand now: the hint

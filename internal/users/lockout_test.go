@@ -135,7 +135,7 @@ func TestAuthenticate_ConcurrentFlood_Locks(t *testing.T) {
 	}
 	// The CORRECT password is refused: the account is locked, so the endpoint cannot
 	// confirm (or brute-force) the password.
-	ok, locked := Authenticate(ctx, db, final, pw, "", now)
+	ok, locked, _ := Authenticate(ctx, db, final, pw, "", now)
 	if ok || !locked {
 		t.Fatalf("after %d parallel wrongs: ok=%v locked=%v — want refused and locked", C, ok, locked)
 	}
@@ -216,7 +216,7 @@ func TestAuthenticate_SequentialLockAndReset(t *testing.T) {
 	// Sub-threshold wrongs accumulate on the persisted row.
 	for i := 1; i < LockThreshold; i++ {
 		u, _ := store.GetUserByName(ctx, db, org, name)
-		if ok, locked := Authenticate(ctx, db, u, "WRONG", "", now); ok || locked {
+		if ok, locked, _ := Authenticate(ctx, db, u, "WRONG", "", now); ok || locked {
 			t.Fatalf("wrong %d: ok=%v locked=%v, want refused, not yet locked", i, ok, locked)
 		}
 		got, _ := store.GetUserByName(ctx, db, org, name)
@@ -227,7 +227,7 @@ func TestAuthenticate_SequentialLockAndReset(t *testing.T) {
 
 	// A correct password below the threshold resets the count.
 	u, _ := store.GetUserByName(ctx, db, org, name)
-	if ok, locked := Authenticate(ctx, db, u, pw, "", now); !ok || locked {
+	if ok, locked, _ := Authenticate(ctx, db, u, pw, "", now); !ok || locked {
 		t.Fatalf("correct pw sub-threshold: ok=%v locked=%v, want accepted", ok, locked)
 	}
 	if got, _ := store.GetUserByName(ctx, db, org, name); got.SigninWrongTimes != 0 {
@@ -244,7 +244,7 @@ func TestAuthenticate_SequentialLockAndReset(t *testing.T) {
 		t.Fatalf("count = %d, want ≥ threshold %d", locked0.SigninWrongTimes, LockThreshold)
 	}
 	// Correct password on a LOCKED account is refused — no early unlock.
-	if ok, locked := Authenticate(ctx, db, locked0, pw, "", now); ok || !locked {
+	if ok, locked, _ := Authenticate(ctx, db, locked0, pw, "", now); ok || !locked {
 		t.Fatalf("correct pw on locked account: ok=%v locked=%v, want refused+locked", ok, locked)
 	}
 }

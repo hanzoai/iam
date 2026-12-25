@@ -382,9 +382,9 @@ func cachePutProvider(ctx context.Context, db orm.DB, owner, name string, p *sch
 // provider type), filtering candidates with accept when non-nil. On an exact
 // link-name match (the standard case for `provider=provider-google`), this
 // performs 1 lookup instead of N+1 queries across every linked provider.
-func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application, name string, accept func(*schema.Provider) bool) *schema.Provider {
+func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application, name string, accept func(*schema.Provider) bool) (*schema.Provider, error) {
 	if app == nil || name == "" {
-		return nil
+		return nil, nil
 	}
 	allowed := func(p *schema.Provider) bool {
 		return p != nil && (accept == nil || accept(p))
@@ -398,12 +398,15 @@ func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application,
 		if p == nil {
 			var err error
 			p, err = GetProvider(ctx, db, ProviderOwner(item), item.Name)
-			if err == nil && p != nil {
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
 				item.Provider = p
 			}
 		}
 		if allowed(p) {
-			return p
+			return p, nil
 		}
 	}
 	// Fallback: resolve sign-in links by provider type (e.g. "google").
@@ -415,14 +418,17 @@ func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application,
 		if p == nil {
 			var err error
 			p, err = GetProvider(ctx, db, ProviderOwner(item), item.Name)
-			if err != nil || p == nil {
+			if err != nil {
+				return nil, err
+			}
+			if p == nil {
 				continue
 			}
 			item.Provider = p
 		}
 		if allowed(p) && strings.EqualFold(p.Type, name) {
-			return p
+			return p, nil
 		}
 	}
-	return nil
+	return nil, nil
 }

@@ -34,6 +34,9 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		ctx := c.Context()
 
 		row, err := store.GetTokenByAccessTokenHash(ctx, db, hashToken(bearer))
+		if err = Unanswered("token", err); IsUnanswered(err) {
+			return unanswered(c)
+		}
 		if err != nil {
 			return c.JSON(500, map[string]string{"error": "server_error"})
 		}
@@ -61,6 +64,9 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		// or owner/name pre-cutover). The response `sub` is the signed claims.Subject
 		// itself, so userinfo reports the SAME subject the token carries.
 		user, err := store.GetUserBySubject(ctx, db, claims.Subject)
+		if err = Unanswered("subject", err); IsUnanswered(err) {
+			return unanswered(c)
+		}
 		if err != nil {
 			return c.JSON(500, map[string]string{"error": "server_error"})
 		}

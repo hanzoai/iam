@@ -130,7 +130,13 @@ func beginFederation(c *zip.Ctx, db orm.DB, app *schema.Application, q authorize
 		return authorizeErrorRedirect(c, q, "access_denied", "federation is not permitted for this application")
 	}
 
-	prov := store.FindLinkedProvider(ctx, db, app, q.provider, offerable)
+	prov, err := store.FindLinkedProvider(ctx, db, app, q.provider, offerable)
+	if err = Unanswered("provider", err); IsUnanswered(err) {
+		return authorizeUnanswered(c)
+	}
+	if err != nil {
+		return authorizeErrorRedirect(c, q, "server_error", "")
+	}
 	if prov == nil {
 		return authorizeErrorRedirect(c, q, "invalid_request", "unknown or unavailable provider")
 	}

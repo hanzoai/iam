@@ -214,7 +214,9 @@ func loginHandler(db orm.DB) zip.Handler {
 						// another tab between showing and approving is not the one bound.
 						user := sessionUser(ctx, db, sc)
 						if f.LoginHint != "" {
-							_, user, _ = signedIn(c, db, nil, f.LoginHint, "")
+							if _, user, _, err = signedIn(c, db, nil, f.LoginHint, ""); err != nil {
+								return httpx.Write(c, answerUnread("session", err))
+							}
 						}
 						if user != nil {
 							if needs, err := sessionNeedsEnroll(ctx, db, user); err != nil || needs {
@@ -252,7 +254,10 @@ func loginHandler(db orm.DB) zip.Handler {
 					if (p.selectAccount || d.Choose) && f.LoginHint == "" {
 						return httpx.ErrCode(c, "choose an account to continue", CodeAccountSelectionRequired)
 					}
-					chosen, user, many := signedIn(c, db, app, f.LoginHint, "")
+					chosen, user, many, err := signedIn(c, db, app, f.LoginHint, "")
+					if err != nil {
+						return httpx.Write(c, answerUnread("session", err))
+					}
 					if many {
 						return httpx.ErrCode(c, "choose an account to continue", CodeAccountSelectionRequired)
 					}
@@ -294,7 +299,10 @@ func loginHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "organization, username and password are required")
 		}
 
-		members := servesMembers(ctx, db, f)
+		members, err := servesMembers(ctx, db, f)
+		if err != nil {
+			return httpx.Write(c, answerUnread("client", err))
+		}
 		user, err := resolveLoginUser(ctx, db, f.Organization, f.Username, members)
 		if err != nil {
 			// NEVER the resolver's own words. This is an UNAUTHENTICATED endpoint and
@@ -309,7 +317,7 @@ func loginHandler(db orm.DB) zip.Handler {
 			if errors.Is(err, store.ErrEmailAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) || errors.Is(err, store.ErrMemberAmbiguous) {
 				return httpx.Err(c, "the username or password is incorrect")
 			}
-			return httpx.Err(c, "sign-in is unavailable")
+			return httpx.Write(c, answerUnread("account", err))
 		}
 
 		// A code in place of a password: the SAME endpoint, one arm further in. Sign-in
@@ -345,13 +353,19 @@ func loginHandler(db orm.DB) zip.Handler {
 		if user != nil && user.Owner != "" {
 			pwOrg = user.Owner
 		}
-		orgPasswordType := loginOrgPasswordType(ctx, db, pwOrg)
+		orgPasswordType, err := loginOrgPasswordType(ctx, db, pwOrg)
+		if err != nil {
+			return httpx.Write(c, answerUnread("organization", err))
+		}
 		// Verify through the ONE lockout-enforcing choke point (F-D1) — users.Authenticate,
 		// shared with the ROPC grant, the registry token endpoint, and the LDAP-bind seam.
 		// One opaque failure for "no such user" and "wrong password" — no oracle that
 		// reveals whether the account exists — and a distinct lockout refusal after a run
 		// of wrong passwords.
-		ok, locked := users.Authenticate(ctx, db, user, f.Password, orgPasswordType, nowFunc())
+		ok, locked, err := users.Authenticate(ctx, db, user, f.Password, orgPasswordType, nowFunc())
+		if err != nil {
+			return httpx.Write(c, answerUnread("account", err))
+		}
 		if locked {
 			return httpx.Err(c, "too many failed attempts; the account is temporarily locked")
 		}
@@ -385,10 +399,16 @@ func afterFirstFactor(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, pro
 		return httpx.Err(c, "the username or password is incorrect")
 	}
 	org, err := store.GetOrganizationByName(ctx, db, user.Owner)
+	if err = Unanswered("organization", err); IsUnanswered(err) {
+		return httpx.Write(c, answerUnread("organization", err))
+	}
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
 	gated, err := gateWithLogin(c, db, user, org, proven, &f)
+	if IsUnanswered(err) {
+		return httpx.Write(c, Unavailable())
+	}
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
@@ -491,6 +511,9 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	}
 
 	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
+	if err = Unanswered("client", err); IsUnanswered(err) {
+		return httpx.Write(c, Unavailable())
+	}
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
@@ -499,7 +522,9 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	// founded now, before it is minted a grant, so the first token it holds names
 	// the org it works in. A failure is the store's, and does not refuse a person
 	// who proved who they are: they are settled the next time they do.
-	if settled, err := Settle(ctx, db, app, user); err != nil {
+	if settled, err := Settle(ctx, db, app, user); IsUnanswered(err) {
+		return httpx.Write(c, Unavailable())
+	} else if err != nil {
 		slog.Error("iam: settle "+user.Owner+"/"+user.Name, "err", err)
 	} else {
 		user = settled
@@ -511,6 +536,9 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	m := f.mint()
 	m.Session = !proved
 	out, err := MintFor(ctx, db, app, user.Owner+"/"+user.Name, m)
+	if IsUnanswered(err) {
+		return httpx.Write(c, Unavailable())
+	}
 	if errors.Is(err, errAttended) {
 		return httpx.ErrCode(c, err.Error(), CodeLoginRequired)
 	}
@@ -637,9 +665,12 @@ func resolveName(ctx context.Context, db orm.DB, org, name string, members bool)
 // org it names. Such an app serves the people org admits by membership, from homes
 // of their own, so its sign-in resolves them through org's roster
 // (store.MemberByIdentifier). Any other app searches only the org itself.
-func servesMembers(ctx context.Context, db orm.DB, f loginForm) bool {
+func servesMembers(ctx context.Context, db orm.DB, f loginForm) (bool, error) {
 	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
-	return err == nil && app != nil && app.IsShared && app.ServesAnyOrg() && app.Organization == f.Organization
+	if err = Unanswered("client", err); IsUnanswered(err) {
+		return false, err
+	}
+	return err == nil && app != nil && app.IsShared && app.ServesAnyOrg() && app.Organization == f.Organization, nil
 }
 
 // resolveInOrg resolves the login identifier within one org, resolving NAME FIRST
@@ -676,12 +707,17 @@ func resolveInOrg(ctx context.Context, db orm.DB, org, identifier string) (*sche
 // when a user row carries none. A missing org yields "" (the user's own type
 // then decides; if neither is set, cred.Verify fails closed rather than guessing
 // an algorithm).
-func loginOrgPasswordType(ctx context.Context, db orm.DB, org string) string {
+// A store that did not answer is an error, not the default: with it a right
+// password would be counted as a wrong one.
+func loginOrgPasswordType(ctx context.Context, db orm.DB, org string) (string, error) {
 	o, err := store.GetOrganizationByName(ctx, db, org)
-	if err != nil || o == nil {
-		return ""
+	if err = Unanswered("organization", err); IsUnanswered(err) {
+		return "", err
 	}
-	return o.PasswordType
+	if err != nil || o == nil {
+		return "", nil
+	}
+	return o.PasswordType, nil
 }
 
 // adoptQuery takes the authorize request from the QUERY STRING when the body
