@@ -170,11 +170,12 @@ func TestAnAnsweredStoreRefusesAsBefore(t *testing.T) {
 	}
 }
 
-// Memberships that cannot be read leave the home organization alone.
-func TestUnreadMembershipsStayNarrow(t *testing.T) {
+// Memberships that are not answered end the request there, the home organization
+// included: the route would ask the same store and wait for it again.
+func TestUnreadMembershipsEndTheRequest(t *testing.T) {
 	h, db, do := faulty(t)
 	db.Fail("membership", "", 0, errors.New("store down"))
-	if got := do("GET", gated, "Bearer "+h.token(t, "hanzo/boss")); got.status != 200 || db.Failed() == 0 {
+	if got := do("GET", gated, "Bearer "+h.token(t, "hanzo/boss")); got.status != 503 || db.Failed() != 1 {
 		t.Errorf("own organization: %d, %d reads refused", got.status, db.Failed())
 	}
 }

@@ -933,9 +933,13 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 		// Sudo is THE predicate, asked of the row: a person whose own org is the
 		// reserved one. A membership of the admin org does not make one, and an
 		// impersonation never carries it.
+		orgs, err := membershipRoles(ctx, db, u.Owner+"/"+u.Name)
+		if err != nil {
+			return nil, "", err
+		}
 		p := &principal.Principal{
 			Org: u.Owner, User: u.Name, Admin: u.IsAdmin, Sudo: u.SuperAdmin() && actor == "", Machine: u.Machine(),
-			Orgs: membershipRoles(ctx, db, u.Owner+"/"+u.Name),
+			Orgs: orgs,
 		}
 		if actor != "" && policy.VerbOf(c.Method()) != policy.Read {
 			return p, actor, errImpersonated
@@ -984,15 +988,17 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 	return &principal.Principal{Org: owner}, "", nil
 }
 
-// membershipRoles reads the org->role set a person may act in. A store error is
-// not fatal: it yields an EMPTY set, which is the same authority the policy gave
-// before memberships existed (home org only), so a store blip narrows a decision
-// and never widens one. The read is one indexed query on the user key.
-func membershipRoles(ctx context.Context, db orm.DB, user string) map[string]policy.Role {
+// membershipRoles reads the org->role set a person may act in. A store that did
+// not answer is an error: the request is answered 503 there, with nothing more
+// asked of the store. Any other failed read leaves the set empty, which is home
+// org only, so it narrows a decision and never widens one.
+func membershipRoles(ctx context.Context, db orm.DB, user string) (map[string]policy.Role, error) {
 	rows, err := store.MembershipsByUser(ctx, db, user)
-	_ = oidc.Unanswered("memberships", err) // logged; the set stays empty
+	if err = oidc.Unanswered("memberships", err); oidc.IsUnanswered(err) {
+		return nil, err
+	}
 	if err != nil || len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]policy.Role, len(rows))
 	for _, m := range rows {
@@ -1000,7 +1006,7 @@ func membershipRoles(ctx context.Context, db orm.DB, user string) map[string]pol
 			out[m.Org] = policy.Role(m.Role)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // app resolves an `Authorization: Basic <clientId>:<clientSecret>` credential into
