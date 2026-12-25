@@ -205,7 +205,10 @@ func (h *handler) token(c *zip.Ctx) error {
 		return challenge(c, service, "authentication required")
 	}
 
-	p := h.authenticate(c.Context(), id, secret)
+	p, err := h.authenticate(c.Context(), id, secret)
+	if err != nil {
+		return unavailable(c)
+	}
 	if p == nil {
 		return challenge(c, service, "invalid credentials")
 	}
@@ -251,6 +254,25 @@ func challenge(c *zip.Ctx, service, msg string) error {
 	return c.JSON(401, map[string]string{"error": msg})
 }
 
+// unavailable answers a credential the store could not check, in the registry
+// error form: a client retries a 503 UNAVAILABLE, and takes a 401 for a wrong
+// password.
+func unavailable(c *zip.Ctx) error {
+	c.SetHeader("Retry-After", oidc.RetryAfter)
+	return c.JSON(503, map[string]any{"errors": []map[string]string{
+		{"code": "UNAVAILABLE", "message": "the sign-in could not be checked; try again"},
+	}})
+}
+
+// read reports a failed store read when the store did not answer. A row that is
+// not there, or a key that is refused, is an answer: nil, and the caller goes on.
+func read(what string, err error) error {
+	if err = oidc.Unanswered(what, err); oidc.IsUnanswered(err) {
+		return err
+	}
+	return nil
+}
+
 // credentials extracts (id, secret) two ways: the Authorization: Basic header
 // (the docker GET flow) first, else the form username/password (the OAuth2 POST
 // flow, which sends no Basic header). An empty Basic id falls through to the form,
@@ -265,7 +287,8 @@ func credentials(c *zip.Ctx, req *fasthttp.Request) (id, secret string) {
 	return formOrQuery(req, "username"), formOrQuery(req, "password")
 }
 
-// authenticate resolves (id, secret) to a registry principal, or nil. It is the
+// authenticate resolves (id, secret) to a registry principal, nil when the
+// credential is refused, or an error when the store could not say. It is the
 // ONE trust boundary: resolve() finds WHO the credential is (any org), and this
 // function then binds that principal to the platform candidateOrgs {admin, hanzo}
 // in a SINGLE authoritative gate. This is the v1 boundary — v1 only ever
@@ -274,17 +297,17 @@ func credentials(c *zip.Ctx, req *fasthttp.Request) (id, secret string) {
 // never silently skip it (the class of bug that let the key AND the service-account
 // paths reach privileged push from a foreign tenant). A principal whose owner is
 // any other tenant gets no token.
-func (h *handler) authenticate(ctx context.Context, id, secret string) *principal {
-	p := h.resolve(ctx, id, secret)
-	if p == nil || !inCandidateOrg(p.owner) {
-		return nil // no credential matched, or a foreign-tenant principal — denied
+func (h *handler) authenticate(ctx context.Context, id, secret string) (*principal, error) {
+	p, err := h.resolve(ctx, id, secret)
+	if err != nil || p == nil || !inCandidateOrg(p.owner) {
+		return nil, err // unchecked, no credential matched, or a foreign tenant: denied
 	}
-	return p
+	return p, nil
 }
 
 // resolve finds the principal a credential authenticates as — WITHOUT the org
 // bound (authenticate applies that once). Ordered, each fail-closed; first match
-// wins:
+// wins, and a step the store does not answer ends it with that error:
 //
 //  1. API key — a SECRET sk- value (in the secret, or the username for the
 //     token-as-username clients) resolved through store.UserByAccessKey. Keyed by
@@ -297,27 +320,30 @@ func (h *handler) authenticate(ctx context.Context, id, secret string) *principa
 //     a platform push identity is a service account (path 3).
 //  3. Service account — a confidential application's clientId:clientSecret,
 //     compared in constant time. This is the CI/machine push identity.
-func (h *handler) resolve(ctx context.Context, id, secret string) *principal {
+func (h *handler) resolve(ctx context.Context, id, secret string) (*principal, error) {
 	for _, cand := range []string{secret, id} {
-		if u := h.userByKey(ctx, cand); u != nil {
-			return userPrincipal(u)
+		if u, err := h.userByKey(ctx, cand); err != nil {
+			return nil, err
+		} else if u != nil {
+			return userPrincipal(u), nil
 		}
 	}
 	for _, cand := range []string{secret, id} {
-		if p := h.principalByToken(ctx, cand); p != nil {
-			return p
+		if p, err := h.principalByToken(ctx, cand); err != nil || p != nil {
+			return p, err
 		}
 	}
 	// A plain member of a platform org is not its tenant (authz.IsPlatformOrg): a
 	// customer who landed in hanzo pulls none of its images. Its admins and its
 	// machines do; a key of a plain member resolves nowhere (store.KeyNotTenant).
-	if u := h.userByPassword(ctx, id, secret); u != nil && (u.Machine() || userPrivileged(u)) {
-		return userPrincipal(u)
+	u, err := h.userByPassword(ctx, id, secret)
+	if err != nil {
+		return nil, err
 	}
-	if p := h.serviceAccount(ctx, id, secret); p != nil {
-		return p
+	if u != nil && (u.Machine() || userPrivileged(u)) {
+		return userPrincipal(u), nil
 	}
-	return nil
+	return h.serviceAccount(ctx, id, secret)
 }
 
 // principalByToken verifies an OIDC access token (e.g. `hanzo auth token` from
@@ -329,42 +355,45 @@ func (h *handler) resolve(ctx context.Context, id, secret string) *principal {
 // non-machine) members of a platform org are refused — matching userByPassword
 // and store.KeyNotTenant. Push remains reserved to declared service accounts and
 // direct admin credentials; an interactive CLI bearer never mints push.
-func (h *handler) principalByToken(ctx context.Context, raw string) *principal {
+func (h *handler) principalByToken(ctx context.Context, raw string) (*principal, error) {
 	raw = strings.TrimSpace(raw)
 	if strings.Count(raw, ".") != 2 {
-		return nil
+		return nil, nil
 	}
 	claims, err := oidc.VerifyToken(ctx, h.db, raw)
+	if oidc.IsUnanswered(err) {
+		return nil, err
+	}
 	if err != nil || claims == nil || claims.Imp {
-		return nil
+		return nil, nil
 	}
 	u, err := store.GetUserBySubject(ctx, h.db, claims.Subject)
 	if err != nil {
-		return nil
+		return nil, read("subject", err)
 	}
 	if u != nil {
 		if u.IsForbidden || u.IsDeleted || (!u.Machine() && !userPrivileged(u)) {
-			return nil
+			return nil, nil
 		}
 		return &principal{
 			subject:    u.Owner + "/" + u.Name,
 			owner:      u.Owner,
 			privileged: false,
-		}
+		}, nil
 	}
 	owner, name, ok := strings.Cut(claims.Subject, "/")
 	if !ok || owner == "" || name == "" {
-		return nil
+		return nil, nil
 	}
 	app, err := store.GetApplicationByName(ctx, h.db, owner, name)
 	if err != nil || app == nil || app.ClientSecret == "" {
-		return nil
+		return nil, read("application", err)
 	}
 	return &principal{
 		subject:    app.ClientId,
 		owner:      app.Owner,
 		privileged: false,
-	}
+	}, nil
 }
 
 // userByKey resolves a Hanzo API key to its user, fail-closed: an empty, unknown,
@@ -374,15 +403,15 @@ func (h *handler) principalByToken(ctx context.Context, raw string) *principal {
 // candidateOrgs bound is applied ONCE in authenticate, not here. A key limited
 // in any way (a reach, a budget, a rate) is not a registry credential: the
 // registry enforces none of those, so it would act as its whole holder.
-func (h *handler) userByKey(ctx context.Context, key string) *schema.User {
+func (h *handler) userByKey(ctx context.Context, key string) (*schema.User, error) {
 	if strings.TrimSpace(key) == "" {
-		return nil
+		return nil, nil
 	}
 	u, scope, err := store.UserAndScopeByAccessKey(ctx, h.db, key)
 	if err != nil || u == nil || strings.TrimSpace(scope) != "" {
-		return nil
+		return nil, read("key", err)
 	}
-	return u
+	return u, nil
 }
 
 // userByPassword resolves a user by username (or email) within the NON-RESERVED
@@ -419,20 +448,27 @@ func (h *handler) userByKey(ctx context.Context, key string) *schema.User {
 // registry with the ROPC grant, which already refuses reserved-org password grants
 // outright (token.go). It does not narrow the service-account path, which is the
 // platform's machine push identity.
-func (h *handler) userByPassword(ctx context.Context, id, secret string) *schema.User {
+func (h *handler) userByPassword(ctx context.Context, id, secret string) (*schema.User, error) {
 	for _, org := range candidateOrgs() {
 		if policy.IsReservedOrg(org) {
 			continue
 		}
-		u := resolveUser(ctx, h.db, org, id)
+		u, err := resolveUser(ctx, h.db, org, id)
+		if err != nil {
+			return nil, err
+		}
 		if u == nil {
 			continue
 		}
-		if ok, _ := users.Authenticate(ctx, h.db, u, secret, orgPasswordType(ctx, h.db, org), time.Now()); ok {
-			return u
+		scheme, err := orgPasswordType(ctx, h.db, org)
+		if err != nil {
+			return nil, err
+		}
+		if ok, _ := users.Authenticate(ctx, h.db, u, secret, scheme, time.Now()); ok {
+			return u, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // serviceAccount authenticates a confidential application by clientId:clientSecret
@@ -448,15 +484,15 @@ func (h *handler) userByPassword(ctx context.Context, id, secret string) *schema
 // to candidateOrgs exactly like the user paths. store.GetApplicationByClientId
 // resolves GLOBALLY across every org, so without that bound an app a tenant created
 // in its OWN org (Owner="evil") would authenticate on the shared registry at all.
-func (h *handler) serviceAccount(ctx context.Context, id, secret string) *principal {
+func (h *handler) serviceAccount(ctx context.Context, id, secret string) (*principal, error) {
 	app, err := store.GetApplicationByClientId(ctx, h.db, id)
 	if err != nil || app == nil || app.ClientSecret == "" {
-		return nil
+		return nil, read("client", err)
 	}
 	if !app.Proves(secret) {
-		return nil
+		return nil, nil
 	}
-	return &principal{subject: id, owner: app.Owner, privileged: appPrivileged(app)}
+	return &principal{subject: id, owner: app.Owner, privileged: appPrivileged(app)}, nil
 }
 
 // appPrivileged decides whether an APPLICATION may push to the shared registry —
@@ -535,30 +571,34 @@ func inCandidateOrg(owner string) bool {
 
 // resolveUser looks a user up by email (identifier contains "@") or by name,
 // scoped to org — the same email-or-name resolution the login endpoint uses.
-func resolveUser(ctx context.Context, db orm.DB, org, identifier string) *schema.User {
+func resolveUser(ctx context.Context, db orm.DB, org, identifier string) (*schema.User, error) {
 	if strings.Contains(identifier, "@") {
-		if u, err := store.GetUserByEmail(ctx, db, org, identifier); err == nil && u != nil {
-			return u
+		u, err := store.GetUserByEmail(ctx, db, org, identifier)
+		if err == nil && u != nil {
+			return u, nil
+		}
+		if err := read("account", err); err != nil {
+			return nil, err
 		}
 		// Fall through: some accounts set name = email.
 	}
 	u, err := store.GetUserByName(ctx, db, org, identifier)
 	if err != nil {
-		return nil
+		return nil, read("account", err)
 	}
-	return u
+	return u, nil
 }
 
 // orgPasswordType returns the organization's PasswordType — the fallback scheme
 // when a user row carries none, exactly as the login path resolves it. A missing
 // org yields "" (the user's own type then decides; cred.Verify fails closed if
 // neither is set, never guessing an algorithm).
-func orgPasswordType(ctx context.Context, db orm.DB, org string) string {
+func orgPasswordType(ctx context.Context, db orm.DB, org string) (string, error) {
 	o, err := store.GetOrganizationByName(ctx, db, org)
 	if err != nil || o == nil {
-		return ""
+		return "", read("organization", err)
 	}
-	return o.PasswordType
+	return o.PasswordType, nil
 }
 
 // scopeAccess parses the requested Docker scope strings ("type:name:a,b") into
