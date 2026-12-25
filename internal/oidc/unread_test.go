@@ -15,12 +15,13 @@ import (
 
 // The store is read up to some point of a request and not after it, as when it
 // stops answering part way. Wherever that point is, userinfo, the key set, the
-// sign-in page's request and a password sign-in answer 503 and Retry-After, and
-// ask nothing more.
+// sign-in page's request, a password sign-in, the password grant and a device
+// start answer 503 and Retry-After, and ask nothing more.
 func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 	good, store := newServer(t)
 	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 	seedUser(t, store, "alice", "alice@hanzo.ai", "pw")
+	seedApp(t, store, appOpts{clientID: "tv", grants: []string{deviceGrant}})
 	_, body := do(t, good, formReq("POST", PathToken, url.Values{"grant_type": {"password"}, "client_id": {"conf"}, "client_secret": {"s3cret"}, "username": {"alice"}, "password": {"pw"}, "scope": {"openid profile"}}))
 	access, _ := decode(t, body)["access_token"].(string)
 	signin := map[string]string{"type": "login", "application": "conf", "organization": "hanzo", "username": "alice", "password": "pw"}
@@ -48,7 +49,14 @@ func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 			r.Header.Set("Cookie", strings.Join(cookie, "; "))
 			return r
 		},
-		"password sign-in":            func() *http.Request { return jsonReq("POST", PathLogin, signin) },
+		"password sign-in": func() *http.Request { return jsonReq("POST", PathLogin, signin) },
+		"password grant": func() *http.Request {
+			return formReq("POST", PathToken, url.Values{"grant_type": {"password"}, "client_id": {"conf"}, "client_secret": {"s3cret"}, "username": {"alice"}, "password": {"pw"}})
+		},
+		"device start": func() *http.Request {
+			devicePurged.Store(0)
+			return formReq("POST", PathDevice, url.Values{"client_id": {"tv"}})
+		},
 		"password sign-in by address": func() *http.Request { return jsonReq("POST", PathLogin, byEmail) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -70,7 +78,7 @@ func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 				// The last reads of a request may only add to an answer: the wallets.
 				// So may the ones a password sign-in makes for its session, once its
 				// code is minted and returned.
-				if resp.StatusCode == http.StatusOK && (name == "userinfo" ||
+				if resp.StatusCode == http.StatusOK && (name == "userinfo" || name == "password grant" ||
 					strings.HasPrefix(name, "password") && strings.Contains(string(body), `"status":"ok"`)) {
 					continue
 				}

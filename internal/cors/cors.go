@@ -299,39 +299,46 @@ type registry struct {
 	mu      sync.RWMutex
 	origins map[string]bool
 	loaded  time.Time
+	failed  time.Time
 }
 
-func (r *registry) allowed(ctx context.Context, origin string) bool {
+// retry is how long the held set answers after a load failed before the store is
+// asked again.
+const retry = 5 * time.Second
+
+// allowed reports whether origin is registered. An error is a load that failed:
+// the answer is then from the set held, and the request has waited for the store
+// once already.
+func (r *registry) allowed(ctx context.Context, origin string) (bool, error) {
 	r.mu.RLock()
 	fresh := time.Since(r.loaded) < r.ttl && r.origins != nil
-	if fresh {
+	if fresh || time.Since(r.failed) < retry {
 		ok := r.origins[origin]
 		r.mu.RUnlock()
 		// A hit is authoritative. A miss on a fresh cache is only authoritative
 		// once we know the cache is not stale — it is, so the miss stands.
-		return ok
+		return ok, nil
 	}
 	r.mu.RUnlock()
 
-	set := load(ctx, r.db)
-	if set == nil {
+	set, err := load(ctx, r.db)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
 		// A storage error must not silently open the IdP to every origin, nor
 		// permanently close it: keep whatever we had and answer from that.
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		return r.origins[origin]
+		r.failed = time.Now()
+		return r.origins[origin], err
 	}
-	r.mu.Lock()
-	r.origins, r.loaded = set, time.Now()
-	r.mu.Unlock()
-	return set[origin]
+	r.origins, r.loaded, r.failed = set, time.Now(), time.Time{}
+	return set[origin], nil
 }
 
 // load collects the origin of every registered redirect URI.
-func load(ctx context.Context, db orm.DB) map[string]bool {
+func load(ctx context.Context, db orm.DB) (map[string]bool, error) {
 	apps, err := orm.TypedQuery[schema.Application](db).GetAll(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	set := make(map[string]bool, len(apps)*2)
 	for _, a := range apps {
@@ -346,7 +353,7 @@ func load(ctx context.Context, db orm.DB) map[string]bool {
 			}
 		}
 	}
-	return set
+	return set, nil
 }
 
 // originOf reduces a redirect URI to its serialized origin (scheme://host[:port]),
@@ -398,11 +405,16 @@ func allow(db orm.DB, listed consoles) zip.Handler {
 		// nothing is echoed. The header is read RAW: exact() is a total rule, and a
 		// trim would be a second one carved out beside it.
 		echo, credentialed := "", false
+		var unread error
 		if origin := c.Header("Origin"); exact(origin) {
 			// Question 1 — may it read at all? A console an operator listed is
 			// first-party and always may; anyone else must have registered.
 			console := listed.has(origin)
-			if console || reg.allowed(c.Context(), origin) {
+			registered := console
+			if !console {
+				registered, unread = reg.allowed(c.Context(), origin)
+			}
+			if registered {
 				echo = origin
 			}
 			// Question 2 — may it spend the user's cookie? Only a listed console,
@@ -431,6 +443,13 @@ func allow(db orm.DB, listed consoles) zip.Handler {
 		if c.Method() == http.MethodOptions {
 			vary(c)
 			return c.NoContent(http.StatusNoContent) // preflight ends here
+		}
+		// The registry could not be read: the handler would ask the same store and
+		// wait for it a second time.
+		if err := oidc.Unanswered("origins", unread); oidc.IsUnanswered(err) {
+			vary(c)
+			c.SetHeader("Retry-After", oidc.RetryAfter)
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable"})
 		}
 		err := c.Next()
 		vary(c)

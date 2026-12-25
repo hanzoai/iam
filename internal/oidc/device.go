@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -259,7 +258,7 @@ func deviceHandler(db orm.DB) zip.Handler {
 		clientID, clientSecret := clientAuth(c)
 		app, err := store.GetApplicationByClientId(ctx, db, clientID)
 		if err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return tokenUnread(c, "client", err)
 		}
 		if app == nil {
 			return tokenError(c, 400, "invalid_client", "client_id is invalid")
@@ -296,7 +295,9 @@ func deviceHandler(db orm.DB) zip.Handler {
 		if !deviceClientStarts.within("c:"+app.ClientId, now) || (ip != "" && !deviceAddressStarts.within("i:"+ip, now)) {
 			return tokenError(c, 429, "slow_down", "too many sign-ins are being started; try again in a minute")
 		}
-		sweepDevices(ctx, db, now)
+		if err := sweepDevices(ctx, db, now); err != nil {
+			return tokenUnavailable(c)
+		}
 
 		deviceCode, err := newOpaqueToken()
 		if err != nil {
@@ -304,7 +305,7 @@ func deviceHandler(db orm.DB) zip.Handler {
 		}
 		userCode, err := newUserCode(ctx, db)
 		if err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return tokenUnread(c, "user code", err)
 		}
 
 		// One row IS the pending authorization: Code is the device_code the
@@ -590,14 +591,15 @@ var devicePurged atomic.Int64
 // sweepDevices removes the device authorizations nobody approved and whose code has
 // expired, a batch at most once a minute per process: a start writes a row and
 // nothing else deletes one that is never polled again.
-func sweepDevices(ctx context.Context, db orm.DB, now time.Time) {
+// A sweep that fails is the start's error: what the store did not do, it is not
+// asked for a second time by the sign-in.
+func sweepDevices(ctx context.Context, db orm.DB, now time.Time) error {
 	last := devicePurged.Load()
 	if now.Unix()-last < 60 || !devicePurged.CompareAndSwap(last, now.Unix()) {
-		return
+		return nil
 	}
-	if _, err := store.PurgeDeviceCodes(ctx, db, now, devicePurgeBatch); err != nil {
-		log.Printf("device: sweep: %v", err)
-	}
+	_, err := store.PurgeDeviceCodes(ctx, db, now, devicePurgeBatch)
+	return Unanswered("device codes", err)
 }
 
 // pending reports whether row is a device authorization or an agent registration

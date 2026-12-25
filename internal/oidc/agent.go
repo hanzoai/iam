@@ -419,7 +419,9 @@ func agentIdentityHandler(db orm.DB) zip.Handler {
 		if app == nil {
 			return tokenError(c, 503, "temporarily_unavailable", "agent registration is not available")
 		}
-		sweepDevices(ctx, db, now)
+		if err := sweepDevices(ctx, db, now); err != nil {
+			return tokenUnavailable(c)
+		}
 
 		regID, err := newRegistrationID()
 		if err != nil {

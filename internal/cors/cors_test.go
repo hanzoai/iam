@@ -195,7 +195,10 @@ func TestLoadLeavesOutClientsThatRegisteredThemselves(t *testing.T) {
 		}
 	}
 
-	set := load(context.Background(), db)
+	set, err := load(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !set["https://web.example"] || set["https://evil.example"] {
 		t.Errorf("allowlist = %v, want web.example and not evil.example", set)
 	}
