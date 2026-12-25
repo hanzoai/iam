@@ -213,3 +213,33 @@ func TestAFailedClaimMakesNothing(t *testing.T) {
 		})
 	}
 }
+
+// A replay is reported only once the family is gone: a removal that fails is
+// answered 503 and leaves the whole family, and the next presentation removes it.
+func TestAReplayIsAnsweredWhenItsFamilyIsGone(t *testing.T) {
+	for skip := range 2 {
+		good, rows := newServer(t)
+		seedApp(t, rows, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
+		first := grantViaPKCE(t, good, "pub", "openid offline_access")["refresh_token"].(string)
+		_, out := refresh(t, good, "pub", first, nil)
+		second := out["refresh_token"].(string)
+		before := many[schema.Token](t, rows, "User=", "hanzo/alice")
+
+		app, db := faulty(rows)
+		db.FailAfter("tokens", skip, errors.New("disk full"))
+		status, out := refresh(t, app, "pub", first, nil)
+		if status != 503 || out["error"] != "temporarily_unavailable" || db.Waiting() {
+			t.Fatalf("delete %d refused: %d %v, waiting=%v", skip+1, status, out, db.Waiting())
+		}
+		if n := many[schema.Token](t, rows, "User=", "hanzo/alice"); n != before {
+			t.Fatalf("%d of %d rows left after a removal that failed", n, before)
+		}
+		if status, out := refresh(t, app, "pub", first, nil); status != 400 || out["error"] != "invalid_grant" {
+			t.Fatalf("presented again: %d %v", status, out)
+		}
+		if status, out := refresh(t, app, "pub", second, nil); status != 400 || out["error"] != "invalid_grant" {
+			t.Errorf("the successor still works: %d %v", status, out)
+		}
+	}
+}

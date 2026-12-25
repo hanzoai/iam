@@ -120,6 +120,20 @@ func (t inTx) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
 	return t.DB.Put(ctx, key, src)
 }
 
+func (d *DB) Delete(ctx context.Context, key orm.Key) error {
+	if err := d.refused(key.Kind()); err != nil {
+		return err
+	}
+	return d.DB.Delete(ctx, key)
+}
+
+func (t inTx) Delete(ctx context.Context, key orm.Key) error {
+	if err := t.of.refused(key.Kind()); err != nil {
+		return err
+	}
+	return t.DB.Delete(ctx, key)
+}
+
 // Fail makes every read of a kind return err: all of them when value is empty,
 // else those filtering on value. spare reads are answered first. A nil err heals
 // the store.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"log/slog"
 	"strings"
 
 	policy "hanzo.ai/authz"
@@ -76,8 +77,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 	// Reuse detection: a consumed token was already rotated. Revoke the whole
 	// family and refuse — a replay means the token leaked.
 	if tok.RefreshConsumed {
-		revokeRefreshFamily(ctx, db, tok.RefreshFamily)
-		return tokenError(c, 400, "invalid_grant", "refresh token replay detected")
+		return replayed(c, db, tok.RefreshFamily)
 	}
 	if tok.RefreshExpireIn != 0 && now.Unix() > tok.RefreshExpireIn {
 		return tokenError(c, 400, "invalid_grant", "refresh token expired")
@@ -155,8 +155,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		return nil
 	})
 	if errors.Is(err, errReplay) {
-		revokeRefreshFamily(ctx, db, tok.RefreshFamily)
-		return tokenError(c, 400, "invalid_grant", "refresh token replay detected")
+		return replayed(c, db, tok.RefreshFamily)
 	}
 	if errors.Is(err, errRefreshExpired) {
 		return tokenError(c, 400, "invalid_grant", "refresh token expired")
@@ -176,16 +175,33 @@ var errReplay = errors.New("oidc: refresh token already rotated")
 // errRefreshExpired is a refresh token that expired before the rotation locked it.
 var errRefreshExpired = errors.New("oidc: refresh token expired")
 
-// revokeRefreshFamily deletes every token row in a rotation family — the
-// containment response when a rotated refresh token is replayed.
-func revokeRefreshFamily(ctx context.Context, db orm.DB, family string) {
-	rows, err := store.ListTokensByRefreshFamily(ctx, db, family)
-	if err != nil {
-		return
+// replayed answers a refresh token presented a second time: its family is
+// removed, and only then is the replay reported. A family that could not be
+// removed is answered 503, so the client keeps the token it has; that token stays
+// consumed, so the next presentation finds the replay again and removes it then.
+func replayed(c *zip.Ctx, db orm.DB, family string) error {
+	if err := revokeRefreshFamily(c.Context(), db, family); err != nil {
+		slog.Error("iam: a replayed refresh token's family was not revoked", "family", family, "err", err)
+		return tokenUnavailable(c)
 	}
-	for _, r := range rows {
-		_ = store.DeleteToken(ctx, db, r)
-	}
+	return tokenError(c, 400, "invalid_grant", "refresh token replay detected")
+}
+
+// revokeRefreshFamily deletes every token row in a rotation family, all or none
+// — the containment response when a rotated refresh token is replayed.
+func revokeRefreshFamily(ctx context.Context, db orm.DB, family string) error {
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		rows, err := store.ListTokensByRefreshFamily(ctx, tx, family)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if err := store.DeleteToken(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // scopeSubset reports whether every scope in sub is present in super.
