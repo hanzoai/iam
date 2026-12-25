@@ -79,12 +79,19 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		// Wallets are read from the store beside the memberships, and for the
 		// identical reason: a wallet unlinked a minute ago must stop counting
 		// now rather than when the token lapses.
-		orgs := store.MemberOrgRefs(ctx, db, user)
+		orgs, err := store.MemberOrgRefs(ctx, db, user)
+		if err = Unanswered("memberships", err); err != nil {
+			return unanswered(c)
+		}
+		wallets, err := store.WalletRefs(ctx, db, user)
+		if err = Unanswered("wallets", err); err != nil {
+			return unanswered(c)
+		}
 		if row.Device {
 			orgs = unreserved(orgs)
 		}
 		return c.JSON(200, buildUserinfo(user, claims, row, iss,
-			orgs, store.WalletRefs(ctx, db, user)))
+			orgs, wallets))
 	}
 }
 

@@ -146,7 +146,10 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		ttl = want
 	}
 	scope := forgeScoped(clientApp, param(c, "scope"))
-	id := identityOf(ctx, db, user) // the ONE user→claims resolution
+	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
+	if err != nil {
+		return tokenUnavailable(c)
+	}
 	// An impersonated subject_token stays impersonated: the operator rides forward
 	// in `act` beside `imp`, and the new token dies no later than the one it was
 	// exchanged for. An exchange is never how an impersonation sheds its mark or

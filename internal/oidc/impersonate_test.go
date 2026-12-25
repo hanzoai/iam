@@ -104,7 +104,7 @@ func (r *impRig) bearer(t *testing.T, owner, name string) string {
 	if err != nil || u == nil {
 		t.Fatalf("load %s/%s: %v", owner, name, err)
 	}
-	tok, err := signer.SignUserToken(identityOf(ctx, r.db, u), u.Owner, a.ClientId, a.ClientId, "openid", time.Hour, nowFunc())
+	tok, err := signer.SignUserToken(identityFor(t, r.db, u), u.Owner, a.ClientId, a.ClientId, "openid", time.Hour, nowFunc())
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestImpersonate_delegatedBearerRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	z, _ := store.GetUserByName(ctx, r.db, "admin", "z")
-	id := identityOf(ctx, r.db, z)
+	id := identityFor(t, r.db, z)
 	id.Act = &Actor{Sub: "admin/some-key"}
 	tok, err := signer.SignUserToken(id, z.Owner, a.ClientId, a.ClientId, "", time.Hour, nowFunc())
 	if err != nil {

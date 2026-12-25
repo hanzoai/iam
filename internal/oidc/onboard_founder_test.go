@@ -136,7 +136,7 @@ func TestOnboard_FounderGetsAFirstClassOrg(t *testing.T) {
 
 	// It rides the `orgs` claim, which is what the @hanzo/iam switcher renders,
 	// after the home org.
-	refs := store.MemberOrgRefs(ctx, db, alice)
+	refs := orgRefs(t, db, alice)
 	if len(refs) != 2 || refs[0].Org != "hanzo" || refs[1].Org != "first-start" || refs[1].Role != store.RoleOwner {
 		t.Errorf("orgs claim = %+v, want hanzo then first-start as owner", refs)
 	}
@@ -200,7 +200,7 @@ func TestOnboard_ForeignIdentityCannotTakeOrJoinTheOrg(t *testing.T) {
 	if u, _ := store.GetUserByName(ctx, db, "hanzo", "mallory"); u == nil || u.Owner != "hanzo" {
 		t.Errorf("intruder identity was disturbed by the refused claim: %+v", u)
 	}
-	for _, r := range store.MemberOrgRefs(ctx, db, mustUser(t, db, "hanzo", "mallory")) {
+	for _, r := range orgRefs(t, db, mustUser(t, db, "hanzo", "mallory")) {
 		if r.Org == "first-start" {
 			t.Errorf("intruder's orgs claim carries another founder's org: %+v", r)
 		}

@@ -271,7 +271,7 @@ func TestSignup_TeamOrgStaysJoinable(t *testing.T) {
 		t.Fatal("the account is missing")
 	}
 	got := map[string]bool{}
-	for _, ref := range store.MemberOrgRefs(tctx(), db, user) {
+	for _, ref := range orgRefs(t, db, user) {
 		got[ref.Org] = true
 	}
 	for _, want := range []string{"joiner", "hanzo", "lux", "zoo"} {

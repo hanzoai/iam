@@ -198,7 +198,12 @@ func who(db orm.DB) zip.Handler {
 		// A member's key always spends from the pool of the org it acts in: the member
 		// has no wallet there of their own, and naming none would leave the payer to a
 		// rule that addresses wallets by username.
-		billing := store.BillingAccount(u, store.MemberOrgRefs(ctx, db, u))
+		refs, err := store.MemberOrgRefs(ctx, db, u)
+		if err != nil {
+			_ = oidc.Unanswered("memberships", err)
+			return unavailable(c)
+		}
+		billing := store.BillingAccount(u, refs)
 		admin := u.IsAdmin
 		if h.Org != u.Owner {
 			billing = account.Org(h.Org).String()

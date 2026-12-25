@@ -128,7 +128,7 @@ func TestRevoke_LeavesEveryOtherMemberAlone(t *testing.T) {
 		t.Fatalf("BYSTANDER HARMED: alice was not revoked but her orgs = %v, want team-x still present", got)
 	}
 	// And bob really did lose it — otherwise the case above proves nothing.
-	if refs := store.MemberOrgRefs(ctx, db, mustUser(t, db, "hanzo", "bob")); has(orgNames(refs), "team-x") {
+	if refs := orgRefs(t, db, mustUser(t, db, "hanzo", "bob")); has(orgNames(refs), "team-x") {
 		t.Fatalf("bob kept team-x: %v", orgNames(refs))
 	}
 }

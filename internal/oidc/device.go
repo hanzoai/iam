@@ -408,6 +408,21 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	// like the pending answer, so an unauthenticated poll never learns what was
 	// decided. A poll that finds the request pending and comes sooner than the
 	// interval allows is told slow_down.
+	// Once a person has approved, what the mint reads is read before the code is
+	// spent, so a read the store does not answer leaves the code to poll again.
+	who := row.User
+	var approver *schema.User
+	var ready *mintable
+	var refused error
+	if who != "" && !row.Denied {
+		owner, name := splitSub(who)
+		if approver, err = store.GetUserByName(ctx, db, owner, name); err != nil {
+			return tokenUnread(c, "account", err)
+		}
+		if ready, refused = readMintable(ctx, db, c, app, row); IsUnanswered(refused) {
+			return tokenUnavailable(c)
+		}
+	}
 	var verdict string
 	err = store.WithToken(ctx, db, row, func(t *schema.Token) (bool, error) {
 		switch {
@@ -425,6 +440,10 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 			}
 			t.Polled, verdict = at, "pending"
 			return true, nil
+		case t.User != who:
+			// Approved since it was read: the next poll mints for that approval.
+			verdict = "pending"
+			return false, nil
 		default:
 			t.CodeIsUsed, t.Device, verdict = true, true, "mint"
 			return true, nil
@@ -447,11 +466,6 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	// Re-judge the stored approver under the current rule: an approval stored
 	// under an older rule, or by an account since moved/disabled, mints nothing,
 	// and the code is deleted/spent either way.
-	owner, name := splitSub(row.User)
-	approver, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil {
-		return tokenUnread(c, "account", err)
-	}
 	if approver == nil || approver.IsForbidden || approver.IsDeleted || !mayApprove(approver, row, app) {
 		_ = store.DeleteToken(ctx, db, row)
 		return tokenError(c, 400, "access_denied", "the device authorization was not approved inside the application's organization")
@@ -460,7 +474,10 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	// Minted exactly once: the row was burned under the lock above, so any later poll
 	// finds it redeemed. Like the authorization-code grant beside it the tokens are
 	// issued and the row saved after, which nothing else can change now.
-	resp, err := issueTokens(ctx, db, c, app, row, newFamilyID(row), now)
+	if refused != nil {
+		return mintError(c, refused)
+	}
+	resp, err := ready.issue(app, row, newFamilyID(row), now)
 	if err != nil {
 		return mintError(c, err)
 	}

@@ -531,6 +531,22 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_grant", "the registration's application no longer registers agents")
 	}
 
+	// Once a person has approved, the approver and the signing key are read before
+	// the claim token is spent, so a read the store does not answer leaves it to
+	// claim again.
+	who := row.User
+	var approver *schema.User
+	var signer *Signer
+	var refused error
+	if who != "" && !row.Denied {
+		if approver, err = approverOf(ctx, db, row); err != nil {
+			return tokenUnread(c, "account", err)
+		}
+		if signer, refused = signerFor(ctx, db, app, iss, originOf(c)); IsUnanswered(refused) {
+			return tokenUnavailable(c)
+		}
+	}
+
 	// Decided on the row as the lock holder reads it, exactly as the device poll
 	// decides (device.go): one outcome stands, and two polls never both claim.
 	var verdict string
@@ -550,6 +566,10 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 			}
 			t.Polled, verdict = at, "pending"
 			return true, nil
+		case t.User != who:
+			// Approved since it was read: the next poll claims for that approval.
+			verdict = "pending"
+			return false, nil
 		default:
 			t.CodeIsUsed, verdict = true, "claim"
 			return true, nil
@@ -572,10 +592,6 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 	// Claimed exactly once: the row was burned under the lock. The approver is asked
 	// again what the page asked, because minutes have passed and what the account is
 	// allowed may have changed with them.
-	approver, err := approverOf(ctx, db, row)
-	if err != nil {
-		return tokenUnread(c, "account", err)
-	}
 	if approver == nil || !mayClaim(approver, row) {
 		return tokenError(c, 400, "access_denied", "the approval no longer stands")
 	}
@@ -607,11 +623,14 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		StatusCode:   http.StatusOK,
 	})
 
-	access, ttl, err := agentAccess(ctx, db, app, sa, row.Scope, iss, originOf(c), now)
+	if refused != nil {
+		return mintError(c, refused)
+	}
+	access, ttl, err := agentAccess(ctx, db, signer, app, sa, row.Scope, now)
 	if err != nil {
 		return mintError(c, err)
 	}
-	assertion, until, err := agentAssertionFor(ctx, db, app, regID, iss, now)
+	assertion, until, err := signAssertion(signer, app, regID, iss, now)
 	if err != nil {
 		return mintError(c, err)
 	}
@@ -727,7 +746,10 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 			recordRunner(c, db, schema.ActionRunnerToken, sa.Owner+"/"+sa.Name, sa, claims.Subject, http.StatusOK)
 		}
 	} else {
-		access, ttl, err = agentAccess(ctx, db, app, sa, scope, iss, originOf(c), now)
+		var signer *Signer
+		if signer, err = signerFor(ctx, db, app, iss, originOf(c)); err == nil {
+			access, ttl, err = agentAccess(ctx, db, signer, app, sa, scope, now)
+		}
 	}
 	if err != nil {
 		return mintError(c, err)
@@ -812,6 +834,11 @@ func agentAssertionFor(ctx context.Context, db orm.DB, app *schema.Application, 
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	return signAssertion(signer, app, regID, iss, now)
+}
+
+// signAssertion is agentAssertionFor with the signing key already read.
+func signAssertion(signer *Signer, app *schema.Application, regID, iss string, now time.Time) (string, time.Time, error) {
 	jti, err := newOpaqueToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -838,13 +865,13 @@ func agentAssertionFor(ctx context.Context, db orm.DB, app *schema.Application, 
 // `billing_account` is the org's pool (store.BillingAccount: a machine spends the
 // org's money, never a personal wallet). `azp` and `aud` are the agent application.
 // Recorded like every mint, by its digest.
-func agentAccess(ctx context.Context, db orm.DB, app *schema.Application, sa *schema.User, scope, iss string, at origin, now time.Time) (string, time.Duration, error) {
-	signer, err := signerFor(ctx, db, app, iss, at)
+func agentAccess(ctx context.Context, db orm.DB, signer *Signer, app *schema.Application, sa *schema.User, scope string, now time.Time) (string, time.Duration, error) {
+	id, err := identityOf(ctx, db, sa)
 	if err != nil {
 		return "", 0, err
 	}
 	ttl := min(appTTL(app), agentAccessTTL)
-	access, err := signer.SignUserToken(identityOf(ctx, db, sa), sa.Owner, app.ClientId, app.ClientId, scope, ttl, now)
+	access, err := signer.SignUserToken(id, sa.Owner, app.ClientId, app.ClientId, scope, ttl, now)
 	if err != nil {
 		return "", 0, err
 	}

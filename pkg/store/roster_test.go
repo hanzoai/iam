@@ -57,7 +57,7 @@ func TestRoster_BackfillMakesEveryHolderVisible(t *testing.T) {
 
 	// Access is real for dave and boss...
 	for _, u := range []*schema.User{dave, boss} {
-		got := MemberOrgRefs(ctx, db, u)
+		got := orgsOf(t, db, u)
 		if len(got) == 0 || got[0].Org != "hanzo" {
 			t.Fatalf("%s/%s holds no hanzo tenancy: %+v", u.Owner, u.Name, got)
 		}
@@ -112,8 +112,8 @@ func TestRoster_BackfillChangesNoClaim(t *testing.T) {
 	}
 
 	before := map[string][]schema.OrgRef{
-		"boss": MemberOrgRefs(ctx, db, boss),
-		"dave": MemberOrgRefs(ctx, db, plain),
+		"boss": orgsOf(t, db, boss),
+		"dave": orgsOf(t, db, plain),
 	}
 	if _, err := BackfillMemberships(ctx, db); err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestRoster_BackfillChangesNoClaim(t *testing.T) {
 		if who == "dave" {
 			u = plain
 		}
-		now := MemberOrgRefs(ctx, db, u)
+		now := orgsOf(t, db, u)
 		if len(now) != len(was) {
 			t.Fatalf("%s: claim length moved %d -> %d (%+v -> %+v)", who, len(was), len(now), was, now)
 		}
@@ -136,10 +136,10 @@ func TestRoster_BackfillChangesNoClaim(t *testing.T) {
 	}
 	// The billing account is derived from those refs, so it must be unmoved too —
 	// an admin keeps the org pool, a plain member keeps their wallet.
-	if got := BillingAccount(boss, MemberOrgRefs(ctx, db, boss)); got == "" {
+	if got := BillingAccount(boss, orgsOf(t, db, boss)); got == "" {
 		t.Fatal("admin lost the org ledger after backfill")
 	}
-	if got := BillingAccount(plain, MemberOrgRefs(ctx, db, plain)); got != "" {
+	if got := BillingAccount(plain, orgsOf(t, db, plain)); got != "" {
 		t.Fatalf("plain member gained a ledger claim %q after backfill", got)
 	}
 }

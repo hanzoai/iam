@@ -233,7 +233,7 @@ func TestSignup_luxCloud_eachAccountFoundsItsOwnOrg(t *testing.T) {
 		if in, _ := store.GetUserByName(context.Background(), db, "lux", name); in != nil {
 			t.Fatalf("%s is still an account of org lux", name)
 		}
-		for _, ref := range store.MemberOrgRefs(context.Background(), db, u) {
+		for _, ref := range orgRefs(t, db, u) {
 			if ref.Org != org {
 				t.Fatalf("%s's signed membership set carries %s", name, ref.Org)
 			}

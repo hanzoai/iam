@@ -84,7 +84,7 @@ func bearerOf(t *testing.T, db orm.DB, a *schema.Application, u *schema.User, ed
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
-	id := identityOf(tctx(), db, u)
+	id := identityFor(t, db, u)
 	if edit != nil {
 		edit(&id)
 	}

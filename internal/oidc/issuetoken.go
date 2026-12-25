@@ -93,6 +93,9 @@ func issueUserTokenHandler(db orm.DB) zip.Handler {
 
 		access, ttl, err := mintActedToken(ctx, db, clientApp, user,
 			strings.TrimSpace(c.Query("aud")), c.Host(), originOf(c))
+		if IsUnanswered(err) {
+			return mintUnchecked(c)
+		}
 		if err != nil {
 			return mintErr(c, 500, "server_error")
 		}
@@ -135,7 +138,10 @@ func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application
 	}
 	ttl := appTTL(clientApp)
 	natural := user.Owner + "/" + user.Name
-	id := identityOf(ctx, db, user) // the ONE user→claims resolution
+	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
+	if err != nil {
+		return "", 0, err
+	}
 	access, err := signer.SignUserToken(id, user.Owner, aud, clientApp.ClientId, "", ttl, now)
 	if err != nil {
 		return "", 0, err
@@ -198,7 +204,11 @@ func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Applicatio
 	}
 	natural := user.Owner + "/" + user.Name
 	actor := Actor{Sub: clientApp.GetId(), Owner: clientApp.Owner, Name: clientApp.Name}
-	access, err := signer.SignAct(identityOf(ctx, db, user), user.Owner, aud, clientApp.ClientId, actor, ttl, now)
+	id, err := identityOf(ctx, db, user)
+	if err != nil {
+		return "", 0, err
+	}
+	access, err := signer.SignAct(id, user.Owner, aud, clientApp.ClientId, actor, ttl, now)
 	if err != nil {
 		return "", 0, err
 	}
@@ -577,7 +587,10 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 	}
 
 	natural := user.Owner + "/" + user.Name
-	id := identityOf(ctx, db, user) // the ONE user→claims resolution
+	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
+	if err != nil {
+		return mintUnchecked(c)
+	}
 	access, err := signer.SignAct(id, user.Owner, aud, azp, actor, ttl, now)
 	if err != nil {
 		return mintErr(c, 500, "server_error")
@@ -685,6 +698,12 @@ func recordMint(ctx context.Context, db orm.DB, action, minterClientID, targetSu
 // its real 401/403).
 func mintErr(c *zip.Ctx, status int, msg string) error {
 	return c.JSON(status, httpx.Response{Status: "error", Msg: msg})
+}
+
+// mintUnchecked answers a mint the store did not answer a read for.
+func mintUnchecked(c *zip.Ctx) error {
+	c.SetHeader("Retry-After", RetryAfter)
+	return mintErr(c, 503, "temporarily_unavailable")
 }
 
 // mintAllowed reports whether app may act on a user's behalf — the on-behalf-of

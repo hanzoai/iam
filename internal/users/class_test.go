@@ -34,7 +34,11 @@ func billingClaim(t *testing.T, api *API, name string) string {
 	if err != nil || u == nil {
 		t.Fatalf("read back %s: %v", name, err)
 	}
-	return store.BillingAccount(u, store.MemberOrgRefs(ctx, api.db, u))
+	refs, err := store.MemberOrgRefs(ctx, api.db, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.BillingAccount(u, refs)
 }
 
 // A body cannot PLANT a pool-spending row. This is the sharper half of the defect:

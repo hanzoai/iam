@@ -549,7 +549,7 @@ func idTokenFor(t *testing.T, db orm.DB, org, name, clientID string, ttl time.Du
 	if err != nil || u == nil {
 		t.Fatalf("load %s/%s: %v", org, name, err)
 	}
-	tok, err := signer.SignID(a, identityOf(ctx, db, u), "openid", "", ttl, time.Now())
+	tok, err := signer.SignID(a, identityFor(t, db, u), "openid", "", ttl, time.Now())
 	if err != nil {
 		t.Fatalf("mint id_token: %v", err)
 	}

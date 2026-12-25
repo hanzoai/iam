@@ -181,7 +181,10 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	// billing claim names the HOME org's pool; acting anywhere else, the person's
 	// own token spends by the shape rule (account.Payer ignores a claim naming
 	// another org), so the delegated token carries none there and spends the same.
-	id := identityOf(ctx, db, user)
+	id, err := identityOf(ctx, db, user)
+	if err != nil {
+		return tokenUnavailable(c)
+	}
 	// Member, whatever the person's role there: a token delegated for model calls
 	// administers nothing, and a role it does not need is reach it should not carry.
 	id.Orgs = []schema.OrgRef{{Org: ref.Org, Role: store.RoleMember}}

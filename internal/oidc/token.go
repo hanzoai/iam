@@ -401,14 +401,26 @@ func machineToken(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Applic
 }
 
 func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer, scope, resource, mark string, ttl time.Duration, now time.Time) (tokenResponse, error) {
-	if ttl <= 0 {
-		ttl = appTTL(app)
-	}
-	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
+	m, err := readMachine(ctx, db, c, app, issuer)
 	if err != nil {
 		return tokenResponse{}, err
 	}
-	sub := app.GetId() // <appOwner>/<appName>, per v1
+	return m.token(ctx, db, app, scope, resource, mark, ttl, now)
+}
+
+// machine is what minting an application's own token reads from the store.
+type machine struct {
+	signer *Signer
+	orgs   []schema.OrgRef
+}
+
+// readMachine makes those reads and writes nothing, so a caller that spends
+// something can make them first.
+func readMachine(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer string) (*machine, error) {
+	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
+	if err != nil {
+		return nil, err
+	}
 	// A machine token's principal is the APP, so its username is the app name — the
 	// `<name>` half of the same `<owner>/<name>` shape a user token carries, which
 	// is what lets a resource server read `owner`/`name` without first asking which
@@ -423,16 +435,25 @@ func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema
 	// is: the token endpoint is the only place that knows there was no person
 	// present. Said in the token, a consumer reads a fact; left unsaid, it guesses —
 	// and the guess available to it reports every shared app's machine as a person.
-	orgs, err := granted(ctx, db, sub)
+	orgs, err := granted(ctx, db, app.GetId())
 	if err != nil {
-		return tokenResponse{}, err
+		return nil, err
 	}
-	access, err := signer.Sign(app, Identity{
+	return &machine{signer: signer, orgs: orgs}, nil
+}
+
+// token signs and records the application's token.
+func (m *machine) token(ctx context.Context, db orm.DB, app *schema.Application, scope, resource, mark string, ttl time.Duration, now time.Time) (tokenResponse, error) {
+	if ttl <= 0 {
+		ttl = appTTL(app)
+	}
+	sub := app.GetId() // <appOwner>/<appName>, per v1
+	access, err := m.signer.Sign(app, Identity{
 		Id:      sub,
 		Name:    app.Name,
 		Billing: machineBillingAccount(app.Organization),
 		Type:    schema.Program,
-		Orgs:    orgs,
+		Orgs:    m.orgs,
 	}, scope, resource, ttl, now)
 	if err != nil {
 		return tokenResponse{}, err
@@ -690,37 +711,61 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 // both the code grant and refresh rotation mint through, so the token shape can
 // never drift between them.
 func issueTokens(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, row *schema.Token, family string, now time.Time) (tokenResponse, error) {
+	g, err := readMintable(ctx, db, c, app, row)
+	if err != nil {
+		return tokenResponse{}, err
+	}
+	return g.issue(app, row, family, now)
+}
+
+// mintable is what minting a row's tokens reads from the store.
+type mintable struct {
+	signer *Signer
+	id     Identity
+	ttl    time.Duration
+}
+
+// readMintable makes every read issuing row's tokens needs, and writes nothing, so a
+// caller that spends something can make them first.
+func readMintable(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, row *schema.Token) (*mintable, error) {
 	// A reserved-org subject is confined to applications of its own reserved org:
 	// no code, refresh, device, or password grant for a tenant application may
 	// mint tokens carrying a reserved-org principal.
 	if owner, _ := splitSub(row.User); policy.IsReservedOrg(owner) && owner != app.Organization {
-		return tokenResponse{}, errReservedConfined
+		return nil, errReservedConfined
 	}
 	ttl := appTTL(app)
 	iss, err := tokenIssuer(c)
 	if err != nil {
-		return tokenResponse{}, err
+		return nil, err
 	}
 	signer, err := signerFor(ctx, db, app, iss, originOf(c))
 	if err != nil {
-		return tokenResponse{}, err
+		return nil, err
 	}
 	id, err := userClaims(ctx, db, row.User)
 	if err != nil {
-		return tokenResponse{}, err
-	}
-	// A device grant never carries reserved-org memberships (nor their groups).
-	if row.Device {
-		id.Orgs = unreserved(id.Orgs)
+		return nil, err
 	}
 	// An impersonation grant (row.Actor): the operator rides in `act` beside
 	// `imp`, the lifetime is capped, and nothing renews it. Decided here, on the
 	// one path every grant mints through, so no grant can hand one a refresh token.
 	if row.Actor != "" {
 		if id.Act, err = actorOf(ctx, db, row, app); err != nil {
-			return tokenResponse{}, err
+			return nil, err
 		}
 		id.Imp, ttl = true, lifetime(app)
+	}
+
+	return &mintable{signer: signer, id: id, ttl: ttl}, nil
+}
+
+// issue signs the tokens onto row from what was read.
+func (g *mintable) issue(app *schema.Application, row *schema.Token, family string, now time.Time) (tokenResponse, error) {
+	signer, id, ttl := g.signer, g.id, g.ttl
+	// A device grant never carries reserved-org memberships (nor their groups).
+	if row.Device {
+		id.Orgs = unreserved(id.Orgs)
 	}
 
 	access, err := signer.Sign(app, id, row.Scope, "", ttl, now)
@@ -1084,8 +1129,15 @@ func Subject(u *schema.User) string { return subjectOf(u) }
 // itself could answer differently for one token than the next. The DID is
 // derived from the very subject this function computes, so the two identifiers
 // on a token can never name two people.
-func identityOf(ctx context.Context, db orm.DB, u *schema.User) Identity {
-	refs := store.MemberOrgRefs(ctx, db, u)
+func identityOf(ctx context.Context, db orm.DB, u *schema.User) (Identity, error) {
+	refs, err := store.MemberOrgRefs(ctx, db, u)
+	if err != nil {
+		return Identity{}, Unanswered("memberships", err)
+	}
+	wallets, err := store.WalletRefs(ctx, db, u)
+	if err != nil {
+		return Identity{}, Unanswered("wallets", err)
+	}
 	sub := subjectOf(u)
 	return Identity{
 		Id:            sub,
@@ -1096,9 +1148,9 @@ func identityOf(ctx context.Context, db orm.DB, u *schema.User) Identity {
 		Billing:       store.BillingAccount(u, refs),
 		Type:          kindOf(u),
 		Orgs:          refs,
-		Wallets:       store.WalletRefs(ctx, db, u),
+		Wallets:       wallets,
 		DID:           schema.DID(sub),
-	}
+	}, nil
 }
 
 // kindOf classifies a user row for token claims: a machine account (service
@@ -1156,7 +1208,7 @@ func userClaims(ctx context.Context, db orm.DB, userID string) (Identity, error)
 	if u == nil || u.IsDeleted || u.IsForbidden {
 		return Identity{}, ErrNoSubject
 	}
-	return identityOf(ctx, db, u), nil
+	return identityOf(ctx, db, u)
 }
 
 // ErrNoSubject is a grant whose subject no longer names a usable user: deleted,

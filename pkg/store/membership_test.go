@@ -121,7 +121,7 @@ func TestMemberOrgRefs_HomeFirstAndDedup(t *testing.T) {
 		}
 	}
 
-	refs := MemberOrgRefs(ctx, db, alice)
+	refs := orgsOf(t, db, alice)
 	// Home first, home role from HomeRole (member) — NOT the explicit owner row —
 	// then the team orgs in Org order, with hanzo never repeated.
 	want := []schema.OrgRef{
@@ -159,11 +159,11 @@ func TestMemberOrgRefs_HomeOnlyAndNil(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refs := MemberOrgRefs(ctx, db, boss)
+	refs := orgsOf(t, db, boss)
 	if len(refs) != 1 || refs[0] != (schema.OrgRef{Org: "hanzo", Role: RoleAdmin}) {
 		t.Fatalf("no-explicit admin orgs = %+v, want [{hanzo admin}]", refs)
 	}
-	if refs := MemberOrgRefs(ctx, db, nil); refs != nil {
+	if refs := orgsOf(t, db, nil); refs != nil {
 		t.Fatalf("nil user must carry no membership, got %+v", refs)
 	}
 }

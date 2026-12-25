@@ -335,7 +335,10 @@ func runnerAccess(ctx context.Context, db orm.DB, app *schema.Application, sa *s
 		return "", 0, err
 	}
 	ttl := min(appTTL(app), runnerAccessTTL)
-	id := identityOf(ctx, db, sa)
+	id, err := identityOf(ctx, db, sa)
+	if err != nil {
+		return "", 0, err
+	}
 	id.Type = ""
 	id.Orgs = []schema.OrgRef{{Org: sa.Owner, Role: store.RoleAdmin}}
 	access, err := signer.SignRunner(id, sa.Owner, app.ClientId, app.ClientId, runnerScope,

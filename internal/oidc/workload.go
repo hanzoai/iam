@@ -272,6 +272,11 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		return tokenError(c, ttlStatus, ttlCode, ttlErr.Error())
 	}
+	// What the token is signed from is read before the assertion is spent.
+	m, err := readMachine(ctx, db, c, app, iss)
+	if err != nil {
+		return mintError(c, err)
+	}
 	// Single-use jti replay protection for signing / high-assurance mappings
 	// (and any mapping that opts into require_single_use). Runs atomically right
 	// before minting so concurrent duplicate exchanges produce at most one token.
@@ -298,7 +303,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 			}
 		}
 	}
-	resp, err := machineTokenWithTTL(ctx, db, c, app, iss, scope, resourceOf(c), "wl", ttl, now)
+	resp, err := m.token(ctx, db, app, scope, resourceOf(c), "wl", ttl, now)
 	if err != nil {
 		return mintError(c, err)
 	}

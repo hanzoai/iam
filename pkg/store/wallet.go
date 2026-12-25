@@ -47,20 +47,17 @@ func WalletsOf(ctx context.Context, db orm.DB, owner, user string) ([]*schema.Wa
 }
 
 // WalletRefs projects the account's wallets onto the claim-side set a token
-// carries. It has MemberOrgRefs' shape and its error policy: a store fault
-// yields nil rather than a fault, because the claim is a description of the
-// principal and a token that omits it is still a correct token, whereas failing
-// the mint would take sign-in down for every account over a read that authorizes
-// nothing.
+// carries. It has MemberOrgRefs' shape and its error policy: a read the store did
+// not answer is its error.
 //
 // Nil in, nil out, so the claim is omitted rather than emitted empty.
-func WalletRefs(ctx context.Context, db orm.DB, user *schema.User) []schema.WalletRef {
+func WalletRefs(ctx context.Context, db orm.DB, user *schema.User) ([]schema.WalletRef, error) {
 	if user == nil {
-		return nil
+		return nil, nil
 	}
 	rows, err := WalletsOf(ctx, db, user.Owner, user.Name)
 	if err != nil || len(rows) == 0 {
-		return nil
+		return nil, err
 	}
 	out := make([]schema.WalletRef, 0, len(rows))
 	for _, w := range rows {
@@ -69,9 +66,9 @@ func WalletRefs(ctx context.Context, db orm.DB, user *schema.User) []schema.Wall
 		}
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, nil
 }
 
 // HasWallet reports whether any wallet is bound to the account — one of the ways

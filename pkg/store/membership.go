@@ -721,15 +721,18 @@ func BackfillMemberships(ctx context.Context, db orm.DB) (int, error) {
 // So the sequence is: seed every home row, prove coverage is total in production,
 // keep the role derived, move machine-ness off len(orgs)==0 — THEN this may read
 // rows alone. IsHomeOrg and the `remove` refusal below hold the line until then.
-func MemberOrgRefs(ctx context.Context, db orm.DB, user *schema.User) []schema.OrgRef {
+//
+// A membership read the store did not answer is its error: a set without them is
+// not the account's.
+func MemberOrgRefs(ctx context.Context, db orm.DB, user *schema.User) ([]schema.OrgRef, error) {
 	if user == nil || user.Owner == "" {
-		return nil
+		return nil, nil
 	}
 	refs := []schema.OrgRef{{Org: user.Owner, Role: HomeRole(user)}}
 	seen := map[string]bool{user.Owner: true}
 	rows, err := MembershipsByUser(ctx, db, user.Owner+"/"+user.Name)
 	if err != nil {
-		return refs
+		return nil, err
 	}
 	for _, m := range rows {
 		if m == nil || m.Org == "" || seen[m.Org] {
@@ -738,7 +741,7 @@ func MemberOrgRefs(ctx context.Context, db orm.DB, user *schema.User) []schema.O
 		seen[m.Org] = true
 		refs = append(refs, m.AsOrgRef())
 	}
-	return refs
+	return refs, nil
 }
 
 // IsHomeOrg reports whether org is the home org of the user named by the

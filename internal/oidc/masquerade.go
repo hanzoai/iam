@@ -178,7 +178,10 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 		return httpx.Bad(500, "server_error", ""), nil
 	}
 
-	id := identityOf(ctx, db, user) // the ONE user→claims resolution
+	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
+	if err != nil {
+		return Unavailable(), nil
+	}
 	id.Assumed = org
 	if org != "" {
 		id.Orgs = append(id.Orgs, schema.OrgRef{Org: org, Role: store.RoleAdmin})

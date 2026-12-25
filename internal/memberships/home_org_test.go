@@ -91,7 +91,11 @@ func TestDeleteMembership_teamOrgStillRevokes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if u != nil {
-		for _, r := range store.MemberOrgRefs(context.Background(), h.db, u) {
+		refs, err := store.MemberOrgRefs(context.Background(), h.db, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range refs {
 			if r.Org == "team-x" {
 				t.Fatal("team-x still in the resolved membership set after delete")
 			}
