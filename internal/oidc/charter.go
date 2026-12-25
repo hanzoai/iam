@@ -76,10 +76,16 @@ func charterHandler(db orm.DB) zip.TypedHandler[charterBody, httpx.Answer] {
 		// nobody's else: a tenant's application holding a SuperAdmin's token must not be
 		// able to found orgs with it, nor may an impersonated or delegated one.
 		claims, _, err := PlatformBearer(ctx, db, bearer)
+		if IsUnanswered(err) {
+			return Unavailable(), nil
+		}
 		if err != nil || claims.Imp {
 			return httpx.Bad(401, "the access token is not valid", CodeLoginRequired), nil
 		}
 		operator, err := store.GetUserBySubject(ctx, db, claims.Subject)
+		if err = Unanswered("operator", err); IsUnanswered(err) {
+			return Unavailable(), nil
+		}
 		if err != nil {
 			return httpx.Bad(500, "server_error", ""), nil
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -75,6 +76,9 @@ func (h *Handler) Send(ctx context.Context, in *SendInput) (*SendOutput, error) 
 	claims, app, err := oidc.PlatformBearer(ctx, h.db, httpx.BearerValue(in.Auth))
 	if errors.Is(err, oidc.ErrNotPlatform) {
 		return nil, zip.ErrForbidden("invitations are sent from the platform's own applications")
+	}
+	if oidc.IsUnanswered(err) {
+		return nil, &zip.HTTPError{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable", Msg: "the sign-in could not be checked; try again"}
 	}
 	if err != nil {
 		return nil, zip.ErrInternal(err.Error())

@@ -107,6 +107,9 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 		return httpx.Bad(401, "present the access token you are re-scoping", CodeLoginRequired), nil
 	}
 	claims, err := verifyBearer(ctx, db, bearer)
+	if IsUnanswered(err) {
+		return Unavailable(), nil
+	}
 	if err != nil {
 		return httpx.Bad(401, "the access token is not valid", CodeLoginRequired), nil
 	}
@@ -120,6 +123,9 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 		return httpx.Bad(403, "a token held for someone else cannot step into or out of an organization", ""), nil
 	}
 	user, err := store.GetUserBySubject(ctx, db, claims.Subject)
+	if err = Unanswered("subject", err); IsUnanswered(err) {
+		return Unavailable(), nil
+	}
 	if err != nil {
 		return httpx.Bad(500, "server_error", ""), nil
 	}

@@ -121,7 +121,11 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 		return refuse(400, "invalid_request", "only an access_token may be requested")
 	}
 
-	actor, why := actorProof(ctx, db, c, client)
+	actor, why, err := actorProof(ctx, db, c, client)
+	if IsUnanswered(err) {
+		c.SetHeader("Retry-After", RetryAfter)
+		return refuse(503, "temporarily_unavailable", "actor_token could not be checked")
+	}
 	if why != "" {
 		return refuse(400, "invalid_grant", why)
 	}
@@ -231,27 +235,30 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 // actorProof verifies the actor_token: the client's OWN machine credential, as
 // client_credentials or the workload grant minted it, alive. Never a person's
 // token, another client's, or one that is itself acted for or confined. The
-// answer is the `act` the delegated token carries, or why it was refused.
-func actorProof(ctx context.Context, db orm.DB, c *zip.Ctx, client *schema.Application) (Actor, string) {
+// answer is the `act` the delegated token carries, or why it was refused, with
+// the error that refused it: an IsUnanswered one means it was not checked.
+func actorProof(ctx context.Context, db orm.DB, c *zip.Ctx, client *schema.Application) (Actor, string, error) {
 	raw := param(c, "actor_token")
 	if raw == "" {
-		return Actor{}, "actor_token is required"
+		return Actor{}, "actor_token is required", nil
 	}
 	if t := param(c, "actor_token_type"); t != "" && t != subjectTokenTypeAccess && t != subjectTokenTypeJWTToken {
-		return Actor{}, "unsupported actor_token_type"
+		return Actor{}, "unsupported actor_token_type", nil
 	}
+	const invalid = "actor_token is invalid or expired"
 	claims, err := verifyBearer(ctx, db, raw)
 	if err != nil {
-		return Actor{}, "actor_token is invalid or expired"
+		return Actor{}, invalid, err
 	}
 	if claims.Type != schema.Program || claims.Azp != client.ClientId || claims.Subject != client.GetId() ||
 		claims.Act != nil || claims.Imp {
-		return Actor{}, "actor_token is not this client's own credential"
+		return Actor{}, "actor_token is not this client's own credential", nil
 	}
-	if row, err := store.GetTokenByAccessTokenHash(ctx, db, hashToken(raw)); err != nil || row == nil {
-		return Actor{}, "actor_token is invalid or expired"
+	row, err := store.GetTokenByAccessTokenHash(ctx, db, hashToken(raw))
+	if err != nil || row == nil {
+		return Actor{}, invalid, Unanswered("actor token", err)
 	}
-	return Actor{Sub: claims.Subject, Owner: client.Owner, Name: client.Name}, ""
+	return Actor{Sub: claims.Subject, Owner: client.Owner, Name: client.Name}, "", nil
 }
 
 // delegationCerts is every delegation key this IAM holds the row for: platform

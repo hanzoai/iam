@@ -136,3 +136,48 @@ func TestAnUncheckedCallerIsNotSignedOut(t *testing.T) {
 		t.Errorf("bad token: %d %q %s", status, after, body)
 	}
 }
+
+// The acts that take a bearer of their own answer 503 when it cannot be checked.
+func TestAnUncheckedBearerIsNotRefused(t *testing.T) {
+	h, db, app := faultyApp(t)
+	row := orm.New[schema.Application](h.db)
+	row.Owner, row.Name, row.ClientId, row.Organization, row.Cert, row.Platform = "admin", "console", "console", "hanzo", signingKid, true
+	row.SetId("admin/console")
+	if err := row.Create(); err != nil {
+		t.Fatal(err)
+	}
+	root := signRS256(t, h.key, signingKid, map[string]any{
+		"tokenType": "access-token", "iss": "https://hanzo.id", "aud": "hanzo-test", "azp": "console",
+		"sub": "admin/root", "iat": time.Now().Add(-time.Minute).Unix(), "exp": future(),
+	})
+
+	acts := []struct {
+		path, body string
+		// platform acts also read the application the bearer was issued to.
+		platform bool
+	}{
+		{"/v1/iam/impersonate", `{"target":"hanzo/alice","reason":"r","clientId":"console"}`, false},
+		{"/v1/iam/assume", `{"org":"hanzo"}`, false},
+		{"/v1/iam/release", `{}`, false},
+		{"/v1/iam/charter", `{"owner":"hanzo","name":"alice","dryRun":true}`, true},
+		{"/v1/iam/invitations/accept", `{"owner":"hanzo","code":"c"}`, true},
+		{"/v1/iam/link", `{"provider":"p"}`, true},
+	}
+	for _, a := range acts {
+		reads := []struct{ name, kind, value string }{{"signing key", "cert", ""}, {"subject", "user", "root"}}
+		if a.platform {
+			reads = append(reads, struct{ name, kind, value string }{"application", "application", "console"})
+		}
+		for _, read := range reads {
+			db.Fail(read.kind, read.value, 0, errors.New("store down"))
+			status, after, body := visit(t, app, "POST", a.path, root, "", a.body)
+			if db.Failed() == 0 || status != 503 || after == "" || !strings.Contains(body, "temporarily_unavailable") {
+				t.Errorf("%s, %s: %d Retry-After %q %s (%d reads refused)", a.path, read.name, status, after, body, db.Failed())
+			}
+		}
+		db.Fail("", "", 0, nil)
+		if status, _, body := visit(t, app, "POST", a.path, "not-a-token", "", a.body); status == 503 {
+			t.Errorf("%s, bad token: %d %s", a.path, status, body)
+		}
+	}
+}

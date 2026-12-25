@@ -200,10 +200,16 @@ func acceptCaller(ctx context.Context, db orm.DB, in *acceptBody) (*schema.User,
 		if errors.Is(err, ErrNotPlatform) {
 			return nil, "", httpx.Bad(403, err.Error(), ""), nil
 		}
+		if IsUnanswered(err) {
+			return nil, "", Unavailable(), nil
+		}
 		if err != nil {
 			return nil, "", nil, zip.ErrInternal(err.Error())
 		}
 		u, err := store.GetUserBySubject(ctx, db, claims.Subject)
+		if err = Unanswered("subject", err); IsUnanswered(err) {
+			return nil, "", Unavailable(), nil
+		}
 		if err != nil {
 			return nil, "", nil, zip.ErrInternal(err.Error())
 		}
@@ -228,6 +234,9 @@ func acceptCaller(ctx context.Context, db orm.DB, in *acceptBody) (*schema.User,
 		}
 	}
 	user, err := store.GetUserByName(ctx, db, owner, name)
+	if err = Unanswered("account", err); IsUnanswered(err) {
+		return nil, "", Unavailable(), nil
+	}
 	if err != nil {
 		return nil, "", nil, zip.ErrInternal(err.Error())
 	}

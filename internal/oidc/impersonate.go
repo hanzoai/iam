@@ -108,6 +108,9 @@ func impersonateHandler(db orm.DB) zip.TypedHandler[impersonateBody, httpx.Answe
 			return httpx.Bad(401, "present your own access token", CodeLoginRequired), nil
 		}
 		claims, err := verifyBearer(ctx, db, bearer)
+		if IsUnanswered(err) {
+			return Unavailable(), nil
+		}
 		if err != nil {
 			return httpx.Bad(401, "the access token is not valid", CodeLoginRequired), nil
 		}
@@ -133,6 +136,9 @@ func impersonateHandler(db orm.DB) zip.TypedHandler[impersonateBody, httpx.Answe
 			return refuse(403, "an impersonated session cannot impersonate")
 		}
 		op, err := store.GetUserBySubject(ctx, db, claims.Subject)
+		if err = Unanswered("operator", err); IsUnanswered(err) {
+			return Unavailable(), nil
+		}
 		if err != nil {
 			return httpx.Bad(500, "server_error", ""), nil
 		}

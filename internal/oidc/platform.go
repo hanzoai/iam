@@ -33,6 +33,9 @@ var ErrNotPlatform = errors.New("this is done from the platform's own applicatio
 // its member (`act`) — whatever client it names: the person did not sign in, and
 // a key's holder must not reach through them to where only the platform may.
 //
+// Its error is ErrNotPlatform, or the store not answering (IsUnanswered), which
+// says nothing about the bearer.
+//
 // The claims carry the issuer and the client the person signed in with, and both
 // are signed: the pair is how the person came in, and nothing in the request can
 // change it.
@@ -41,12 +44,15 @@ func PlatformBearer(ctx context.Context, db orm.DB, bearer string) (*Claims, *sc
 		return nil, nil, ErrNotPlatform
 	}
 	claims, err := verifyBearer(ctx, db, bearer)
+	if IsUnanswered(err) {
+		return nil, nil, err
+	}
 	if err != nil || claims.Azp == "" || claims.Act != nil {
 		return nil, nil, ErrNotPlatform
 	}
 	app, err := store.GetApplicationByClientId(ctx, db, claims.Azp)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, Unanswered("application", err)
 	}
 	if app == nil || !app.Platform {
 		return nil, nil, ErrNotPlatform

@@ -92,17 +92,17 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	// re-scope the credential the caller presents and neither reads one, so they
 	// self-authenticate on that token exactly as the minters above do.
 	r.Post(PathAssume, assumeHandler(db),
-		zip.WithStatus(200, 400, 401, 403, 404), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 401, 403, 404, 503), later, zip.WithTags("auth"))
 	r.Post(PathRelease, releaseHandler(db),
-		zip.WithStatus(200, 400, 401, 403), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 401, 403, 503), later, zip.WithTags("auth"))
 	// A platform operator founding the org of an account that never reached it.
 	// It authenticates on the operator's own bearer like assume.
 	r.Post(PathCharter, charterHandler(db),
-		zip.WithStatus(200, 400, 401, 403, 404, 409), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 401, 403, 404, 409, 503), later, zip.WithTags("auth"))
 	// A SuperAdmin signing in AS a person, for support. It answers a login_hint,
 	// not a token, and authenticates on the operator's own bearer like assume.
 	r.Post(PathImpersonate, impersonateHandler(db),
-		zip.WithStatus(200, 400, 401, 403, 404), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 401, 403, 404, 503), later, zip.WithTags("auth"))
 	// Account-canonical data-sharing consent (insights + opt-in training) — the ONE
 	// source of truth the hanzo.id signup, the browser extension, and hanzo.ai share.
 	r.Raw(http.MethodGet, PathConsent, getConsentHandler(db))
@@ -111,7 +111,7 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 		zip.WithStatus(200, 400, 403, 503), later, zip.WithTags("auth"))
 	r.Raw(http.MethodGet, PathLinkedAccounts, linkedAccountsHandler(db))
 	r.Post(PathInvitationsAccept, acceptInvitation(db),
-		zip.WithStatus(200, 400, 403, 429, 502, 503), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 403, 429, 502, 503), later, zip.WithTags("auth"))
 }
 
 // getAppLogin returns everything a login screen needs to draw itself for one
