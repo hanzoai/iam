@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 
 	"hanzo.ai/iam/internal/httpx"
 
@@ -38,7 +39,11 @@ func Unanswered(read string, err error) error {
 	if err == nil || isStoreNotFound(err) || errors.Is(err, store.ErrAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) || store.Unreadable(err) {
 		return err
 	}
-	logUnanswered(read, err)
+	// A read the database refused to serialize was answered: the transaction runs
+	// again, and the store reports the statement.
+	if !errors.Is(err, orm.ErrSerializationFailure) && !errors.Is(err, ormdb.ErrSerializationFailure) {
+		logUnanswered(read, err)
+	}
 	return fmt.Errorf("%w: %w", errStoreUnavailable, err)
 }
 
