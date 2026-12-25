@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 
 	"hanzo.ai/iam/internal/faultdb"
 	"hanzo.ai/iam/internal/testhttp"
+	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/orm"
 )
 
 // The store is read up to some point of a request and not after it, as when it
@@ -120,6 +123,29 @@ func TestTheTryAgainPageHoldsNoSecret(t *testing.T) {
 	for _, name := range []string{"client_secret", "password", "id_token_hint", "code"} {
 		if body := page(url.Values{name: {"hush-hush"}}); strings.Contains(body, "hush-hush") || strings.Contains(body, "<form") {
 			t.Errorf("%s: %s", name, body)
+		}
+	}
+}
+
+// A provider that cannot be read is no shorter list of ways to sign in.
+func TestAnUnreadProviderIsNotAShorterList(t *testing.T) {
+	_, store := newServer(t)
+	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	p := orm.New[schema.Provider](store)
+	p.Owner, p.Name, p.Category, p.Type, p.ClientId = "admin", "provider-unread", "OAuth", "Google", "real.apps.googleusercontent.com"
+	p.SetId("admin/provider-unread")
+	if err := p.CreateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	linkProvider(t, store, "conf", "provider-unread")
+	db := &faultdb.DB{DB: store}
+	app := zip.New(zip.Config{AppName: "unread", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
+	Route(app.Group(""), db)
+	for _, path := range []string{PathAuthMethods, PathAuthApplication} {
+		db.Fail("providers", "", 0, errors.New("read timed out"))
+		resp, body := do(t, app, formReqNoBody("GET", path+"?clientId=conf"))
+		if db.Failed() != 1 || resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != RetryAfter {
+			t.Errorf("%s: %d reads failed, %d %s", path, db.Failed(), resp.StatusCode, body)
 		}
 	}
 }

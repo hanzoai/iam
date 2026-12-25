@@ -106,7 +106,7 @@ func link(db orm.DB) zip.Handler {
 
 		app, err := store.GetApplicationByClientId(ctx, db, f.ClientId)
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Write(c, answerUnread("client", err))
 		}
 		if app == nil {
 			return httpx.Err(c, "the application does not exist")
@@ -119,7 +119,9 @@ func link(db orm.DB) zip.Handler {
 		if !federationOrgAllowed(app) {
 			return httpx.Err(c, "federation is not permitted for this application")
 		}
-		store.EnrichProviders(ctx, db, app)
+		if err := store.EnrichProviders(ctx, db, app); err != nil {
+			return httpx.Write(c, answerUnread("provider", err))
+		}
 		prov := federationProvider(app, f.Provider)
 		if prov == nil {
 			return httpx.Err(c, "unknown or unavailable provider")

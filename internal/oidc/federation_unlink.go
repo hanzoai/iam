@@ -107,7 +107,11 @@ func unlink(db orm.DB) zip.Handler {
 			return httpx.Err(c, err.Error())
 		}
 		if self && !super {
-			if !canUnlink(ctx, db, app, d) {
+			may, err := canUnlink(ctx, db, app, d)
+			if err != nil {
+				return httpx.Write(c, answerUnread("provider", err))
+			}
+			if !may {
 				return httpx.Err(c, "this provider can't be unlinked")
 			}
 			// A federated account carries no password (users.Create clears the digest
@@ -245,20 +249,22 @@ func detachableOf(ctx context.Context, db orm.DB, u *schema.User, f unlinkForm) 
 // person outside their own account — is enforced for wallets by the
 // last-credential rule below, which is the real check and does not depend on an
 // operator having declared anything.
-func canUnlink(ctx context.Context, db orm.DB, app *schema.Application, d detachable) bool {
+func canUnlink(ctx context.Context, db orm.DB, app *schema.Application, d detachable) (bool, error) {
 	if d.field == walletProvider {
-		return true
+		return true, nil
 	}
 	if app == nil {
-		return false
+		return false, nil
 	}
-	store.EnrichProviders(ctx, db, app)
+	if err := store.EnrichProviders(ctx, db, app); err != nil {
+		return false, err
+	}
 	for _, it := range app.Providers {
 		if it != nil && it.Provider != nil && strings.EqualFold(it.Provider.Type, d.field) {
-			return it.CanUnlink
+			return it.CanUnlink, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // holds reports whether the set contains this exact (chain, address). The

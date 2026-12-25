@@ -38,12 +38,14 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	// PUBLIC group, which carries no op-invoke authorizer, so typing them changes
 	// what they PUBLISH and nothing about who may call them.
 	//
+	// An op that can answer [Unavailable] declares the header it carries.
+	later := zip.WithResponseHeader("Retry-After")
 	// The older spelling of the first is the SAME op at its legacy address, so one
 	// function decides both answers and they cannot drift.
 	r.Get(PathAuthApplication, getAppLogin(db),
-		zip.WithStatus(200, 400), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 503), later, zip.WithTags("auth"))
 	r.Get(PathAuthMethods, authMethods(db),
-		zip.WithStatus(200, 400), zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 503), later, zip.WithTags("auth"))
 	// Whether an account holds an address, asked before the screen asks for a
 	// credential: identifier-first sign-in (identifier.go).
 	r.Post(PathAuthIdentifier, authIdentifier(db),
@@ -57,8 +59,6 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	r.Raw(http.MethodPut, PathAccounts, putAccounts(db))
 	// The write half of the same noun: a person's own profile, a fixed set of
 	// display fields, self-scoped like the password and consent writes beside it.
-	// An op that can answer [Unavailable] declares the header it carries.
-	later := zip.WithResponseHeader("Retry-After")
 	r.Put(PathAccount, putAccountHandler(db),
 		zip.WithStatus(200, 400, 403, 503), later, zip.WithTags("auth"))
 	// Account creation + email/phone OTP send. signup is JSON; the OTP send is
@@ -130,12 +130,14 @@ func getAppLogin(db orm.DB) zip.TypedHandler[screen, httpx.Answer] {
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, in.ClientId)
 		if err != nil {
-			return httpx.Bad(400, err.Error(), ""), nil
+			return answerUnread("client", err), nil
 		}
 		if app == nil {
 			return httpx.Bad(400, "the application does not exist", ""), nil
 		}
-		store.EnrichProviders(ctx, db, app)
+		if err := store.EnrichProviders(ctx, db, app); err != nil {
+			return answerUnread("provider", err), nil
+		}
 		return httpx.Good(loginView(app)), nil
 	}
 }
@@ -153,12 +155,14 @@ func authMethods(db orm.DB) zip.TypedHandler[offer, httpx.Answer] {
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, in.ClientId)
 		if err != nil {
-			return httpx.Bad(400, err.Error(), ""), nil
+			return answerUnread("client", err), nil
 		}
 		if app == nil {
 			return httpx.Bad(400, "the application does not exist", ""), nil
 		}
-		store.EnrichProviders(ctx, db, app)
+		if err := store.EnrichProviders(ctx, db, app); err != nil {
+			return answerUnread("provider", err), nil
+		}
 
 		oauth := []map[string]string{}
 		if federationOrgAllowed(app) {

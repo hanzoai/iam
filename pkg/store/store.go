@@ -1231,9 +1231,11 @@ func GetProvider(ctx context.Context, db orm.DB, owner, name string) (*schema.Pr
 // shared Provider record (Category/Type/ClientId), attaching it to
 // item.Provider. A link whose provider record is missing is left with a nil
 // Provider (the caller treats that as unconfigured — never a dead-end button).
-func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) {
+// A record that could not be read is an error, so that no caller offers or
+// decides on part of the list; the links after it are not asked about.
+func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) error {
 	if app == nil {
-		return
+		return nil
 	}
 	for _, item := range app.Providers {
 		if item == nil || item.Name == "" {
@@ -1241,12 +1243,13 @@ func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) {
 		}
 		p, err := GetProvider(ctx, db, ProviderOwner(item), item.Name)
 		if err != nil {
-			return // a store that does not answer is not asked about the next link
+			return err
 		}
 		if p != nil {
 			item.Provider = p
 		}
 	}
+	return nil
 }
 
 // ProviderOwner is the organization a link's provider record is read from: the one
