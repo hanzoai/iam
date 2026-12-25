@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -186,7 +187,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		case in.Code != "":
 			var err error
 			if user, err = verifyCodeSubject(ctx, db, *in); err != nil {
-				return httpx.Bad(400, err.Error(), ""), nil
+				return unstored("account", err), nil
 			}
 			if user == nil {
 				return httpx.Bad(400, errPasswordCode, ""), nil
@@ -197,7 +198,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 				return callerAnswer(err), nil
 			}
 			if user, err = store.GetUserByName(ctx, db, owner, name); err != nil {
-				return httpx.Bad(400, err.Error(), ""), nil
+				return unstored("account", err), nil
 			}
 			if user == nil {
 				return httpx.Bad(400, "the user does not exist", ""), nil
@@ -243,7 +244,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		// registered cannot be arrived at by resetting either.
 		org, err := store.GetOrganizationByName(ctx, db, user.Owner)
 		if err != nil {
-			return httpx.Bad(400, err.Error(), ""), nil
+			return unstored("organization", err), nil
 		}
 		var options []string
 		if org != nil {
@@ -259,7 +260,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		if in.Code != "" {
 			ok, err := otp.Consume(ctx, db, user, in.Username, in.Code, nowFunc())
 			if err != nil {
-				return httpx.Bad(400, err.Error(), ""), nil
+				return unstored("code", err), nil
 			}
 			if !ok {
 				return httpx.Bad(400, errPasswordCode, ""), nil
@@ -292,16 +293,32 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			u.UpdatedTime = now
 			return nil
 		}); err != nil {
-			return httpx.Bad(400, err.Error(), ""), nil
+			return unstored("account", err), nil
 		}
 		if pwChallengeID != "" {
 			if err := MarkPasswordChangeComplete(ctx, db, pwChallengeID); err != nil {
+				if a := httpx.Unwritten(err); a != nil {
+					return a, nil
+				}
 				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
 			}
 			return httpx.Good(map[string]any{"challenge": pwChallengeID, "passwordUpdated": true}), nil
 		}
 		return httpx.Good(nil), nil
 	}
+}
+
+// unstored answers a password change the store failed, at read or write. What the
+// store said goes to the log.
+func unstored(what string, err error) *httpx.Answer {
+	if a := httpx.Unwritten(err); a != nil {
+		return a
+	}
+	if IsUnanswered(Unanswered(what, err)) {
+		return Unavailable()
+	}
+	slog.Error("iam: the password was not changed", "at", what, "err", err)
+	return httpx.Bad(http.StatusInternalServerError, "server_error", "")
 }
 
 // verifyCodeSubject resolves the account a code-proved reset is for and checks

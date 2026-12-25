@@ -330,7 +330,7 @@ func deviceHandler(db orm.DB) zip.Handler {
 		}
 		row.Name = "dc-" + deviceCode[:24]
 		if err := store.PersistToken(ctx, db, row); err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return mintError(c, err)
 		}
 
 		verify, complete := verificationURIs(app, iss, userCode)
@@ -451,6 +451,9 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 			return true, nil
 		}
 	})
+	if httpx.Unconfirmed(err) {
+		return mintError(c, err)
+	}
 	if err != nil {
 		return tokenUnread(c, "device code", err)
 	}
@@ -484,7 +487,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 		return mintError(c, err)
 	}
 	if err := store.SaveToken(ctx, db, row); err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
 }
@@ -520,6 +523,9 @@ func approveDevice(c *zip.Ctx, db orm.DB, user *schema.User, userCode string) er
 		t.User = who
 		return true, nil
 	}); err != nil {
+		if a := httpx.Unwritten(err); a != nil {
+			return httpx.Write(c, a)
+		}
 		return httpx.Err(c, refuse)
 	}
 	return httpx.Ok(c, who)
@@ -551,6 +557,9 @@ func denyDevice(c *zip.Ctx, db orm.DB, user *schema.User, userCode string) error
 		t.Denied = true
 		return true, nil
 	}); err != nil {
+		if a := httpx.Unwritten(err); a != nil {
+			return httpx.Write(c, a)
+		}
 		return httpx.Err(c, refuse)
 	}
 	return httpx.Ok(c, "denied")

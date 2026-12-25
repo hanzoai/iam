@@ -125,7 +125,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		// admin owner — the iam storage convention), then enforce its policy.
 		app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		if app == nil {
 			return httpx.Err(c, "the application: "+f.Application+" does not exist")
@@ -167,7 +167,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		// prober learns neither which orgs stand nor which codes exist.
 		invite, err := invitation(ctx, db, app, &f)
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		if invite == nil && f.Invitation != "" {
 			recordInviteGuess(ctx, db, f.Organization)
@@ -181,7 +181,7 @@ func signupHandler(db orm.DB) zip.Handler {
 
 		org, err := store.GetOrganizationByName(ctx, db, f.Organization)
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		if org == nil {
 			// Signup does not mint organizations. It used to, opt-in per app, and that
@@ -217,7 +217,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "an email address is required to sign up")
 		}
 		if err := schema.ValidateEmail(email); err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		// An address that already names an account is taken, and an address that
 		// names TWO is taken twice over — ErrEmailAmbiguous is a uniqueness answer
@@ -227,7 +227,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		case err == store.ErrEmailAmbiguous, existing != nil:
 			return httpx.Err(c, "email already exists")
 		case err != nil:
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		// And among the accounts registered in the application's org, which are no
 		// longer in the org just searched. Founding empties the org of exactly the
@@ -240,7 +240,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		case err == store.ErrEmailAmbiguous, existing != nil:
 			return httpx.Err(c, "email already exists")
 		case err != nil:
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		// Where a code can reach the address, the address is proven or not taken.
 		// An account holding it unproven is one its owner can never have: they
@@ -283,7 +283,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			}
 			name, err := allocateName(ctx, db, f.Organization, app.Organization, email)
 			if err != nil {
-				return httpx.Err(c, err.Error())
+				return httpx.Refuse(c, err)
 			}
 			f.Username = name
 		} else {
@@ -294,11 +294,11 @@ func signupHandler(db orm.DB) zip.Handler {
 			// next to an existing "alice".
 			name, err := schema.Username(f.Username)
 			if err != nil {
-				return httpx.Err(c, err.Error())
+				return httpx.Refuse(c, err)
 			}
 			f.Username = name
 			if taken, err := nameTaken(ctx, db, f.Organization, app.Organization, name); err != nil {
-				return httpx.Err(c, err.Error())
+				return httpx.Refuse(c, err)
 			} else if taken {
 				return httpx.Err(c, "username already exists")
 			}
@@ -311,7 +311,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		// the code; a wrong code counts against the code like any other guess.
 		ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		if !ok {
 			return httpx.Err(c, "the code is incorrect or has expired")
@@ -323,7 +323,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		if invite != nil {
 			spent, err := redeem(ctx, db, invite, app, &f)
 			if err != nil {
-				return httpx.Err(c, err.Error())
+				return httpx.Refuse(c, err)
 			}
 			if !spent {
 				return httpx.Err(c, "the user is not permitted to sign up to this application")
@@ -371,7 +371,7 @@ func signupHandler(db orm.DB) zip.Handler {
 			Terms:   accepted,
 		})
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 
 		// The account is REGISTERED in the application's org — that is what every
@@ -399,7 +399,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		if invite == nil && app.OrgChoiceMode == orgChoiceCreate {
 			org, err := charter(ctx, db, created)
 			if err != nil {
-				return httpx.Err(c, err.Error())
+				return httpx.Refuse(c, err)
 			}
 			// The move re-keyed the row, so the response must name where the account
 			// actually is. Returning the pre-move owner tells the client to address an

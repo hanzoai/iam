@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -609,7 +610,7 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 	// as an as() token, beside the 'iut-'/'tx-' families the other mint paths write.
 	row.Name = "as-" + hashToken(access)[:32]
 	if err := store.PersistToken(ctx, db, row); err != nil {
-		return mintErr(c, 500, "server_error")
+		return mintUnwritten(c, err)
 	}
 	auditMint(ctx, db, c, schema.ActionAs, actor.Sub, natural)
 	return httpx.Ok(c, map[string]any{
@@ -698,6 +699,18 @@ func recordMint(ctx context.Context, db orm.DB, action, minterClientID, targetSu
 // its real 401/403).
 func mintErr(c *zip.Ctx, status int, msg string) error {
 	return c.JSON(status, httpx.Response{Status: "error", Msg: msg})
+}
+
+// mintUnwritten answers a mint whose token could not be recorded.
+func mintUnwritten(c *zip.Ctx, err error) error {
+	switch {
+	case httpx.Unconfirmed(err):
+		slog.Error("iam: a grant was not confirmed", "err", err)
+		return mintErr(c, 504, httpx.CodeUnconfirmed)
+	case httpx.Untried(err):
+		return mintUnchecked(c)
+	}
+	return mintErr(c, 500, "server_error")
 }
 
 // mintUnchecked answers a mint the store did not answer a read for.

@@ -317,6 +317,9 @@ func check(db orm.DB, limit Cap) zip.Handler {
 			CodeChallengeMethod: f.CodeChallengeMethod,
 			Resource:            f.Resource,
 		})
+		if errors.Is(err, oidc.ErrUnrecorded) {
+			return httpx.Write(c, oidc.Unavailable())
+		}
 		if err != nil {
 			return verifyFail(c, err)
 		}

@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -221,6 +222,9 @@ func authorizeHandler(db orm.DB) zip.Handler {
 			code, refusal, err := silentGrant(c, db, app, q)
 			if IsUnanswered(err) {
 				return authorizeUnanswered(c)
+			}
+			if errors.Is(err, ErrUnrecorded) {
+				return authorizeErrorRedirect(c, q, "temporarily_unavailable", "")
 			}
 			if refusal == "" {
 				return authorizeCodeRedirect(c, q, code)

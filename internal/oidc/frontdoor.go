@@ -83,7 +83,7 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	// account's own address. Self-scoped like consent below it; it mints nothing, so a
 	// reset is followed by an ordinary sign-in.
 	r.Put(PathPassword, putPasswordHandler(db),
-		zip.WithStatus(200, 400, 403, 503), later, zip.WithTags("auth"))
+		zip.WithStatus(200, 400, 403, 500, 503, 504), later, zip.WithTags("auth"))
 	// The one self-service write of a sign-in address: added, never replaced, and
 	// only once a code sent to it proved it. Self-scoped like the password above.
 	r.Put(PathAddress, putAddressHandler(db),

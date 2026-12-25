@@ -51,6 +51,7 @@ import (
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/authz"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
@@ -251,6 +252,9 @@ func enable(db orm.DB) zip.Handler {
 			factor.Add(u, mfaType, req.Secret)
 		case factor.SMS, factor.Email:
 			ok, err := otp.Consume(c.Context(), db, u, factor.Destination(u, mfaType), req.Passcode, nowFunc())
+			if a := httpx.Unwritten(err); a != nil {
+				return httpx.Write(c, a)
+			}
 			if err != nil {
 				return c.JSON(500, errResp("server_error"))
 			}
@@ -300,6 +304,9 @@ func enable(db orm.DB) zip.Handler {
 		}
 		if errors.Is(err, oidc.ErrEnrollStale) {
 			return c.JSON(http.StatusUnauthorized, errResp(oidc.ErrEnrollStale.Error()))
+		}
+		if a := httpx.Unwritten(err); a != nil {
+			return httpx.Write(c, a)
 		}
 		if err != nil {
 			return c.JSON(500, errResp("server_error"))

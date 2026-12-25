@@ -198,7 +198,7 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			Requested:    now.Unix(),
 		}
 		if err := store.PersistToken(ctx, db, row); err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return mintError(c, err)
 		}
 		// The account holds one registration: pointing it at this one is what ends the
 		// last (agentAccount), whether or not its row is then removed.

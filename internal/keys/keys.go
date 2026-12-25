@@ -26,6 +26,7 @@ import (
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -174,7 +175,7 @@ func create(db orm.DB) zip.TypedHandler[schema.Key, schema.Key] {
 		if _, err := orm.Get[schema.Key](db, id(in.Owner, in.Name)); err == nil {
 			return nil, zip.ErrConflict("key already exists: " + id(in.Owner, in.Name))
 		} else if !errors.Is(err, orm.ErrNotFound) {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 
 		k := orm.New[schema.Key](db)
@@ -211,7 +212,7 @@ func create(db orm.DB) zip.TypedHandler[schema.Key, schema.Key] {
 		k.AccessSecret = ""
 
 		if err := k.CreateCtx(ctx); err != nil {
-			return nil, zip.ErrInternal(err.Error())
+			return nil, httpx.Fault(err)
 		}
 		k.AccessSecret = secret
 		if p, ok := principal.From(ctx); ok && p != nil {

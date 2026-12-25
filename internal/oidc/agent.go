@@ -458,7 +458,7 @@ func agentIdentityHandler(db orm.DB) zip.Handler {
 			LoginHint:      hint,
 		}
 		if err := store.PersistToken(ctx, db, row); err != nil {
-			return tokenError(c, 500, "server_error", "")
+			return mintError(c, err)
 		}
 
 		verify, complete := verificationURIs(app, iss, userCode)
@@ -610,7 +610,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 	// From here the registration's subject is the account it became.
 	row.User = account
 	if err := store.SaveToken(ctx, db, row); err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return mintError(c, err)
 	}
 	object, _ := json.Marshal(map[string]string{"registration": regID, "account": account, "client": app.ClientId})
 	store.Record(ctx, db, &schema.AuditLog{

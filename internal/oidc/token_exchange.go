@@ -187,7 +187,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	}
 	row.Name = "tx-" + hashToken(access)[:32]
 	if err := store.PersistToken(ctx, db, row); err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return mintError(c, err)
 	}
 	auditMint(ctx, db, c, schema.ActionTokenExchange, clientApp.ClientId, natural)
 	if actor != "" {

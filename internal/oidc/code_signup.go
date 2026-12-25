@@ -62,7 +62,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	ctx := c.Context()
 	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
 	if err != nil {
-		return httpx.Err(c, err.Error())
+		return httpx.Refuse(c, err)
 	}
 	// The code was filed under the application's org, so only a request naming it
 	// can be about this code. A phone has no account name to derive here.
@@ -72,7 +72,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	}
 	if err := schema.ValidateEmail(f.Username); err != nil {
 		if errors.Is(err, schema.ErrDisposableEmail) {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		return httpx.Err(c, errCodeRefused)
 	}
@@ -81,7 +81,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	if !f.Create {
 		ok, err := otp.Check(ctx, db, app.Organization, f.Username, f.Code, now)
 		if err != nil {
-			return httpx.Err(c, err.Error())
+			return httpx.Refuse(c, err)
 		}
 		if !ok {
 			return httpx.Err(c, errCodeRefused)
@@ -105,7 +105,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 
 	ok, err := otp.Prove(ctx, db, app.Organization, f.Username, f.Code, now)
 	if err != nil {
-		return httpx.Err(c, err.Error())
+		return httpx.Refuse(c, err)
 	}
 	if !ok {
 		return httpx.Err(c, errCodeRefused)
@@ -123,7 +123,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 		if errors.As(err, &ze) && ze.Status == http.StatusConflict {
 			return httpx.Err(c, "an account already holds this address; sign in instead")
 		}
-		return httpx.Err(c, err.Error())
+		return httpx.Refuse(c, err)
 	}
 	return afterFirstFactor(c, db, created, f, factor.Email)
 }

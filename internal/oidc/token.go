@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -308,7 +309,7 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 		if !entered {
 			return tokenUnread(c, "authorization code", err)
 		}
-		if tok.Actor != "" && !IsUnanswered(err) {
+		if tok.Actor != "" && !IsUnanswered(err) && !httpx.Unconfirmed(err) && !httpx.Untried(err) {
 			// A refused impersonation code is spent, not parked until the rule
 			// happens to admit it again.
 			tok.CodeIsUsed = true
@@ -703,7 +704,7 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 		return mintError(c, err)
 	}
 	if err := store.PersistToken(ctx, db, row); err != nil {
-		return tokenError(c, 500, "server_error", "")
+		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
 }
@@ -1036,7 +1037,13 @@ var errReservedConfined = errors.New("oidc: reserved-org subject is confined to 
 // anything internal, and a named one for the misconfiguration a client operator
 // can actually act on. ONE place, so every grant answers alike.
 func mintError(c *zip.Ctx, err error) error {
-	if IsUnanswered(err) {
+	// A grant that may have been issued is never invalid_grant or access_denied:
+	// a client signs the person out on those.
+	if httpx.Unconfirmed(err) {
+		slog.Error("iam: a grant was not confirmed", "err", err)
+		return tokenError(c, http.StatusGatewayTimeout, httpx.CodeUnconfirmed, "the grant may or may not have been issued")
+	}
+	if IsUnanswered(err) || httpx.Untried(err) {
 		return tokenUnavailable(c)
 	}
 	if u := (*unsignableError)(nil); errors.As(err, &u) {

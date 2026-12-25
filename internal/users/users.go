@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hanzo.ai/iam/internal/httpx"
 	"slices"
 	"strings"
 	"sync"
@@ -357,7 +358,7 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 
 	existing, err := a.lookup(ctx, owner, name)
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	if existing != nil {
 		return nil, zip.ErrConflict("user " + owner + "/" + name + " already exists")
@@ -412,7 +413,7 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 	// subject. store.GetUserById also fails closed on a duplicate, so any slip is
 	// caught again at read.
 	if existing, err := store.GetUserById(ctx, a.db, u.Id); err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	} else if existing != nil {
 		return nil, zip.ErrConflict("user id collision; retry")
 	}
@@ -461,7 +462,7 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 			map[string]any{"target": owner + "/" + name, "from": false, "to": true}))
 	})
 	if err != nil {
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	u.Init(a.db)
 	return u.Mask(), nil

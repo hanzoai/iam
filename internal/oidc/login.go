@@ -536,7 +536,7 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	m := f.mint()
 	m.Session = !proved
 	out, err := MintFor(ctx, db, app, user.Owner+"/"+user.Name, m)
-	if IsUnanswered(err) {
+	if IsUnanswered(err) || errors.Is(err, ErrUnrecorded) {
 		return httpx.Write(c, Unavailable())
 	}
 	if errors.Is(err, errAttended) {

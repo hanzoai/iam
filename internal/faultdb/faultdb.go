@@ -1,7 +1,8 @@
 // Copyright 2026 Hanzo AI, Inc.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Package faultdb is a store that does not answer chosen reads, for tests.
+// Package faultdb is a store that does not answer chosen reads, or fails chosen
+// writes, for tests.
 package faultdb
 
 import (
@@ -23,6 +24,39 @@ type DB struct {
 	spare  int
 	err    error
 	failed int
+
+	wkind string
+	werr  error
+}
+
+// FailWrite makes every write of a kind return err. A nil err heals the store.
+func (d *DB) FailWrite(kind string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.wkind, d.werr = kind, err
+}
+
+func (d *DB) refused(key orm.Key) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.werr != nil && key.Kind() == d.wkind {
+		return d.werr
+	}
+	return nil
+}
+
+func (d *DB) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
+	if err := d.refused(key); err != nil {
+		return nil, err
+	}
+	return d.DB.Put(ctx, key, src)
+}
+
+func (t inTx) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
+	if err := t.of.refused(key); err != nil {
+		return nil, err
+	}
+	return t.DB.Put(ctx, key, src)
 }
 
 // Fail makes every read of a kind return err: all of them when value is empty,

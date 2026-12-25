@@ -6,6 +6,8 @@ package oidc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -87,6 +89,10 @@ func servesOrg(app *schema.Application, org string) bool {
 	}
 	return app == nil || org == app.Organization || app.ServesAnyOrg()
 }
+
+// ErrUnrecorded is a sign-in code that could not be written. Nobody holds it, so
+// the sign-in may be tried again whether or not the row was made.
+var ErrUnrecorded = errors.New("sign-in is temporarily unavailable; try again")
 
 // MintFor resolves what a successful authentication returns to the SDK: the
 // user id for a bare portal sign-in, or a fresh PKCE-bound authorization code
@@ -180,7 +186,8 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	code.Nonce = p.Nonce
 	code.Actor, code.Reason = p.Actor, p.Reason
 	if err := store.PersistToken(ctx, db, code); err != nil {
-		return "", err
+		slog.Error("iam: a sign-in code was not recorded", "err", err)
+		return "", fmt.Errorf("%w: %w", ErrUnrecorded, err)
 	}
 	return code.Code, nil
 }

@@ -282,6 +282,9 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 	if IsUnanswered(err) {
 		return authorizeUnanswered(c)
 	}
+	if errors.Is(err, ErrUnrecorded) {
+		return authorizeErrorRedirect(c, q, "temporarily_unavailable", "")
+	}
 	if err != nil {
 		return refuse(errAccessDenied, err.Error())
 	}

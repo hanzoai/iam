@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,17 +100,21 @@ func connect(backend, path, addr string, read time.Duration) (orm.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		return orm.OpenZap(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapSQL, ReadTimeout: read})
+		return orm.OpenZap(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapSQL, ReadTimeout: read, Report: report})
 	case "datastore":
 		host, err := hostPort("datastore", addr)
 		if err != nil {
 			return nil, err
 		}
-		return orm.OpenDatastore(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapDatastore, ReadTimeout: read})
+		return orm.OpenDatastore(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapDatastore, ReadTimeout: read, Report: report})
 	default:
 		return nil, fmt.Errorf("unknown store backend %q (want sqlite, sql, or datastore)", backend)
 	}
 }
+
+// report logs what a store statement failed with. The error a caller gets names
+// only the statement, so no database text reaches a client through it.
+func report(err error) { slog.Error("iam: store", "err", err) }
 
 // hostPort resolves a Hanzo SQL / datastore address to the host:port the ZAP
 // transport dials. It accepts the scheme-qualified form (sql://host, datastore://host)

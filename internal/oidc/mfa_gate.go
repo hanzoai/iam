@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -493,8 +494,11 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 	var p passwordChangePayload
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
-		if err != nil {
+		if orm.IsNotFound(err) {
 			return ErrChallenge
+		}
+		if err != nil {
+			return Unanswered("challenge", err)
 		}
 		if ch.Used || ch.Kind != KindPasswordChange || now.Unix() > ch.ExpireIn {
 			return ErrChallenge
@@ -523,13 +527,13 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		}
 		ch.Used = true
 		if err := ch.UpdateCtx(ctx); err != nil {
-			return ErrChallenge
+			return err
 		}
 		user = u
 		return nil
 	})
 	if err != nil {
-		return httpx.Err(c, err.Error())
+		return parkedError(c, err)
 	}
 	ClearChallenge(c)
 
@@ -538,6 +542,22 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		resumeForm = *p.Login
 	}
 	return loginGrant(c, db, user, resumeForm)
+}
+
+// parkedError answers a parked sign-in that could not be finished: what became
+// of the write, the challenge's own refusal, or nothing about the store.
+func parkedError(c *zip.Ctx, err error) error {
+	if IsUnanswered(err) && !httpx.Unconfirmed(err) {
+		return httpx.Write(c, Unavailable())
+	}
+	if errors.Is(err, ErrChallenge) || errors.Is(err, errPasswordChangeIncomplete) || errors.Is(err, errEnrollIncomplete) {
+		return httpx.Err(c, err.Error())
+	}
+	if a := httpx.Unwritten(err); a != nil {
+		return httpx.Write(c, a)
+	}
+	slog.Error("iam: a parked sign-in was not finished", "err", err)
+	return httpx.Err(c, "that could not be completed; try again")
 }
 
 // finishEnroll atomically burns a completed KindEnroll challenge and finishes
@@ -551,8 +571,11 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 	var p enrollPayload
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
-		if err != nil {
+		if orm.IsNotFound(err) {
 			return ErrChallenge
+		}
+		if err != nil {
+			return Unanswered("challenge", err)
 		}
 		if ch.Used || ch.Kind != KindEnroll || now.Unix() > ch.ExpireIn {
 			return ErrChallenge
@@ -589,13 +612,13 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		}
 		ch.Used = true
 		if err := ch.UpdateCtx(ctx); err != nil {
-			return ErrChallenge
+			return err
 		}
 		user = u
 		return nil
 	})
 	if err != nil {
-		return httpx.Err(c, err.Error())
+		return parkedError(c, err)
 	}
 	ClearChallenge(c)
 

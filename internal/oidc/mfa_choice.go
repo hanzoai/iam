@@ -444,6 +444,9 @@ func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode
 	if errors.Is(err, ErrChallenge) || errors.Is(err, orm.ErrNotFound) {
 		return end(ErrChallenge)
 	}
+	if a := httpx.Unwritten(err); a != nil {
+		return nil, nil, httpx.Write(c, a)
+	}
 	if err != nil {
 		return nil, nil, httpx.ErrCode(c, "that could not be checked; try again", CodeFactorRefused)
 	}
