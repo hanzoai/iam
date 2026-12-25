@@ -602,8 +602,9 @@ func Rekey(ctx context.Context, c fiber.Ctx, db orm.DB, newOwner string) bool {
 // browser's own session is kept because it just proved the factor — signing the person
 // out of the browser they are enrolling in would strand them mid-ceremony.
 //
-// Best-effort throughout: a session that cannot be read is one that will not resolve.
-func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name string) {
+// An error means a session may live on, so the caller does not report the change
+// as made.
+func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name string) error {
 	keep := ""
 	// A browser that cannot be read keeps nothing: every session ends.
 	held, _ := Accounts(ctx, c, db)
@@ -615,7 +616,7 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 	rows, err := orm.TypedQuery[schema.Session](db).
 		Filter("Owner=", owner).Filter("Name=", name).GetAll(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	for _, s := range rows {
 		kept := make([]string, 0, 1)
@@ -628,8 +629,11 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 			continue
 		}
 		s.SessionId = kept
-		_ = s.Update()
+		if err := s.Update(); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // registerSID appends sid to the (owner, name, application) session row's active

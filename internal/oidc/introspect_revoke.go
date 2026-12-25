@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	policy "hanzo.ai/authz"
@@ -265,14 +266,11 @@ func revokeHandler(db orm.DB) zip.Handler {
 		}
 		if row != nil {
 			if mayRevoke(row) {
-				family, err := store.ListTokensByRefreshFamily(ctx, db, row.RefreshFamily)
-				if err != nil {
+				// All of the family or none, so that a retry still finds it by
+				// the token presented.
+				if err := revokeRefreshFamily(ctx, db, row.RefreshFamily); err != nil {
+					slog.Error("iam: a token's family was not revoked", "family", row.RefreshFamily, "err", err)
 					return tokenStoreUnavailable(c)
-				}
-				for _, t := range family {
-					if err := store.DeleteToken(ctx, db, t); err != nil && !isStoreNotFound(err) {
-						return tokenStoreUnavailable(c)
-					}
 				}
 			}
 			return revoked(c)

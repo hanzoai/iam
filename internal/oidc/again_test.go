@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"testing"
 	"time"
 
@@ -241,5 +242,35 @@ func TestAReplayIsAnsweredWhenItsFamilyIsGone(t *testing.T) {
 		if status, out := refresh(t, app, "pub", second, nil); status != 400 || out["error"] != "invalid_grant" {
 			t.Errorf("the successor still works: %d %v", status, out)
 		}
+	}
+}
+
+// The revocation endpoint answers done only when the family is gone.
+func TestARevocationThatFailsIsNotAnsweredAsDone(t *testing.T) {
+	good, rows := newServer(t)
+	seedApp(t, rows, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
+	first := grantViaPKCE(t, good, "pub", "openid offline_access")["refresh_token"].(string)
+	_, out := refresh(t, good, "pub", first, nil)
+	second := out["refresh_token"].(string)
+	before := many[schema.Token](t, rows, "User=", "hanzo/alice")
+
+	app, db := faulty(rows)
+	revoke := func() int {
+		resp, _ := do(t, app, formReq("POST", PathRevoke, url.Values{"client_id": {"pub"}, "token": {second}}))
+		return resp.StatusCode
+	}
+	db.FailAfter("tokens", 1, errors.New("disk full"))
+	if status := revoke(); status != 503 || db.Waiting() {
+		t.Fatalf("status %d, waiting=%v", status, db.Waiting())
+	}
+	if n := many[schema.Token](t, rows, "User=", "hanzo/alice"); n != before {
+		t.Fatalf("%d of %d rows left after a removal that failed", n, before)
+	}
+	if status := revoke(); status != 200 {
+		t.Fatalf("status %d", status)
+	}
+	if status, out := refresh(t, app, "pub", second, nil); status != 400 {
+		t.Errorf("revoked and still good: %d %v", status, out)
 	}
 }

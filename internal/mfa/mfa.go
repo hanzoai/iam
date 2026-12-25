@@ -411,6 +411,9 @@ func disable(db orm.DB) zip.Handler {
 			u.RecoveryCodes = nil
 		}
 		if err := save(c, db, u); err != nil {
+			if a := httpx.Unwritten(err); a != nil {
+				return httpx.Write(c, a)
+			}
 			return c.JSON(500, errResp("server_error"))
 		}
 		return c.JSON(200, okData(nil))
@@ -442,6 +445,9 @@ func setPreferred(db orm.DB) zip.Handler {
 			return c.JSON(200, errResp(err.Error()))
 		}
 		if err := save(c, db, u); err != nil {
+			if a := httpx.Unwritten(err); a != nil {
+				return httpx.Write(c, a)
+			}
 			return c.JSON(500, errResp("server_error"))
 		}
 		return c.JSON(200, okData(nil))
@@ -526,11 +532,12 @@ func save(c *zip.Ctx, db orm.DB, u *schema.User) error {
 	// opened against the OLD factor set would skip the new one. Changing a factor
 	// closes it: the next sign-in on every browser asks for the factor once.
 	u.MfaRememberDeadline, u.MfaRememberDigest = "", ""
-	if err := factor.Save(c.Context(), db, u); err != nil {
+	// The sessions end first: a factor is never changed while one that should have
+	// ended lives on.
+	if err := sessions.RevokeOthers(c.Context(), c.Fiber(), db, u.Owner, u.Name); err != nil {
 		return err
 	}
-	sessions.RevokeOthers(c.Context(), c.Fiber(), db, u.Owner, u.Name)
-	return nil
+	return factor.Save(c.Context(), db, u)
 }
 
 // mintRecovery mints the account's recovery codes, returning the plaintext to show
