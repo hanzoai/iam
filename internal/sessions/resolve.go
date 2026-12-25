@@ -5,6 +5,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"mime"
 	"net/url"
 	"strings"
@@ -463,6 +464,35 @@ func Clear(ctx context.Context, c fiber.Ctx, db orm.DB) ([]Cookie, error) {
 	if c.Cookies(CookieName) != "" && !RequestOf(c).ends() {
 		return nil, ErrForgeable
 	}
+	drop(c)
+	raw := c.Cookies(CookieName)
+	if raw == "" {
+		return nil, nil
+	}
+	cert, err := store.PlatformSigningCert(ctx, db)
+	if store.Unreadable(err) || cert == nil && err == nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, unended(err)
+	}
+	list := signed(raw, SessionKey(cert.PrivateKey))
+	for _, sc := range list {
+		if err := revokeSID(db, sc.Owner, sc.Name, sc.Application, sc.SID); err != nil {
+			return list, unended(err)
+		}
+	}
+	return list, nil
+}
+
+// ErrUnended is a sign-out that left a session it was asked to end. The browser
+// holds none of them; the server may.
+var ErrUnended = errors.New("sessions: a session was not ended")
+
+func unended(err error) error { return fmt.Errorf("%w: %w", ErrUnended, err) }
+
+// drop removes the session cookie from the browser.
+func drop(c fiber.Ctx) {
 	c.Cookie(&fiber.Cookie{
 		Name:     CookieName,
 		Value:    "",
@@ -472,15 +502,6 @@ func Clear(ctx context.Context, c fiber.Ctx, db orm.DB) ([]Cookie, error) {
 		HTTPOnly: true,
 		SameSite: fiber.CookieSameSiteLaxMode,
 	})
-	key, err := keyFor(ctx, db)
-	if err != nil {
-		return nil, nil
-	}
-	list := signed(c.Cookies(CookieName), key)
-	for _, sc := range list {
-		revokeSID(db, sc.Owner, sc.Name, sc.Application, sc.SID)
-	}
-	return list, nil
 }
 
 // End signs out of this browser every session `named` picks, and leaves everyone
@@ -497,7 +518,9 @@ func End(ctx context.Context, c fiber.Ctx, db orm.DB, named func(Cookie) bool) (
 	}
 	list, err := Accounts(ctx, c, db)
 	if err != nil {
-		return nil, err
+		// Which of them were named cannot be told, so the browser keeps none.
+		drop(c)
+		return nil, unended(err)
 	}
 	kept := make([]Cookie, 0, len(list))
 	var ended []Cookie
@@ -511,10 +534,20 @@ func End(ctx context.Context, c fiber.Ctx, db orm.DB, named func(Cookie) bool) (
 	if len(ended) == 0 {
 		return nil, nil
 	}
+	var failed error
 	for _, sc := range ended {
-		revokeSID(db, sc.Owner, sc.Name, sc.Application, sc.SID)
+		if failed = revokeSID(db, sc.Owner, sc.Name, sc.Application, sc.SID); failed != nil {
+			break
+		}
 	}
-	return ended, write(ctx, c, db, kept)
+	if err := write(ctx, c, db, kept); err != nil {
+		drop(c)
+		return ended, unended(err)
+	}
+	if failed != nil {
+		return ended, unended(failed)
+	}
+	return ended, nil
 }
 
 // Switch makes a person this browser already holds the CURRENT one: their session
@@ -659,11 +692,15 @@ func registerSID(db orm.DB, owner, name, application, sid string) error {
 
 // revokeSID drops one sid from the (owner, name, application) session row — the
 // inverse of registerSID, so a cookie carried over to a new key cannot be replayed
-// under the old one. Best-effort: a missing row is already revoked.
-func revokeSID(db orm.DB, owner, name, application, sid string) {
+// under the old one. A missing row is already revoked.
+func revokeSID(db orm.DB, owner, name, application, sid string) error {
 	s, err := orm.Get[schema.Session](db, sessionID(owner, name, application))
-	if err != nil || s == nil {
-		return
+	// A row that is not there, or cannot be read, lists no session as live.
+	if errors.Is(err, orm.ErrNotFound) || store.Unreadable(err) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	kept := make([]string, 0, len(s.SessionId))
 	for _, id := range s.SessionId {
@@ -672,10 +709,10 @@ func revokeSID(db orm.DB, owner, name, application, sid string) {
 		}
 	}
 	if len(kept) == len(s.SessionId) {
-		return
+		return nil
 	}
 	s.SessionId = kept
-	_ = s.Update()
+	return s.Update()
 }
 
 // sidActive reports whether sid is still listed on the (owner, name, application)

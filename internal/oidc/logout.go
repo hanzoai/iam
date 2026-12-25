@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -88,9 +90,12 @@ func logoutHandler(db orm.DB) zip.Handler {
 		// signed in. A hint naming nobody here ends nothing. Without it, every account
 		// here is signed out.
 		ended, err := endSessions(c, db, param(c, "logout_hint"))
-		if err != nil {
+		if errors.Is(err, sessions.ErrForgeable) {
 			return httpx.Fail(c, http.StatusForbidden, err.Error(), "")
 		}
+		// From here the browser holds none of the sessions it named. What could
+		// not be ended on the server is said at the end, never answered as done.
+		unended := err
 
 		// The hint is verified — a forged or unsigned one yields nil — and is the
 		// only thing that can name an application here, for BOTH the revocation and
@@ -105,9 +110,17 @@ func logoutHandler(db orm.DB) zip.Handler {
 		// It gives away nothing: the redirect must still be one the identified
 		// application REGISTERED, so naming a client_id can only return a browser
 		// to an address that client already owns.
-		app := appFromIDTokenHint(ctx, db, param(c, "id_token_hint"))
+		app, unread := appFromIDTokenHint(ctx, db, param(c, "id_token_hint"))
 		if app == nil {
-			app = appFromClientId(ctx, db, param(c, "client_id"))
+			var err error
+			if app, err = appFromClientId(ctx, db, param(c, "client_id")); err != nil {
+				unread = err
+			}
+		}
+		// With no application read, the grant retired below may not be the one the
+		// request named.
+		if unread != nil && len(ended) > 0 {
+			unended = unread
 		}
 
 		// (2) Retire the grant this relying party holds for each signed-out user.
@@ -131,12 +144,14 @@ func logoutHandler(db orm.DB) zip.Handler {
 			if application == "" {
 				continue
 			}
-			user := sc.Owner + "/" + sc.Name
-			revokeGrant(ctx, db, user, application)
-			if everywhere(c) {
-				revokeSiblings(ctx, db, user, application, app)
+			if err := revokeSignout(ctx, db, sc.Owner+"/"+sc.Name, application, app, everywhere(c)); err != nil {
+				unended = err
+				break
 			}
-			revokeShared(ctx, db, user, application, app)
+		}
+		if unended != nil {
+			slog.Error("iam: a sign-out left sessions or grants live", "err", unended)
+			return signoutUnfinished(c)
 		}
 
 		// (3) The same person holds a session of their own on each of this issuer's
@@ -243,6 +258,57 @@ func everywhere(c *zip.Ctx) bool {
 	return v == "true" || v == "1"
 }
 
+// signoutUnfinishedMessage is what a person is told when this browser is signed
+// out and the server could not end everything.
+const signoutUnfinishedMessage = "Signed out here. We could not end your other sessions; please try again."
+
+// signoutUnfinished answers such a sign-out: a page for a browser, the refusal
+// envelope for a program.
+func signoutUnfinished(c *zip.Ctx) error {
+	c.SetHeader("Cache-Control", "no-store")
+	if c.Method() != http.MethodGet && !wantsHTML(c) {
+		return httpx.Fail(c, http.StatusServiceUnavailable, signoutUnfinishedMessage, "")
+	}
+	c.SetHeader("Content-Type", "text/html; charset=utf-8")
+	return c.String(http.StatusServiceUnavailable, `<!doctype html><html lang="en"><meta charset="utf-8">`+
+		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out here</title>`+
+		`<p>`+signoutUnfinishedMessage+`</p>`)
+}
+
+// revokeSignout retires what one signed-out user holds: the grant for
+// application, its siblings when every one was asked for, and those that share
+// its sign-out.
+func revokeSignout(ctx context.Context, db orm.DB, user, application string, app *schema.Application, all bool) error {
+	if err := revokeGrant(ctx, db, user, application); err != nil {
+		return err
+	}
+	if all {
+		if err := revokeSiblings(ctx, db, user, application, app); err != nil {
+			return err
+		}
+	}
+	return revokeShared(ctx, db, user, application, app)
+}
+
+// named is the application called name, nil when there is none to read: not
+// there, or a row that cannot be decoded.
+func named(ctx context.Context, db orm.DB, name string) (*schema.Application, error) {
+	found, err := store.GetApplicationNamed(ctx, db, name)
+	if store.Unreadable(err) {
+		return nil, nil
+	}
+	return found, err
+}
+
+// applicationAs is the application registered as id, on the same terms as named.
+func applicationAs(ctx context.Context, db orm.DB, id string) (*schema.Application, error) {
+	found, err := store.GetApplicationByClientId(ctx, db, id)
+	if store.Unreadable(err) {
+		return nil, nil
+	}
+	return found, err
+}
+
 // revokeSiblings retires the grant a user holds for every application of the
 // organization `application` belongs to (`app` when the request named it, else
 // the one the session was opened for). The organization is read off each
@@ -250,20 +316,20 @@ func everywhere(c *zip.Ctx) bool {
 // with the user's org instead. An application that cannot be resolved is left
 // alone: retiring a grant nobody can place in the organization would be the
 // revoke-everything this exists to avoid.
-func revokeSiblings(ctx context.Context, db orm.DB, user, application string, app *schema.Application) {
+func revokeSiblings(ctx context.Context, db orm.DB, user, application string, app *schema.Application) error {
 	if app == nil {
-		found, err := store.GetApplicationNamed(ctx, db, application)
+		found, err := named(ctx, db, application)
 		if err != nil || found == nil {
-			return
+			return err
 		}
 		app = found
 	}
 	if app.Organization == "" {
-		return
+		return nil
 	}
 	rows, err := store.ListTokensByUser(ctx, db, user)
 	if err != nil {
-		return
+		return err
 	}
 	seen := map[string]bool{application: true}
 	for _, row := range rows {
@@ -271,12 +337,18 @@ func revokeSiblings(ctx context.Context, db orm.DB, user, application string, ap
 			continue
 		}
 		seen[row.Application] = true
-		sibling, err := store.GetApplicationNamed(ctx, db, row.Application)
-		if err != nil || sibling == nil || sibling.Organization != app.Organization {
+		sibling, err := named(ctx, db, row.Application)
+		if err != nil {
+			return err
+		}
+		if sibling == nil || sibling.Organization != app.Organization {
 			continue
 		}
-		revokeGrant(ctx, db, user, row.Application)
+		if err := revokeGrant(ctx, db, user, row.Application); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // isDelegatedGrant reports whether row is an autonomous run-scoped delegated
@@ -301,27 +373,33 @@ const envSignoutApps = "IAM_SIGNOUT_APPS"
 // IAM_SIGNOUT_APPS when the application signed out of (`app` when the request
 // named it, else the one the session was opened for) is itself on the list. An
 // application off the list, or a listed clientId no row answers, is untouched.
-func revokeShared(ctx context.Context, db orm.DB, user, application string, app *schema.Application) {
+func revokeShared(ctx context.Context, db orm.DB, user, application string, app *schema.Application) error {
 	if app == nil {
-		found, err := store.GetApplicationNamed(ctx, db, application)
+		found, err := named(ctx, db, application)
 		if err != nil || found == nil {
-			return
+			return err
 		}
 		app = found
 	}
 	if !appInList(envSignoutApps, app.ClientId) {
-		return
+		return nil
 	}
 	for _, clientID := range strings.FieldsFunc(os.Getenv(envSignoutApps), func(r rune) bool { return r == ',' || r == ' ' }) {
 		if clientID == app.ClientId {
 			continue
 		}
-		shared, err := store.GetApplicationByClientId(ctx, db, clientID)
-		if err != nil || shared == nil {
+		shared, err := applicationAs(ctx, db, clientID)
+		if err != nil {
+			return err
+		}
+		if shared == nil {
 			continue
 		}
-		revokeGrant(ctx, db, user, shared.Name)
+		if err := revokeGrant(ctx, db, user, shared.Name); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // revokeGrant deletes every token row a user holds for one application, together
@@ -330,28 +408,27 @@ func revokeShared(ctx context.Context, db orm.DB, user, application string, app 
 // NEW rows, so deleting only the rows found by (user, app) can leave a rotated
 // descendant alive and mintable.
 //
-// Best-effort by construction — a logout must not fail because a row was already
-// gone, and revocation is idempotent (store.DeleteToken treats a missing row as
-// success).
-func revokeGrant(ctx context.Context, db orm.DB, user, application string) {
+// A row already gone is revoked (store.DeleteToken treats it as success), so the
+// sweep is safe to repeat.
+func revokeGrant(ctx context.Context, db orm.DB, user, application string) error {
 	rows, err := store.ListTokensByUserApp(ctx, db, user, application)
 	if err != nil {
-		return
+		return err
 	}
 	for _, row := range rows {
 		if isDelegatedGrant(row) {
 			continue
 		}
 		if row.RefreshFamily != "" {
-			family, err := store.ListTokensByRefreshFamily(ctx, db, row.RefreshFamily)
-			if err == nil {
-				for _, t := range family {
-					_ = store.DeleteToken(ctx, db, t)
-				}
+			if err := revokeRefreshFamily(ctx, db, row.RefreshFamily); err != nil {
+				return err
 			}
 		}
-		_ = store.DeleteToken(ctx, db, row)
+		if err := store.DeleteToken(ctx, db, row); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // appFromIDTokenHint resolves the application an id_token_hint was issued to, but
@@ -374,30 +451,25 @@ func revokeGrant(ctx context.Context, db orm.DB, user, application string) {
 // appFromClientId resolves the relying party from a bare client_id. It proves
 // nothing about the caller -- the registered-redirect check in step (3) is the
 // boundary, not this lookup.
-func appFromClientId(ctx context.Context, db orm.DB, clientId string) *schema.Application {
+func appFromClientId(ctx context.Context, db orm.DB, clientId string) (*schema.Application, error) {
 	if clientId == "" {
-		return nil
+		return nil, nil
 	}
-	app, err := store.GetApplicationByClientId(ctx, db, clientId)
-	if err != nil {
-		return nil
-	}
-	return app
+	return applicationAs(ctx, db, clientId)
 }
 
-func appFromIDTokenHint(ctx context.Context, db orm.DB, hint string) *schema.Application {
+func appFromIDTokenHint(ctx context.Context, db orm.DB, hint string) (*schema.Application, error) {
 	if hint == "" {
-		return nil
+		return nil, nil
 	}
 	claims, err := verifyHint(ctx, db, hint)
+	if IsUnanswered(err) {
+		return nil, err
+	}
 	if err != nil || len(claims.Audience) == 0 {
-		return nil
+		return nil, nil
 	}
-	app, err := store.GetApplicationByClientId(ctx, db, claims.Audience[0])
-	if err != nil {
-		return nil
-	}
-	return app
+	return applicationAs(ctx, db, claims.Audience[0])
 }
 
 // crossSiteForm reports whether a sign-out is a form another site posted, top
@@ -431,10 +503,21 @@ func endSessions(c *zip.Ctx, db orm.DB, hint string) ([]sessions.Cookie, error) 
 	if hint == "" {
 		return sessions.Clear(ctx, c.Fiber(), db)
 	}
-	return sessions.End(ctx, c.Fiber(), db, func(sc sessions.Cookie) bool {
+	var unread error
+	ended, err := sessions.End(ctx, c.Fiber(), db, func(sc sessions.Cookie) bool {
 		u, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name)
+		// An account that cannot be read may be the one named: a sign-out errs
+		// toward ending more.
+		if err != nil && !store.Unreadable(err) {
+			unread = err
+			return true
+		}
 		return err == nil && u != nil && names(u, hint)
 	})
+	if err == nil && unread != nil {
+		err = fmt.Errorf("%w: %w", sessions.ErrUnended, unread)
+	}
+	return ended, err
 }
 
 // signoutCarried are the end-session parameters a sign-out carries from one
