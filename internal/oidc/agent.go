@@ -812,6 +812,9 @@ func assertionApp(ctx context.Context, db orm.DB, iss, client string) (app *sche
 // errNotAgentAssertion is a token that verifies but is not an agent assertion.
 var errNotAgentAssertion = errors.New("agent: not an agent assertion")
 
+// issuedAhead is how far ahead of this server's clock an assertion's iat may be.
+const issuedAhead = 30 * time.Second
+
 // verifyAgentAssertion verifies raw as an assertion IAM signed for an agent under
 // iss: the one verification path (parseToken — a trusted kid, the closed algorithm
 // list), `typ` agentAssertionTyp, `iss` and `aud` both iss, an `exp` that has not
@@ -825,9 +828,12 @@ func verifyAgentAssertion(ctx context.Context, db orm.DB, raw, iss string) (*Cla
 	if typ, _ := tok.Header["typ"].(string); !strings.EqualFold(typ, agentAssertionTyp) {
 		return nil, errNotAgentAssertion
 	}
-	claims, err := parseToken(ctx, db, raw, jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+	claims, err := parseToken(ctx, db, raw, jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, err
+	}
+	if claims.IssuedAt != nil && claims.IssuedAt.After(nowFunc().Add(issuedAhead)) {
+		return nil, jwt.ErrTokenUsedBeforeIssued
 	}
 	// `iss` is the issuer asked of or an accepted one, and `aud` is that same issuer.
 	if !assertionIssuer(claims.Issuer, iss) || !slices.Contains(claims.Audience, claims.Issuer) {
@@ -871,7 +877,6 @@ func signAssertion(signer *Signer, app *schema.Application, regID, iss string, n
 			Subject:   regID,
 			Audience:  jwt.ClaimStrings{iss},
 			ExpiresAt: jwt.NewNumericDate(until),
-			NotBefore: jwt.NewNumericDate(now),
 			IssuedAt:  jwt.NewNumericDate(now),
 			ID:        jti,
 		},

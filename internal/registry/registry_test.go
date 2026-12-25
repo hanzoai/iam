@@ -381,15 +381,14 @@ func TestToken_ServiceAccount_PullPush(t *testing.T) {
 	if claims["sub"] != "hanzo-registry" {
 		t.Fatalf("sub = %v, want the clientId", claims["sub"])
 	}
-	// exp/nbf/iat are integer seconds; the lifetime is exactly tokenTTL.
+	// exp/iat are integer seconds; the lifetime is exactly tokenTTL.
 	exp := int64(claims["exp"].(float64))
 	iat := int64(claims["iat"].(float64))
-	nbf := int64(claims["nbf"].(float64))
 	if exp-iat != 900 {
 		t.Fatalf("exp-iat = %d, want 900", exp-iat)
 	}
-	if nbf != iat {
-		t.Fatalf("nbf (%d) != iat (%d)", nbf, iat)
+	if _, ok := claims["nbf"]; ok {
+		t.Fatal("the token states an nbf")
 	}
 	if claims["jti"] == nil || claims["jti"] == "" {
 		t.Fatal("missing jti")

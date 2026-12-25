@@ -122,7 +122,7 @@ func libtrustKeyID(pub *rsa.PublicKey) string {
 
 // sign mints the Docker registry v2 token: a MapClaims that serializes to EXACTLY
 // the Docker ClaimSet shape — `iss` fixed, `aud` a bare STRING (not the RFC 7519
-// string-or-array), `exp`/`nbf`/`iat` integer seconds, and the `access` array —
+// string-or-array), `exp`/`iat` integer seconds, and the `access` array —
 // signed RS256 with the libtrust `kid` in the header. golang-jwt's typed
 // RegisteredClaims would emit `aud` as an array and the registry rejects it with
 // "cannot unmarshal array into ClaimSet.aud", so the map shape is load-bearing.
@@ -136,7 +136,6 @@ func (kr *keyring) sign(subject, service string, access []access, now time.Time)
 		"sub":    subject,
 		"aud":    service,
 		"exp":    now.Add(tokenTTL).Unix(),
-		"nbf":    now.Unix(),
 		"iat":    now.Unix(),
 		"jti":    jti,
 		"access": access,

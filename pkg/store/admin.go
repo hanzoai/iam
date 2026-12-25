@@ -109,11 +109,15 @@ func Hold(ctx context.Context, tx orm.DB, subject string, since int64) error {
 	return nil
 }
 
-// PastVoid returns once the clock is in a later second than the call, at most a
-// second on. Void refuses what is issued in its own second, so a request that
-// changed a password answers only after this, and what the person does next holds.
+// ClockSkew is how far apart the servers' clocks may be.
+const ClockSkew = 250 * time.Millisecond
+
+// PastVoid returns once the clock is ClockSkew into a later second than the call.
+// Void refuses what is issued in its own second, so a request that changed a
+// password answers only after this, and what the person does next holds on a
+// server whose clock is behind this one's.
 func PastVoid() {
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + ClockSkew)))
 }
 
 // KeepEpoch locks u's stored row and carries its Epoch onto u, for a write of a

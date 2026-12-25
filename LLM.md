@@ -565,6 +565,11 @@ Introspection and userinfo only read and take no lock. `client_credentials`
 takes none. A request that changed a password answers after the second of the
 change (`store.PastVoid`), so what the person does next holds.
 
+**The servers' clocks are within 250 ms (`store.ClockSkew`).** `Epoch`, `since`
+and `iat` are stamped by different servers and compared to the second. Tokens
+carry `iat` and `exp` and no `nbf`: a verifier with a clock behind the signer's
+would refuse a fresh token as not yet valid.
+
 **A sweep of token rows pages (`store.Each`).** A plain `GetAll` stops at 10,000
 rows without saying so. A sign-out deletes what can still grant and skips what
 cannot; `tokens.user` and `sessions.name` are indexed, and are built
