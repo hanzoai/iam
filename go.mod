@@ -38,12 +38,12 @@ require (
 	golang.org/x/sync v0.22.0
 	hanzo.ai/account v0.3.4
 	hanzo.ai/authz v1.10.59
-	hanzo.ai/orm v0.6.46
+	hanzo.ai/orm v0.6.55
 	hanzo.ai/outbound v1.0.1
 	lux.network/crypto v1.20.18
 	lux.network/geth v1.20.7
 	zap-proto.io/fiber/v3 v3.4.2
-	zap-proto.io/http v0.3.13
+	zap-proto.io/http v0.3.14
 	zap-proto.io/zip v1.37.51
 )
 

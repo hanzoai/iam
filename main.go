@@ -296,8 +296,8 @@ func versionCmd() *cobra.Command {
 }
 
 // openStore opens the v2 entity store on the chosen backend via the shared
-// store.Open — the ONE store-open path, reused by the migrate-v1 tool so a
+// store.Serve — the ONE store-open path, reused by the migrate-v1 tool so a
 // migrated store and a served store share identical open config.
 func openStore(backend, path, addr string) (orm.DB, error) {
-	return store.Open(backend, path, addr)
+	return store.Serve(backend, path, addr)
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
@@ -40,10 +41,42 @@ func Open(backend, path, addr string) (orm.DB, error) {
 	return db, nil
 }
 
+// ReadTimeout is how long a served store on a shared backend waits for one read
+// outside a transaction. A read changes nothing, so a server that says nothing is
+// given up on soon; a write, and everything in a transaction, waits as long as on
+// any other open.
+const ReadTimeout = 5 * time.Second
+
+// Serve opens the store a process answers requests from: prepared as Open does
+// it, and then, on a shared backend, with reads bounded by ReadTimeout. A copy, a
+// comparison and a batch job read whole tables and use Open or Connect.
+func Serve(backend, path, addr string) (orm.DB, error) {
+	db, err := Open(backend, path, addr)
+	if err != nil || !shared(backend) {
+		return db, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return ConnectServing(backend, path, addr)
+}
+
+// ConnectServing is Serve without preparing the store, for a replica that leaves
+// that to the one that migrates.
+func ConnectServing(backend, path, addr string) (orm.DB, error) {
+	return connect(backend, path, addr, ReadTimeout)
+}
+
+func shared(backend string) bool { return backend == "sql" || backend == "datastore" }
+
 // Connect opens the store on backend as Open does, and does not prepare it, so it
 // writes nothing to it. It is for reading a store that must stay as it is, such as
 // either side of a comparison; a store that will serve is opened with Open.
 func Connect(backend, path, addr string) (orm.DB, error) {
+	return connect(backend, path, addr, 0)
+}
+
+func connect(backend, path, addr string, read time.Duration) (orm.DB, error) {
 	switch backend {
 	case "", "sqlite":
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
@@ -66,13 +99,13 @@ func Connect(backend, path, addr string) (orm.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		return orm.OpenZap(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapSQL})
+		return orm.OpenZap(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapSQL, ReadTimeout: read})
 	case "datastore":
 		host, err := hostPort("datastore", addr)
 		if err != nil {
 			return nil, err
 		}
-		return orm.OpenDatastore(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapDatastore})
+		return orm.OpenDatastore(&ormdb.ZapConfig{Addr: host, Backend: ormdb.ZapDatastore, ReadTimeout: read})
 	default:
 		return nil, fmt.Errorf("unknown store backend %q (want sqlite, sql, or datastore)", backend)
 	}
