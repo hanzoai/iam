@@ -385,7 +385,10 @@ func AccountsValue(ctx context.Context, raw string, db orm.DB) ([]Cookie, error)
 		return nil, nil
 	}
 	cert, err := store.PlatformSigningCert(ctx, db)
-	if err != nil || cert == nil {
+	if store.Unreadable(err) || cert == nil && err == nil {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	key := SessionKey(cert.PrivateKey)
@@ -395,7 +398,7 @@ func AccountsValue(ctx context.Context, raw string, db orm.DB) ([]Cookie, error)
 			continue
 		}
 		active, err := sidListed(db, sc.Owner, sc.Name, sc.Application, sc.SID)
-		if err != nil {
+		if err != nil && !store.Unreadable(err) {
 			return nil, err
 		}
 		if active {

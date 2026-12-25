@@ -32,10 +32,10 @@ var errStoreUnavailable = errors.New("verify: store unavailable")
 const RetryAfter = "5"
 
 // Unanswered marks the error of a store read as the store not answering, and logs
-// it. A row that is not there, or two where one is wanted, is an answer and is
-// returned unchanged, as is nil. read names what was being read.
+// it. A row that is not there, two where one is wanted, or one that cannot be
+// decoded is an answer and is returned unchanged, as is nil. read names what was being read.
 func Unanswered(read string, err error) error {
-	if err == nil || isStoreNotFound(err) || errors.Is(err, store.ErrAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) {
+	if err == nil || isStoreNotFound(err) || errors.Is(err, store.ErrAmbiguous) || errors.Is(err, store.ErrPhoneAmbiguous) || store.Unreadable(err) {
 		return err
 	}
 	logUnanswered(read, err)

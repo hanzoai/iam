@@ -108,12 +108,12 @@ func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, o
 // comes from the lock, not column scoping (a JSON-document store has no per-column write).
 func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordOK bool, now time.Time) (ok, locked bool, err error) {
 	keyed, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil {
+	if err != nil && !store.Unreadable(err) {
 		// The count was not read, so whether the account is locked is not known.
 		return false, false, err
 	}
-	if keyed == nil {
-		// No row to lock: deleted under us. The stateless verdict stands.
+	if keyed == nil || err != nil {
+		// No row to lock: deleted under us, or one that cannot be decoded. The stateless verdict stands.
 		return passwordOK, false, nil
 	}
 	storageID := keyed.Key().Encode()
@@ -163,7 +163,7 @@ func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordO
 		outLocked = fresh.SigninWrongTimes >= LockThreshold
 		return nil
 	})
-	if unread != nil {
+	if unread != nil && !store.Unreadable(unread) {
 		return false, false, unread
 	}
 	if txErr != nil {

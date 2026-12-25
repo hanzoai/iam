@@ -13,6 +13,7 @@ import (
 	"hanzo.ai/iam/internal/faultdb"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/pkg/schema"
+	iamstore "hanzo.ai/iam/pkg/store"
 	"hanzo.ai/orm"
 )
 
@@ -147,5 +148,52 @@ func TestAnUnreadProviderIsNotAShorterList(t *testing.T) {
 		if db.Failed() != 1 || resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != RetryAfter {
 			t.Errorf("%s: %d reads failed, %d %s", path, db.Failed(), resp.StatusCode, body)
 		}
+	}
+}
+
+// A provider row that cannot be decoded costs its own button and nothing else.
+func TestABrokenProviderRowIsLeftOut(t *testing.T) {
+	_, store := newServer(t)
+	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	for _, name := range []string{"provider-first", "provider-last"} {
+		p := orm.New[schema.Provider](store)
+		p.Owner, p.Name, p.Category, p.Type, p.ClientId = "admin", name, "OAuth", "Google", "real.apps.googleusercontent.com"
+		if name == "provider-last" {
+			p.Type, p.ClientId = "GitHub", "Iv1.0123456789abcdef"
+		}
+		p.ClientSecret = "shh"
+		p.SetId("admin/" + name)
+		if err := p.CreateCtx(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := map[string]any{"owner": "admin", "name": "provider-broken", "clientId": 5}
+	if _, err := store.Put(context.Background(), store.NewKey("providers", "admin/provider-broken", 0, nil), &broken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iamstore.GetProvider(context.Background(), store, "admin", "provider-broken"); !iamstore.Unreadable(err) {
+		t.Fatalf("the row is not the broken one this test is about: %v", err)
+	}
+	for _, name := range []string{"provider-first", "provider-broken", "provider-last"} {
+		linkProvider(t, store, "conf", name)
+	}
+	db := &faultdb.DB{DB: store}
+	app := zip.New(zip.Config{AppName: "unread", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
+	Route(app.Group(""), db)
+
+	resp, body := do(t, app, formReqNoBody("GET", PathAuthMethods+"?clientId=conf"))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "provider-first") || !strings.Contains(string(body), "provider-last") || strings.Contains(string(body), "provider-broken") {
+		t.Errorf("auth methods: %d %s", resp.StatusCode, body)
+	}
+	for _, provider := range []string{"provider-last", "github"} {
+		query := url.Values{"client_id": {"conf"}, "redirect_uri": {testRedirect}, "response_type": {"code"}, "state": {"s"}, "provider": {provider}}
+		resp, body = do(t, app, navigate(formReqNoBody("GET", PathAuthorize+"?"+query.Encode())))
+		if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "github.com") {
+			t.Errorf("sign-in with %s: %d %s %s", provider, resp.StatusCode, resp.Header.Get("Location"), body)
+		}
+	}
+	db.Fail("providers", "", 0, errors.New("read timed out"))
+	if resp, body = do(t, app, formReqNoBody("GET", PathAuthMethods+"?clientId=conf")); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("silent store: %d %s", resp.StatusCode, body)
 	}
 }

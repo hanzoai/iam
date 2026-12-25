@@ -35,7 +35,10 @@ func RecordSignin(ctx context.Context, db orm.DB, owner, name string) error {
 		return nil
 	}
 	keyed, err := GetUserByName(ctx, db, owner, name)
-	if err != nil || keyed == nil {
+	if Unreadable(err) || keyed == nil && err == nil {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	stamp := time.Now().UTC().Format(time.RFC3339)

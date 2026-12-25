@@ -397,7 +397,7 @@ func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application,
 		p := item.Provider
 		if p == nil {
 			var err error
-			p, err = GetProvider(ctx, db, ProviderOwner(item), item.Name)
+			p, err = linked(ctx, db, item)
 			if err != nil {
 				return nil, err
 			}
@@ -417,7 +417,7 @@ func FindLinkedProvider(ctx context.Context, db orm.DB, app *schema.Application,
 		p := item.Provider
 		if p == nil {
 			var err error
-			p, err = GetProvider(ctx, db, ProviderOwner(item), item.Name)
+			p, err = linked(ctx, db, item)
 			if err != nil {
 				return nil, err
 			}

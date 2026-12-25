@@ -136,10 +136,10 @@ func (s *ormStore) VerifyPassword(ctx context.Context, owner, name, plaintext st
 	}
 	pwType := ""
 	org, err := store.GetOrganizationByName(ctx, s.db, owner)
-	if err != nil {
+	if err != nil && !store.Unreadable(err) {
 		return false, err
 	}
-	if org != nil {
+	if err == nil && org != nil {
 		pwType = org.PasswordType
 	}
 	ok, _, err := users.Authenticate(ctx, s.db, u, plaintext, pwType, time.Now())

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -599,7 +600,13 @@ func sweepDevices(ctx context.Context, db orm.DB, now time.Time) error {
 		return nil
 	}
 	_, err := store.PurgeDeviceCodes(ctx, db, now, devicePurgeBatch)
-	return Unanswered("device codes", err)
+	if err = Unanswered("device codes", err); IsUnanswered(err) {
+		return err
+	}
+	if err != nil {
+		slog.Error("device: sweep", "err", err)
+	}
+	return nil
 }
 
 // pending reports whether row is a device authorization or an agent registration

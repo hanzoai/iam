@@ -1231,8 +1231,9 @@ func GetProvider(ctx context.Context, db orm.DB, owner, name string) (*schema.Pr
 // shared Provider record (Category/Type/ClientId), attaching it to
 // item.Provider. A link whose provider record is missing is left with a nil
 // Provider (the caller treats that as unconfigured — never a dead-end button).
-// A record that could not be read is an error, so that no caller offers or
-// decides on part of the list; the links after it are not asked about.
+// A record that cannot be decoded is left out the same way. A read the store did
+// not answer is an error, so that no caller offers or decides on part of the
+// list; the links after it are not asked about.
 func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) error {
 	if app == nil {
 		return nil
@@ -1241,7 +1242,7 @@ func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) er
 		if item == nil || item.Name == "" {
 			continue
 		}
-		p, err := GetProvider(ctx, db, ProviderOwner(item), item.Name)
+		p, err := linked(ctx, db, item)
 		if err != nil {
 			return err
 		}
@@ -1250,6 +1251,21 @@ func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) er
 		}
 	}
 	return nil
+}
+
+// linked is the provider record item names; nil when there is none, or none that
+// can be read.
+func linked(ctx context.Context, db orm.DB, item *schema.ProviderItem) (*schema.Provider, error) {
+	owner := ProviderOwner(item)
+	p, err := GetProvider(ctx, db, owner, item.Name)
+	if Unreadable(err) {
+		leftOut("providers", owner, item.Name, err)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // ProviderOwner is the organization a link's provider record is read from: the one
