@@ -21,6 +21,7 @@ import (
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -228,7 +229,7 @@ func mintPasswordChangeResponse(c *zip.Ctx, db orm.DB, user *schema.User, payloa
 	if err != nil {
 		return err
 	}
-	id, err := MintChallengeTTL(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(raw), nil, enrollTTL, now)
+	id, err := mintChallenge(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(raw), nil, enrollTTL, now, sessions.Since(c.Fiber()))
 	if err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func mintEnrollResponse(c *zip.Ctx, db orm.DB, user *schema.User, methods []stri
 	if err != nil {
 		return err
 	}
-	id, err := MintChallengeTTL(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(raw), methods, enrollTTL, now)
+	id, err := mintChallenge(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(raw), methods, enrollTTL, now, sessions.Since(c.Fiber()))
 	if err != nil {
 		return err
 	}
@@ -492,6 +493,7 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 
 	var user *schema.User
 	var p passwordChangePayload
+	var proved int64
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
 		if orm.IsNotFound(err) {
@@ -525,7 +527,7 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		if u.NeedUpdatePassword {
 			return errPasswordChangeIncomplete
 		}
-		ch.Used = true
+		ch.Used, proved = true, ch.Proved
 		if err := ch.UpdateCtx(ctx); err != nil {
 			return err
 		}
@@ -536,6 +538,7 @@ func finishPasswordChange(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		return parkedError(c, err)
 	}
 	ClearChallenge(c)
+	sessions.SetSince(c.Fiber(), proved)
 
 	resumeForm := f
 	if p.Login != nil {
@@ -569,6 +572,7 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 
 	var user *schema.User
 	var p enrollPayload
+	var proved int64
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
 		if orm.IsNotFound(err) {
@@ -610,7 +614,7 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		if needs {
 			return errEnrollIncomplete
 		}
-		ch.Used = true
+		ch.Used, proved = true, ch.Proved
 		if err := ch.UpdateCtx(ctx); err != nil {
 			return err
 		}
@@ -621,6 +625,7 @@ func finishEnroll(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		return parkedError(c, err)
 	}
 	ClearChallenge(c)
+	sessions.SetSince(c.Fiber(), proved)
 
 	resumeForm := f
 	if p.Login != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/golang-jwt/jwt/v5"
+
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -96,7 +97,7 @@ func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p C
 }
 
 // errVoided refuses a token minted before its account's epoch (store.Void).
-var errVoided = errors.New("verify: the token was voided")
+var errVoided = store.ErrVoided
 
 // verifyToken parses tokenStr, verifies its signature against the Cert named by
 // the token's kid, and returns the validated claims. It fails closed on an
@@ -181,4 +182,24 @@ func refuseVoided(ctx context.Context, db orm.DB, row *schema.Token) error {
 		return errVoided
 	}
 	return nil
+}
+
+// holdAccount is store.Hold, with a read the store did not answer said as such.
+func holdAccount(ctx context.Context, tx orm.DB, subject string, since int64) error {
+	err := store.Hold(ctx, tx, subject, since)
+	if errors.Is(err, errVoided) {
+		return err
+	}
+	return Unanswered("account", err)
+}
+
+// grantRow records row, a grant for a person proven at since, unless their account
+// voided it in the meantime.
+func grantRow(ctx context.Context, db orm.DB, row *schema.Token, since int64) error {
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		if err := holdAccount(ctx, tx, row.User, since); err != nil {
+			return err
+		}
+		return store.PersistToken(ctx, tx, row)
+	})
 }

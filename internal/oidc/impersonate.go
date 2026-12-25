@@ -278,6 +278,7 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 		Resource:            q.resource,
 		Actor:               tk.Actor,
 		Reason:              tk.Reason,
+		Since:               sessions.Since(c.Fiber()),
 	})
 	if IsUnanswered(err) {
 		return authorizeUnanswered(c)

@@ -104,6 +104,38 @@ func Open(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application 
 	return Set(ctx, c, db, owner, name, application)
 }
 
+// sinceKey holds, on a request, when its person was proven, when that was not
+// this request.
+const sinceKey = "iam.since"
+
+// Since is when the person this request signs in was proven (Unix seconds): its
+// start, taken before any account was read, or what SetSince states.
+func Since(c fiber.Ctx) int64 {
+	if at, ok := c.Locals(sinceKey).(int64); ok {
+		return at
+	}
+	return c.RequestCtx().Time().Unix()
+}
+
+// SetSince states that this request finishes a proof given at `at`: a parked
+// sign-in, or a code. Zero states nothing.
+func SetSince(c fiber.Ctx, at int64) {
+	if at > 0 {
+		c.Locals(sinceKey, at)
+	}
+}
+
+// register writes sc's sid on the session row, unless the account voided its
+// sign-ins since the person was proven (store.Hold).
+func register(ctx context.Context, c fiber.Ctx, db orm.DB, sc Cookie) error {
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		if err := store.Hold(ctx, tx, sc.Owner+"/"+sc.Name, Since(c)); err != nil {
+			return err
+		}
+		return registerSID(tx, sc.Owner, sc.Name, sc.Application, sc.SID)
+	})
+}
+
 // set is the ONE place a session cookie reaches a browser: mint the sid, record
 // it server-side so the session is revocable, and write the cookie with the
 // attributes below. Every caller goes through it, so no path can ship a session
@@ -138,7 +170,7 @@ func set(ctx context.Context, c fiber.Ctx, db orm.DB, sc Cookie) error {
 		return err
 	}
 	sc.SID = NewSID()
-	if err := registerSID(db, sc.Owner, sc.Name, sc.Application, sc.SID); err != nil {
+	if err := register(ctx, c, db, sc); err != nil {
 		return err
 	}
 	list := []Cookie{sc}
@@ -614,7 +646,7 @@ func Rekey(ctx context.Context, c fiber.Ctx, db orm.DB, newOwner string) bool {
 	moved := old
 	moved.Owner = newOwner
 	moved.SID = NewSID()
-	if err := registerSID(db, moved.Owner, moved.Name, moved.Application, moved.SID); err != nil {
+	if err := register(ctx, c, db, moved); err != nil {
 		return false
 	}
 	list[0] = moved

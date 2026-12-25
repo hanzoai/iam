@@ -457,6 +457,8 @@ func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode
 		return nil, nil, httpx.ErrCode(c, refused.Error(), CodeFactorRefused)
 	}
 	ClearChallenge(c)
+	// What this finishes was proven when the sign-in was held.
+	sessions.SetSince(c.Fiber(), ch.Proved)
 	return ch, user, nil
 }
 

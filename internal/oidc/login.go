@@ -535,9 +535,13 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	// S256-only PKCE and the public-client challenge requirement — is MintFor's.
 	m := f.mint()
 	m.Session = !proved
+	m.Since = sessions.Since(c.Fiber())
 	out, err := MintFor(ctx, db, app, user.Owner+"/"+user.Name, m)
 	if IsUnanswered(err) || errors.Is(err, ErrUnrecorded) {
 		return httpx.Write(c, Unavailable())
+	}
+	if errors.Is(err, errVoided) {
+		return signedOut(c)
 	}
 	if errors.Is(err, errAttended) {
 		return httpx.ErrCode(c, err.Error(), CodeLoginRequired)
@@ -575,7 +579,9 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	// sessions.Open is that rule, and it is where the wallet endpoint and the
 	// return from another identity provider read it from too. Best-effort — a
 	// session failure never blocks a valid login.
-	_ = sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, f.Application, proved)
+	if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, f.Application, proved); errors.Is(err, errVoided) {
+		return signedOut(c)
+	}
 
 	// One return, one meaning: MintFor already yields the user id for a bare portal
 	// sign-in and the authorization code for the code flow, so the SDK reads `data`
@@ -583,6 +589,12 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	// that distinction a second time and is gone — it is the same braiding of grant
 	// shape into an unrelated decision, described above.
 	return httpx.Ok(c, out)
+}
+
+// signedOut answers a sign-in the account ended while it was under way
+// (store.Hold).
+func signedOut(c *zip.Ctx) error {
+	return httpx.ErrCode(c, "the account ended its sign-ins; sign in again", CodeLoginRequired)
 }
 
 // mint is the authorize passthrough this form carries, in the shape the one mint

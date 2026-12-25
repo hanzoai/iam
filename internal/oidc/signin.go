@@ -4,11 +4,14 @@
 package oidc
 
 import (
+	"errors"
+
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -57,7 +60,7 @@ func signinHandler(db orm.DB) zip.Handler {
 
 		tok, err := store.GetTokenByCode(ctx, db, code)
 		if err != nil {
-			return httpx.Err(c, "server_error")
+			return httpx.Write(c, answerUnread("authorization code", err))
 		}
 		now := nowFunc()
 		// One opaque answer for unknown / already-redeemed / expired — no oracle, and
@@ -73,27 +76,47 @@ func signinHandler(db orm.DB) zip.Handler {
 		if tok.Actor != "" {
 			return httpx.Err(c, "an impersonation does not open a session here")
 		}
-		if voided, err := store.Voided(ctx, db, tok); err != nil {
-			return httpx.Err(c, "server_error")
-		} else if voided {
-			return httpx.Err(c, "the authorization code is invalid or expired")
-		}
 		owner, name := splitSub(tok.User)
 		if owner == "" || name == "" {
 			return httpx.Err(c, "the authorization code has no subject")
 		}
 
-		// Burn the code (single-use) BEFORE establishing the session, so a replay
-		// loses the race and mints nothing.
-		tok.CodeIsUsed = true
-		if err := store.SaveToken(ctx, db, tok); err != nil {
+		// The code is burned and the session opened in one transaction on the
+		// locked row: of two requests with one code, one signs in, and a code
+		// whose session was not written is still good. The session is the code's
+		// sign-in (sessions.SetSince), so a code voided since opens none.
+		sessions.SetSince(c.Fiber(), tok.Issued())
+		err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+			fresh, err := orm.GetForUpdate[schema.Token](tx, tok.Key().Encode())
+			if orm.IsNotFound(err) {
+				return ErrCodeUsed
+			}
+			if err != nil {
+				return Unanswered("authorization code", err)
+			}
+			if fresh.CodeIsUsed {
+				return ErrCodeUsed
+			}
+			if err := holdAccount(ctx, tx, fresh.User, fresh.Issued()); err != nil {
+				return err
+			}
+			fresh.CodeIsUsed = true
+			if err := fresh.UpdateCtx(ctx); err != nil {
+				return err
+			}
+			// The session is registered for revocation as it is made (sessions.Set).
+			return sessions.Set(ctx, c.Fiber(), tx, owner, name, fresh.Application)
+		})
+		switch {
+		case errors.Is(err, ErrCodeUsed) || errors.Is(err, errVoided):
+			return httpx.Err(c, "the authorization code is invalid or expired")
+		case IsUnanswered(err):
+			return httpx.Write(c, Unavailable())
+		case err != nil:
+			if a := httpx.Unwritten(err); a != nil {
+				return httpx.Write(c, a)
+			}
 			return httpx.Err(c, "server_error")
-		}
-
-		// Establish the durable session the portal + gateway admin-guard read via
-		// get-account. Its sid is registered for revocation (sessions.Set).
-		if err := sessions.Set(ctx, c.Fiber(), db, owner, name, tok.Application); err != nil {
-			return httpx.Err(c, err.Error())
 		}
 
 		env, status := accountEnvelopeFor(ctx, db, owner, name)

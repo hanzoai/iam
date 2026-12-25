@@ -233,7 +233,11 @@ func silentGrant(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 		CodeChallengeMethod: q.codeChallengeMethod,
 		Resource:            q.resource,
 		Session:             true,
+		Since:               sessions.Since(c.Fiber()),
 	})
+	if errors.Is(err, errVoided) {
+		return "", errLoginRequired, nil
+	}
 	if errors.Is(err, errAttended) || errors.Is(err, ErrEmailRequired) {
 		// The application requires an interactive sign-in, or the account owes an
 		// address only a person at the page can give: the page asks, and a

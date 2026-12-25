@@ -126,7 +126,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		if err := RefuseUnconfirmed(ctx, tx, cur.User); err != nil {
 			return err
 		}
-		if err := refuseVoided(ctx, tx, cur); err != nil {
+		if err := holdAccount(ctx, tx, cur.User, cur.Issued()); err != nil {
 			return err
 		}
 		cur.RefreshConsumed = true

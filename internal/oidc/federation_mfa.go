@@ -14,6 +14,7 @@ import (
 
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -124,6 +125,7 @@ func federationEnrollFinish(c *zip.Ctx, db orm.DB, id string) error {
 
 	var user *schema.User
 	var p enrollPayload
+	var proved int64
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
 		if err != nil {
@@ -160,7 +162,7 @@ func federationEnrollFinish(c *zip.Ctx, db orm.DB, id string) error {
 		if needs {
 			return errEnrollIncomplete
 		}
-		ch.Used = true
+		ch.Used, proved = true, ch.Proved
 		if err := ch.UpdateCtx(ctx); err != nil {
 			return ErrChallenge
 		}
@@ -171,6 +173,7 @@ func federationEnrollFinish(c *zip.Ctx, db orm.DB, id string) error {
 		return httpx.Err(c, err.Error())
 	}
 	ClearChallenge(c)
+	sessions.SetSince(c.Fiber(), proved)
 
 	app, err := store.GetApplicationByClientId(ctx, db, p.Fed.ClientId)
 	if err != nil || app == nil {
@@ -203,6 +206,7 @@ func federationPasswordFinish(c *zip.Ctx, db orm.DB, id string) error {
 
 	var user *schema.User
 	var p passwordChangePayload
+	var proved int64
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		ch, err := orm.GetForUpdate[schema.LoginChallenge](tx, challengeOwner+"/"+id)
 		if err != nil {
@@ -231,7 +235,7 @@ func federationPasswordFinish(c *zip.Ctx, db orm.DB, id string) error {
 		if u.NeedUpdatePassword {
 			return errPasswordChangeIncomplete
 		}
-		ch.Used = true
+		ch.Used, proved = true, ch.Proved
 		if err := ch.UpdateCtx(ctx); err != nil {
 			return ErrChallenge
 		}
@@ -242,6 +246,7 @@ func federationPasswordFinish(c *zip.Ctx, db orm.DB, id string) error {
 		return httpx.Err(c, err.Error())
 	}
 	ClearChallenge(c)
+	sessions.SetSince(c.Fiber(), proved)
 
 	app, err := store.GetApplicationByClientId(ctx, db, p.Fed.ClientId)
 	if err != nil || app == nil {

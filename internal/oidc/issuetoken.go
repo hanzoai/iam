@@ -18,6 +18,7 @@ import (
 
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/keys"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -92,7 +93,7 @@ func issueUserTokenHandler(db orm.DB) zip.Handler {
 			return mintErr(c, 403, "the user is not one this application signs in")
 		}
 
-		access, ttl, err := mintActedToken(ctx, db, clientApp, user,
+		access, ttl, err := mintActedToken(ctx, db, clientApp, user, sessions.Since(c.Fiber()),
 			strings.TrimSpace(c.Query("aud")), c.Host(), originOf(c))
 		if IsUnanswered(err) {
 			return mintUnchecked(c)
@@ -124,7 +125,7 @@ func issueUserTokenHandler(db orm.DB) zip.Handler {
 // never taken from a caller, because `iss` is pinned config and a token
 // claiming the wrong one is a token some other party is trusted to sign. path
 // is the audit row's RequestUri, so a mint traces back to the surface that asked.
-func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, aud, host, path string) (string, time.Duration, error) {
+func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, since int64, aud, host, path string) (string, time.Duration, error) {
 	now := nowFunc()
 	if aud == "" {
 		aud = defaultUserAudience(ctx, db, user, clientApp)
@@ -158,7 +159,7 @@ func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application
 		AccessTokenHash: hashToken(access),
 	}
 	row.Name = "iut-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	if err := grantRow(ctx, db, row, since); err != nil {
 		return "", 0, err
 	}
 	recordMint(ctx, db, schema.ActionIssueUserToken, clientApp.ClientId, natural, path)
@@ -186,7 +187,7 @@ func ownUser(ctx context.Context, db orm.DB, app *schema.Application, user *sche
 // the person's identity with the client named in `act`, at most an hour, written
 // to the token store and the audit trail as every mint is. It is MintUserToken
 // with the actor stated, because the client proved itself and not the person.
-func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, aud, host string, at origin) (string, time.Duration, error) {
+func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, since int64, aud, host string, at origin) (string, time.Duration, error) {
 	now := nowFunc()
 	if aud == "" {
 		aud = defaultUserAudience(ctx, db, user, clientApp)
@@ -223,7 +224,7 @@ func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Applicatio
 		AccessTokenHash: hashToken(access),
 	}
 	row.Name = "iut-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	if err := grantRow(ctx, db, row, since); err != nil {
 		return "", 0, err
 	}
 	recordMint(ctx, db, schema.ActionIssueUserToken, clientApp.ClientId, natural, at.path)
@@ -609,7 +610,7 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 	// The 'as-' Name prefix makes the row recognisable, revocable and introspectable
 	// as an as() token, beside the 'iut-'/'tx-' families the other mint paths write.
 	row.Name = "as-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	if err := grantRow(ctx, db, row, sessions.Since(c.Fiber())); err != nil {
 		return mintUnwritten(c, err)
 	}
 	auditMint(ctx, db, c, schema.ActionAs, actor.Sub, natural)

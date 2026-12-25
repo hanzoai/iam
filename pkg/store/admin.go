@@ -65,6 +65,8 @@ func Void(ctx context.Context, db orm.DB, owner, name, keep string, act Act) err
 	if err != nil {
 		return err
 	}
+	// The time is read under the lock, so it is not before the since of any grant
+	// Hold let through ahead of this.
 	fresh.Epoch = max(time.Now().Unix(), fresh.Epoch)
 	if err := fresh.UpdateCtx(ctx); err != nil {
 		return err
@@ -76,6 +78,42 @@ func Void(ctx context.Context, db orm.DB, owner, name, keep string, act Act) err
 	return Append(ctx, db, act.Row(schema.ActionVoid, map[string]any{
 		"target": fresh.Owner + "/" + fresh.Name, "epoch": fresh.Epoch, "sessions": ended,
 	}))
+}
+
+// ErrVoided refuses a session or a grant for an account that voided its
+// sign-ins since the person was proven (Hold).
+var ErrVoided = errors.New("iam: the account ended its sign-ins since this one began")
+
+// Hold locks the account row of subject ("owner/name") for the transaction tx and
+// is ErrVoided when the account voided since (Unix seconds): the start of the
+// request that proved the person, taken before the account was read, or Issued of
+// the row being redeemed. Whoever writes a session or a grant for a person calls
+// it in the transaction that writes, so the write and Void take turns on one row.
+// A subject with no account row holds nothing.
+func Hold(ctx context.Context, tx orm.DB, subject string, since int64) error {
+	owner, name, ok := strings.Cut(subject, "/")
+	if !ok || owner == "" || name == "" {
+		return nil
+	}
+	u, err := GetUserByName(ctx, tx, owner, name)
+	if err != nil || u == nil {
+		return err
+	}
+	fresh, err := orm.GetForUpdate[schema.User](tx, u.Key().Encode())
+	if err != nil {
+		return err
+	}
+	if fresh.Voids(since) {
+		return ErrVoided
+	}
+	return nil
+}
+
+// PastVoid returns once the clock is in a later second than the call, at most a
+// second on. Void refuses what is issued in its own second, so a request that
+// changed a password answers only after this, and what the person does next holds.
+func PastVoid() {
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 }
 
 // KeepEpoch locks u's stored row and carries its Epoch onto u, for a write of a

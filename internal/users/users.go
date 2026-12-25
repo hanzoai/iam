@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -829,6 +830,9 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 			return nil, err
 		}
 		return nil, httpx.Fault(err)
+	}
+	if changed {
+		store.PastVoid()
 	}
 	u.Init(a.db)
 	if moved && !admin {

@@ -556,6 +556,15 @@ delegated run (`dl-` row) is exempt. The same password written again changes
 nothing. A write of a whole user row carries the stored epoch (`KeepEpoch`), so
 it never goes back.
 
+**A sign-in under way ends too (`store.Hold`).** Whoever writes a session or a
+grant for a person locks the account row in the transaction that writes and
+refuses if the account `Voids(since)`: `since` is the start of the request that
+proved the person (`sessions.Since`, taken before the account was read), the
+`Proved` of a parked `LoginChallenge`, or `Issued` of the row redeemed.
+Introspection and userinfo only read and take no lock. `client_credentials`
+takes none. A request that changed a password answers after the second of the
+change (`store.PastVoid`), so what the person does next holds.
+
 **A sweep of token rows pages (`store.Each`).** A plain `GetAll` stops at 10,000
 rows without saying so. A sign-out deletes what can still grant and skips what
 cannot; `tokens.user` and `sessions.name` are indexed, and are built

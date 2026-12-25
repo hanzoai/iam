@@ -25,6 +25,7 @@ import (
 
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -291,7 +292,7 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 		if fresh.CodeExpireIn != 0 && now.Unix() > fresh.CodeExpireIn {
 			return ErrCodeExpired
 		}
-		if err := refuseVoided(ctx, tx, fresh); err != nil {
+		if err := holdAccount(ctx, tx, fresh.User, fresh.Issued()); err != nil {
 			return err
 		}
 		fresh.CodeIsUsed, fresh.PublicGrant = true, !clientAuthed
@@ -705,11 +706,18 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 		User:         user.Owner + "/" + user.Name,
 		Scope:        forgeScoped(app, param(c, "scope")),
 	}
-	resp, err := issueTokens(ctx, db, c, app, row, newFamilyID(row), now)
-	if err != nil {
-		return mintError(c, err)
-	}
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	var resp tokenResponse
+	since := sessions.Since(c.Fiber())
+	if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		if err := holdAccount(ctx, tx, row.User, since); err != nil {
+			return err
+		}
+		var err error
+		if resp, err = issueTokens(ctx, tx, c, app, row, newFamilyID(row), now); err != nil {
+			return err
+		}
+		return store.PersistToken(ctx, tx, row)
+	}); err != nil {
 		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
@@ -1065,6 +1073,9 @@ func mintError(c *zip.Ctx, err error) error {
 	// invalid_grant tells it to sign in again (RFC 6749 §5.2).
 	if errors.Is(err, ErrNoSubject) {
 		return tokenError(c, 400, "invalid_grant", "the grant's subject no longer names a user")
+	}
+	if errors.Is(err, errVoided) {
+		return tokenError(c, 400, "invalid_grant", "the account ended its sign-ins; sign in again")
 	}
 	if errors.Is(err, ErrEmailRequired) {
 		return tokenError(c, 400, "invalid_grant", ErrEmailRequired.Error())

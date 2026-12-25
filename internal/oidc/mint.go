@@ -43,6 +43,9 @@ type Mint struct {
 	// Session reports that the person was proved by an existing session cookie
 	// rather than by a credential presented in this sign-in.
 	Session bool
+	// Since is the start of the request that proved the person (sessions.Since):
+	// no code is written for an account that voided its sign-ins at or after it.
+	Since int64
 }
 
 // errAttended refuses a session-answered grant through an application that
@@ -185,7 +188,9 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	code.RedirectUri = p.RedirectUri
 	code.Nonce = p.Nonce
 	code.Actor, code.Reason = p.Actor, p.Reason
-	if err := store.PersistToken(ctx, db, code); err != nil {
+	if err := grantRow(ctx, db, code, p.Since); errors.Is(err, errVoided) {
+		return "", err
+	} else if err != nil {
 		slog.Error("iam: a sign-in code was not recorded", "err", err)
 		return "", fmt.Errorf("%w: %w", ErrUnrecorded, err)
 	}

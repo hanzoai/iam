@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 	"testing"
-	"time"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -219,8 +218,7 @@ func TestEveryReaderOfATokenRowAsksTheAccount(t *testing.T) {
 	if status, out := refresh(t, s.app, "conf", out["refresh_token"].(string), nil); status != 400 {
 		t.Errorf("a refresh token from before the change: %d %v", status, out)
 	}
-	// An epoch is a second: what is issued within it is void too.
-	time.Sleep(1100 * time.Millisecond)
+	// At once: the change answers only after its own second.
 	status, again := redeem(code())
 	if status != 200 || userinfo(again["access_token"].(string)) != 200 {
 		t.Errorf("signing in again: %d %v", status, again)

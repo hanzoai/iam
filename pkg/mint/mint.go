@@ -50,6 +50,7 @@ func For(ctx context.Context, db orm.DB, subject, app, audience, host, path stri
 	if subject == "" || app == "" {
 		return "", 0, errors.New("mint: a subject and an application are both required")
 	}
+	since := time.Now().Unix()
 	user, err := store.GetUserById(ctx, db, subject)
 	if err != nil {
 		return "", 0, err
@@ -64,5 +65,5 @@ func For(ctx context.Context, db orm.DB, subject, app, audience, host, path stri
 	if clientApp == nil {
 		return "", 0, errors.New("mint: no such application")
 	}
-	return oidc.MintUserToken(ctx, db, clientApp, user, audience, host, path)
+	return oidc.MintUserToken(ctx, db, clientApp, user, since, audience, host, path)
 }

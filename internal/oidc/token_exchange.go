@@ -194,7 +194,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		Actor:           actor,
 	}
 	row.Name = "tx-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	if err := grantRow(ctx, db, row, issued); err != nil {
 		return mintError(c, err)
 	}
 	auditMint(ctx, db, c, schema.ActionTokenExchange, clientApp.ClientId, natural)

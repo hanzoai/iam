@@ -206,7 +206,13 @@ func rescope(ctx context.Context, db orm.DB, in *assumeBody, org string) (*httpx
 		AccessTokenHash: hashToken(access),
 	}
 	row.Name = "asm-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	var since int64
+	if claims.IssuedAt != nil {
+		since = claims.IssuedAt.Unix()
+	}
+	if err := grantRow(ctx, db, row, since); errors.Is(err, errVoided) {
+		return httpx.Bad(401, "the account ended its sign-ins; sign in again", ""), nil
+	} else if err != nil {
 		return httpx.Bad(500, "server_error", ""), nil
 	}
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	wan "github.com/go-webauthn/webauthn/webauthn"
+
 	"hanzo.ai/orm"
 	fiber "zap-proto.io/fiber/v3"
 	"zap-proto.io/zip"
@@ -273,7 +274,7 @@ func holdWithOffered(c *zip.Ctx, db orm.DB, kind string, user *schema.User, s *w
 	if err != nil {
 		return err
 	}
-	id, err := MintChallenge(c.Context(), db, kind, user.Owner+"/"+user.Name, string(payload), offered, nowFunc())
+	id, err := mintChallenge(c.Context(), db, kind, user.Owner+"/"+user.Name, string(payload), offered, challengeTTL, nowFunc(), sessions.Since(c.Fiber()))
 	if err != nil {
 		return err
 	}
@@ -595,6 +596,7 @@ func assertFinish(db orm.DB) zip.Handler {
 				return httpx.Err(c, ErrChallenge.Error())
 			}
 			ClearChallenge(c)
+			sessions.SetSince(c.Fiber(), parent.Proved)
 			if parentKind == KindFederation {
 				var p fedResumeParams
 				if err := json.Unmarshal([]byte(parent.Payload), &p); err != nil {

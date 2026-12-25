@@ -444,7 +444,11 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 			// Re-judge the stored approver under the current rule: an approval stored
 			// under an older rule, or by an account since moved or disabled, mints
 			// nothing, and the code is gone either way.
-			if approver == nil || approver.IsForbidden || approver.IsDeleted || approver.Voids(t.Issued()) || !mayApprove(approver, t, app) {
+			voided := holdAccount(ctx, tx, t.User, t.Issued())
+			if voided != nil && !errors.Is(voided, errVoided) {
+				return false, voided
+			}
+			if approver == nil || approver.IsForbidden || approver.IsDeleted || voided != nil || !mayApprove(approver, t, app) {
 				verdict = "unapproved"
 				return false, store.DeleteToken(ctx, tx, t)
 			}
@@ -513,14 +517,22 @@ func approveDevice(c *zip.Ctx, db orm.DB, user *schema.User, userCode string) er
 	// Decided on the row as the lock holder reads it: a refusal or a second approval
 	// that landed since the look has already ended the request.
 	who := user.Owner + "/" + user.Name
-	if err := store.WithToken(ctx, db, row, func(t *schema.Token) (bool, error) {
-		if !pending(t) {
-			return false, errNotPending
-		}
-		// The grant is given now, however long ago the request was made.
-		t.User, t.CreatedTime = who, nowFunc().UTC().Format(time.RFC3339)
-		return true, nil
-	}); err != nil {
+	since := sessions.Since(c.Fiber())
+	if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		return store.WithToken(ctx, tx, row, func(t *schema.Token) (bool, error) {
+			if !pending(t) {
+				return false, errNotPending
+			}
+			if err := holdAccount(ctx, tx, who, since); err != nil {
+				return false, err
+			}
+			// The grant is given now, however long ago the request was made.
+			t.User, t.CreatedTime = who, nowFunc().UTC().Format(time.RFC3339)
+			return true, nil
+		})
+	}); errors.Is(err, errVoided) {
+		return signedOut(c)
+	} else if err != nil {
 		if a := httpx.Unwritten(err); a != nil {
 			return httpx.Write(c, a)
 		}

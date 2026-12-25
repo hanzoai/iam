@@ -654,7 +654,7 @@ func federationEnroll(c *zip.Ctx, db orm.DB, st *schema.FederationState, user *s
 	if err != nil {
 		return fedFault(c, st, "enroll payload", err)
 	}
-	id, err := MintChallengeTTL(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(payload), missing, enrollTTL, now)
+	id, err := mintChallenge(c.Context(), db, KindEnroll, user.Owner+"/"+user.Name, string(payload), missing, enrollTTL, now, sessions.Since(c.Fiber()))
 	if err != nil {
 		return fedFault(c, st, "enroll challenge mint", err)
 	}
@@ -674,7 +674,7 @@ func federationPasswordChange(c *zip.Ctx, db orm.DB, st *schema.FederationState,
 	if err != nil {
 		return fedFault(c, st, "password change payload", err)
 	}
-	id, err := MintChallengeTTL(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(payload), nil, enrollTTL, now)
+	id, err := mintChallenge(c.Context(), db, KindPasswordChange, user.Owner+"/"+user.Name, string(payload), nil, enrollTTL, now, sessions.Since(c.Fiber()))
 	if err != nil {
 		return fedFault(c, st, "password change challenge mint", err)
 	}

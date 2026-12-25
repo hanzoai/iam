@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -186,6 +187,10 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		// The session that stays: this browser's, when the person is signed in and
 		// gives the password they are replacing. A reset keeps none.
 		var keep string
+		// When the person was proven: what was voided at or after it writes no
+		// password. A code is its own proof and states nothing.
+		var since int64
+		began := time.Now().Unix()
 		switch {
 		case in.Code != "":
 			var err error
@@ -200,6 +205,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			if err != nil {
 				return callerAnswer(err), nil
 			}
+			since = began
 			if user, err = store.GetUserByName(ctx, db, owner, name); err != nil {
 				return unstored("account", err), nil
 			}
@@ -248,7 +254,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			if err != nil || user == nil || user.IsForbidden || user.IsDeleted || user.Machine() {
 				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
 			}
-			pwChallengeID = ch.Name
+			pwChallengeID, since = ch.Name, ch.Proved
 		}
 
 		// Complexity is the org's, floored by the platform's — the same rule signup
@@ -293,6 +299,9 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		// one transaction: neither happens without the other.
 		change := func(tx orm.DB) error {
 			if _, err := updateUser(ctx, tx, user.Owner, user.Name, func(tx orm.DB, u *schema.User) error {
+				if since > 0 && u.Voids(since) {
+					return errVoided
+				}
 				if in.Code != "" {
 					ok, err := otp.Consume(ctx, tx, user, in.Username, in.Code, nowFunc())
 					if err != nil {
@@ -314,22 +323,28 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 					u.EmailVerified = true
 				}
 				u.UpdatedTime = now
-				if pwChallengeID != "" {
-					return MarkPasswordChangeComplete(ctx, tx, pwChallengeID)
-				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			return store.Void(ctx, tx, user.Owner, user.Name, keep, act)
+			if err := store.Void(ctx, tx, user.Owner, user.Name, keep, act); err != nil {
+				return err
+			}
+			if pwChallengeID != "" {
+				return MarkPasswordChangeComplete(ctx, tx, pwChallengeID)
+			}
+			return nil
 		}
 		if err := db.RunInTransaction(ctx, change); errors.Is(err, errCodeGone) {
 			return httpx.Bad(400, errPasswordCode, ""), nil
+		} else if errors.Is(err, errVoided) {
+			return httpx.Bad(400, "the account ended its sign-ins; sign in again", ""), nil
 		} else if errors.Is(err, ErrChallenge) {
 			return httpx.Bad(400, ErrChallenge.Error(), ""), nil
 		} else if err != nil {
 			return unstored("account", err), nil
 		}
+		store.PastVoid()
 		if pwChallengeID != "" {
 			return httpx.Good(map[string]any{"challenge": pwChallengeID, "passwordUpdated": true}), nil
 		}

@@ -204,7 +204,7 @@ func TestSuperAdminTrail_EveryMintWritesAuditRowWithVerifiedIP(t *testing.T) {
 	if err != nil || rootUser == nil {
 		t.Fatalf("load admin/root: %v", err)
 	}
-	if _, _, err := MintUserToken(tctx(), db, adminApp, rootUser, "admin-conf", "hanzo.id", "/in-process"); err != nil {
+	if _, _, err := MintUserToken(tctx(), db, adminApp, rootUser, time.Now().Unix(), "admin-conf", "hanzo.id", "/in-process"); err != nil {
 		t.Fatalf("MintUserToken: %v", err)
 	}
 	if n := len(superAdminAuditRows(t, db)); n != 7 {
@@ -463,7 +463,7 @@ func TestServiceAccount_NeverImplicitSuperAdmin(t *testing.T) {
 	}
 
 	// 1) MintUserToken
-	tok1, _, err := MintUserToken(tctx(), db, adminApp, svc, "admin-conf", "hanzo.id", "/svc")
+	tok1, _, err := MintUserToken(tctx(), db, adminApp, svc, time.Now().Unix(), "admin-conf", "hanzo.id", "/svc")
 	if err != nil {
 		t.Fatalf("MintUserToken(svc): %v", err)
 	}
@@ -557,7 +557,7 @@ func TestGroups_VerifiedMembershipAndExplicitReservedPrivilege(t *testing.T) {
 		if err != nil || u == nil {
 			t.Fatalf("load %s/%s: %v", org, name, err)
 		}
-		tok, _, err := MintUserToken(tctx(), db, via, u, via.ClientId, "hanzo.id", "/groups-test")
+		tok, _, err := MintUserToken(tctx(), db, via, u, time.Now().Unix(), via.ClientId, "hanzo.id", "/groups-test")
 		if err != nil {
 			t.Fatalf("mint %s/%s: %v", org, name, err)
 		}
@@ -626,7 +626,7 @@ func TestSuperAdmin_AdminOrgPersonWithoutTheFlagHoldsNothing(t *testing.T) {
 		if err != nil || u == nil {
 			t.Fatalf("load admin/%s: %v", name, err)
 		}
-		tok, _, err := MintUserToken(tctx(), db, adminApp, u, adminApp.ClientId, "hanzo.id", "/flagless-test")
+		tok, _, err := MintUserToken(tctx(), db, adminApp, u, time.Now().Unix(), adminApp.ClientId, "hanzo.id", "/flagless-test")
 		if err != nil {
 			t.Fatalf("mint admin/%s: %v", name, err)
 		}

@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,7 +96,13 @@ func MintChallenge(ctx context.Context, db orm.DB, kind, subject, payload string
 
 // MintChallengeTTL persists a fresh challenge with an explicit lifetime ttl.
 func MintChallengeTTL(ctx context.Context, db orm.DB, kind, subject, payload string, offered []string, ttl time.Duration, now time.Time) (string, error) {
-	return fileChallenge(ctx, db, schema.LoginChallenge{Kind: kind, Subject: subject, Payload: payload, Offered: offered}, ttl, now)
+	return mintChallenge(ctx, db, kind, subject, payload, offered, ttl, now, now.Unix())
+}
+
+// mintChallenge is MintChallengeTTL for a person proven at proved, which is
+// before now when this parks what an earlier parked sign-in resumed.
+func mintChallenge(ctx context.Context, db orm.DB, kind, subject, payload string, offered []string, ttl time.Duration, now time.Time, proved int64) (string, error) {
+	return fileChallenge(ctx, db, schema.LoginChallenge{Kind: kind, Subject: subject, Payload: payload, Offered: offered, Proved: proved}, ttl, now)
 }
 
 func fileChallenge(ctx context.Context, db orm.DB, ch schema.LoginChallenge, ttl time.Duration, now time.Time) (string, error) {
@@ -113,6 +120,7 @@ func fileChallenge(ctx context.Context, db orm.DB, ch schema.LoginChallenge, ttl
 	c.Offered = ch.Offered
 	c.Enroll = ch.Enroll
 	c.ExpireIn = now.Add(ttl).Unix()
+	c.Proved = cmp.Or(ch.Proved, now.Unix())
 	c.SetId(challengeOwner + "/" + id)
 	if err := c.CreateCtx(ctx); err != nil {
 		return "", err
@@ -379,6 +387,8 @@ func MarkPasswordChangeComplete(ctx context.Context, db orm.DB, id string) error
 			_ = json.Unmarshal([]byte(ch.Payload), &p)
 		}
 		p.Done = true
+		// The new password proves them again, past the void that goes with it.
+		ch.Proved = time.Now().Unix() + 1
 		raw, err := json.Marshal(p)
 		if err != nil {
 			return err

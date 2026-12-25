@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -30,6 +31,7 @@ import (
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/internal/serviceaccounts"
+	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -569,7 +571,11 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 			t.CodeIsUsed, verdict = true, "claim"
 			// The approver is asked again what the page asked, because minutes have
 			// passed and what the account is allowed may have changed with them.
-			if approver == nil || approver.Voids(t.Issued()) || !mayClaim(approver, t) {
+			voided := holdAccount(ctx, tx, t.User, t.Issued())
+			if voided != nil && !errors.Is(voided, errVoided) {
+				return false, voided
+			}
+			if approver == nil || voided != nil || !mayClaim(approver, t) {
 				verdict = "stale"
 				return true, nil
 			}
@@ -639,7 +645,7 @@ func file(c *zip.Ctx, tx orm.DB, app *schema.Application, approver *schema.User,
 	}); err != nil {
 		return none, err
 	}
-	access, ttl, err := agentAccess(ctx, tx, signer, app, sa, row.Scope, now)
+	access, ttl, err := agentAccess(ctx, tx, signer, app, sa, sessions.Since(c.Fiber()), row.Scope, now)
 	if err != nil {
 		return none, err
 	}
@@ -761,7 +767,7 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	} else {
 		var signer *Signer
 		if signer, err = signerFor(ctx, db, app, iss, originOf(c)); err == nil {
-			access, ttl, err = agentAccess(ctx, db, signer, app, sa, scope, now)
+			access, ttl, err = agentAccess(ctx, db, signer, app, sa, row.Issued(), scope, now)
 		}
 	}
 	if err != nil {
@@ -878,7 +884,7 @@ func signAssertion(signer *Signer, app *schema.Application, regID, iss string, n
 // `billing_account` is the org's pool (store.BillingAccount: a machine spends the
 // org's money, never a personal wallet). `azp` and `aud` are the agent application.
 // Recorded like every mint, by its digest.
-func agentAccess(ctx context.Context, db orm.DB, signer *Signer, app *schema.Application, sa *schema.User, scope string, now time.Time) (string, time.Duration, error) {
+func agentAccess(ctx context.Context, db orm.DB, signer *Signer, app *schema.Application, sa *schema.User, since int64, scope string, now time.Time) (string, time.Duration, error) {
 	id, err := identityOf(ctx, db, sa)
 	if err != nil {
 		return "", 0, err
@@ -899,7 +905,7 @@ func agentAccess(ctx context.Context, db orm.DB, signer *Signer, app *schema.App
 		AccessTokenHash: hashToken(access),
 	}
 	row.Name = "agt-" + hashToken(access)[:32]
-	if err := store.PersistToken(ctx, db, row); err != nil {
+	if err := grantRow(ctx, db, row, since); err != nil {
 		return "", 0, err
 	}
 	return access, ttl, nil
