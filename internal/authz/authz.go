@@ -613,6 +613,7 @@ func Guard(db orm.DB) zip.Handler {
 				}
 			}
 			if err != nil {
+				oidc.LogRefused(err)
 				return refuse(c, 401, "authentication required")
 			}
 		}
