@@ -282,16 +282,21 @@ func AuthorizeGrant(ctx context.Context, method, home string, users, teams, role
 // It is the same fail-closed resolution every gated route runs (one verifier,
 // one user load, one revocation check); only the outcome differs — a bad bearer
 // is nil rather than a 401, because the caller's flow continues anonymously.
+// A credential the store could not check is neither: that is an error, which the
+// handler answers [oidc.Unavailable].
 // A handler must therefore treat a nil Principal as "anonymous", never as an
 // error, and must never widen authority on the strength of this alone: it proves
 // only WHO the caller is, not that the caller INTENDED this request (the wallet
 // link branch pairs it with a same-site check for exactly that reason).
-func Optional(c *zip.Ctx, db orm.DB) *principal.Principal {
+func Optional(c *zip.Ctx, db orm.DB) (*principal.Principal, error) {
 	p, _, err := resolve(c, db)
-	if err != nil {
-		return nil
+	if oidc.IsUnanswered(err) {
+		return nil, err
 	}
-	return p
+	if err != nil {
+		return nil, nil
+	}
+	return p, nil
 }
 
 // Fail-closed reasons. The Guard collapses all of them to one opaque 401 so a

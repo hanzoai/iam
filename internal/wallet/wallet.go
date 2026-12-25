@@ -19,6 +19,7 @@
 package wallet
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -242,6 +243,11 @@ func check(db orm.DB, limit Cap) zip.Handler {
 			return httpx.ErrCode(c, "web3: organization not found", CodeInvalidRequest)
 		}
 
+		signed, err := session(c, db, app, f.Prompt)
+		if err != nil {
+			return httpx.Write(c, oidc.Unavailable()) // before the challenge is spent
+		}
+
 		// The same site() as the mint, re-derived here and re-checked against the
 		// burned challenge, so a challenge redeems only where it could be minted.
 		domain, _ := site(c, app)
@@ -262,7 +268,7 @@ func check(db orm.DB, limit Cap) zip.Handler {
 			Code:    f.Code,
 			App:     app,
 			Org:     org,
-			Session: session(c, db, app, f.Prompt),
+			Session: signed,
 			Client:  httpx.Client(c.Header("CF-Connecting-IP"), c.Header("X-Forwarded-For")),
 			Cap:     limit,
 		}, time.Now().UTC())
@@ -364,30 +370,56 @@ var registry = sync.OnceValue(func() *did.Registry {
 // which have no ambient authority to abuse. Likewise, an authorize request that
 // explicitly asked for account selection or re-authentication (`select_account` /
 // `login`) never auto-links an unlinked wallet onto the prior browser session.
-func session(c *zip.Ctx, db orm.DB, app *schema.Application, prompt string) *schema.User {
+func session(c *zip.Ctx, db orm.DB, app *schema.Application, prompt string) (*schema.User, error) {
 	if !same(c) {
-		return nil
+		return nil, nil
 	}
 	for _, tok := range strings.Fields(prompt) {
 		if tok == "select_account" || tok == "login" {
-			return nil
+			return nil, nil
 		}
 	}
 	ctx := c.Context()
-	if sc, err := sessions.Writer(ctx, c.Fiber(), db); err == nil && sc != nil {
-		if user, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name); err == nil && oidc.SessionServesApp(ctx, db, app, user) {
-			return user
+	sc, err := sessions.Writer(ctx, c.Fiber(), db)
+	if err != nil && !errors.Is(err, sessions.ErrForgeable) {
+		return nil, unread("session", err)
+	}
+	if sc != nil {
+		if user, err := serving(ctx, db, app, sc.Owner, sc.Name); err != nil || user != nil {
+			return user, err
 		}
 	}
-	p := authz.Optional(c, db)
-	if p == nil || p.User == "" {
-		return nil // anonymous, unverifiable, or a machine token with no identity
+	p, err := authz.Optional(c, db)
+	if err != nil || p == nil || p.User == "" {
+		return nil, err // unchecked; or anonymous, unverifiable, or a machine with no identity
 	}
-	user, err := store.GetUserByName(ctx, db, p.Org, p.User)
-	if err != nil || !oidc.SessionServesApp(ctx, db, app, user) {
-		return nil
+	return serving(ctx, db, app, p.Org, p.User)
+}
+
+// serving is the account owner/name when its session serves app, nil when it
+// does not, and an error when the store could not say.
+func serving(ctx context.Context, db orm.DB, app *schema.Application, owner, name string) (*schema.User, error) {
+	user, err := store.GetUserByName(ctx, db, owner, name)
+	if err != nil {
+		return nil, unread("account", err)
 	}
-	return user
+	ok, err := oidc.SessionServes(ctx, db, app, user)
+	if err != nil {
+		return nil, unread("registration", err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	return user, nil
+}
+
+// unread is the error of a read the store did not answer, or nil for an answer
+// that there is no such row.
+func unread(read string, err error) error {
+	if err = oidc.Unanswered(read, err); oidc.IsUnanswered(err) {
+		return err
+	}
+	return nil
 }
 
 // adoptProofQuery adopts OAuth2 / OIDC authorize parameters from the query string

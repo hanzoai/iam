@@ -51,20 +51,26 @@ func WalletOrigin(host string, app *schema.Application, origin string) (domain, 
 // SessionServesApp reports whether user (resolved from a verified same-site
 // session or bearer) may attach a wallet through app.
 func SessionServesApp(ctx context.Context, db orm.DB, app *schema.Application, user *schema.User) bool {
+	ok, err := SessionServes(ctx, db, app, user)
+	return err == nil && ok
+}
+
+// SessionServes is SessionServesApp that also reports a registration it could
+// not read.
+func SessionServes(ctx context.Context, db orm.DB, app *schema.Application, user *schema.User) (bool, error) {
 	if user == nil || user.IsForbidden || user.IsDeleted {
-		return false
+		return false, nil
 	}
 	if app == nil {
-		return !policy.IsReservedOrg(user.Owner)
+		return !policy.IsReservedOrg(user.Owner), nil
 	}
 	if policy.IsReservedOrg(user.Owner) {
-		return user.Owner == app.Organization
+		return user.Owner == app.Organization, nil
 	}
 	if user.Owner == app.Organization || app.ServesAnyOrg() {
-		return true
+		return true, nil
 	}
-	ok, err := store.RegisteredIn(ctx, db, app.Organization, user)
-	return err == nil && ok
+	return store.RegisteredIn(ctx, db, app.Organization, user)
 }
 
 // parseExactOrigin parses raw iff it is already a canonical serialized http or
