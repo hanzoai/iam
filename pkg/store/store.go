@@ -219,7 +219,7 @@ func GetUserByName(ctx context.Context, db orm.DB, owner, name string) (*schema.
 			continue
 		}
 		if match != nil {
-			return nil, fmt.Errorf("store: %q and %q in organization %q both fold to %q — ambiguous username", match.Name, cand.Name, owner, folded)
+			return nil, fmt.Errorf("%w: %q and %q in organization %q both fold to %q", ErrAmbiguous, match.Name, cand.Name, owner, folded)
 		}
 		match = cand
 	}
@@ -252,7 +252,7 @@ func GetUserById(ctx context.Context, db orm.DB, id string) (*schema.User, error
 	case 1:
 		return us[0], nil
 	default:
-		return nil, fmt.Errorf("store: %d users share id %q — ambiguous subject", len(us), id)
+		return nil, fmt.Errorf("%w: %d users share id %q", ErrAmbiguous, len(us), id)
 	}
 }
 
@@ -303,6 +303,10 @@ func GetUserBySubject(ctx context.Context, db orm.DB, sub string) (*schema.User,
 	}
 	return GetUserById(ctx, db, sub)
 }
+
+// ErrAmbiguous is a lookup that found two rows where it wants one. The store
+// answered, and the answer names nobody.
+var ErrAmbiguous = errors.New("store: ambiguous")
 
 // ErrEmailAmbiguous reports that an email address identifies more than one
 // account in an org, so it identifies nobody. Returned instead of a user, on

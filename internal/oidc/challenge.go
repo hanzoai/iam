@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -128,7 +129,7 @@ func PeekChallenge(ctx context.Context, db orm.DB, id, kind string, now time.Tim
 	}
 	c, err := orm.Get[schema.LoginChallenge](db, challengeOwner+"/"+id)
 	if err != nil {
-		return nil, ErrChallenge
+		return nil, fmt.Errorf("%w: %w", ErrChallenge, Unanswered("challenge", err))
 	}
 	if c.Used || c.Kind != kind || now.Unix() > c.ExpireIn {
 		return nil, ErrChallenge
@@ -325,7 +326,10 @@ func ResolveEnrollChallenge(c *zip.Ctx, db orm.DB) (*schema.User, *schema.LoginC
 		return nil, nil, ErrChallenge
 	}
 	u, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil || u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrChallenge, Unanswered("subject", err))
+	}
+	if u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
 		return nil, nil, ErrChallenge
 	}
 	return u, ch, nil

@@ -33,6 +33,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -134,6 +135,14 @@ type holder struct {
 	KeyOrg string `json:"keyOrg,omitempty"`
 }
 
+// unavailable answers a key the store could not be asked about. A 5xx is no
+// answer to the caller, so it remembers nothing about the key.
+func unavailable(c *zip.Ctx) error {
+	const msg = "the key could not be checked; try again"
+	c.SetHeader("Retry-After", oidc.RetryAfter)
+	return c.JSON(503, httpx.Response{Status: "error", Msg: msg, Code: "temporarily_unavailable"})
+}
+
 // who answers which account a SECRET key belongs to — what a gateway of yours calls
 // to attribute and bill a request that arrived carrying an sk-.
 //
@@ -161,6 +170,9 @@ func who(db orm.DB) zip.Handler {
 		if errors.Is(err, orm.ErrNotFound) {
 			return httpx.ErrCode(c, "the entity does not exist", string(store.Reason(err)))
 		}
+		if oidc.IsUnanswered(oidc.Unanswered("key", err)) {
+			return unavailable(c)
+		}
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
@@ -172,6 +184,9 @@ func who(db orm.DB) zip.Handler {
 			h, err = store.HolderIn(ctx, db, h, sel)
 			if errors.Is(err, orm.ErrNotFound) {
 				return httpx.ErrCode(c, "the entity does not exist", string(store.Reason(err)))
+			}
+			if oidc.IsUnanswered(oidc.Unanswered("key", err)) {
+				return unavailable(c)
 			}
 			if err != nil {
 				return httpx.Err(c, err.Error())

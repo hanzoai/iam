@@ -1,0 +1,90 @@
+// Copyright 2026 Hanzo AI, Inc.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Package faultdb is a store that does not answer chosen reads, for tests.
+package faultdb
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"hanzo.ai/orm"
+)
+
+// DB passes everything to the store it wraps, except the reads Fail chose.
+type DB struct {
+	orm.DB
+
+	mu     sync.Mutex
+	kind   string
+	value  string
+	spare  int
+	err    error
+	failed int
+}
+
+// Fail makes every read of a kind return err: all of them when value is empty,
+// else those filtering on value. spare reads are answered first. A nil err heals
+// the store.
+func (d *DB) Fail(kind, value string, spare int, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.kind, d.value, d.spare, d.err, d.failed = kind, value, spare, err, 0
+}
+
+// Failed is how many reads have been refused since the last Fail.
+func (d *DB) Failed() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.failed
+}
+
+func (d *DB) Query(kind string) orm.Query {
+	return query{Query: d.DB.Query(kind), db: d, kind: kind}
+}
+
+func (d *DB) refusal(kind, filters string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err == nil || !strings.Contains(kind, d.kind) || !strings.Contains(filters, d.value) {
+		return nil
+	}
+	if d.spare > 0 {
+		d.spare--
+		return nil
+	}
+	d.failed++
+	return d.err
+}
+
+type query struct {
+	orm.Query
+	db            *DB
+	kind, filters string
+}
+
+func (q query) with(next orm.Query) query { q.Query = next; return q }
+
+func (q query) Filter(f string, v any) orm.Query {
+	q.filters += fmt.Sprintf(" %v", v)
+	return q.with(q.Query.Filter(f, v))
+}
+func (q query) Order(f string) orm.Query { return q.with(q.Query.Order(f)) }
+func (q query) Limit(n int) orm.Query    { return q.with(q.Query.Limit(n)) }
+func (q query) Offset(n int) orm.Query   { return q.with(q.Query.Offset(n)) }
+
+func (q query) GetAll(ctx context.Context, dst any) ([]orm.Key, error) {
+	if err := q.db.refusal(q.kind, q.filters); err != nil {
+		return nil, err
+	}
+	return q.Query.GetAll(ctx, dst)
+}
+
+func (q query) First(dst any) (orm.Key, bool, error) {
+	if err := q.db.refusal(q.kind, q.filters); err != nil {
+		return nil, false, err
+	}
+	return q.Query.First(dst)
+}

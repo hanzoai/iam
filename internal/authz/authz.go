@@ -12,7 +12,8 @@
 //     walk and the Guard never runs on it — public vs gated is structural (which
 //     group a route is on), not an allow-list. Every request the Guard wraps must
 //     carry a verified bearer; the resolved Principal is attached to the request
-//     context for the authorization decision and audit. Fails closed (401).
+//     context for the authorization decision and audit. Fails closed: 401 for a
+//     credential that is not good, 503 when the store could not be asked.
 //
 //   - AUTHORIZATION — the Authorize hook, installed ONCE via app.Authorize. It
 //     runs at the framework's op-invoke seam, on the DECODED typed input the
@@ -518,6 +519,17 @@ func refuse(c *zip.Ctx, status int, msg string) error {
 	return zip.ErrForbidden(msg)
 }
 
+// unavailable answers a request whose credential could not be checked because the
+// store did not answer: nothing is admitted and nothing is called invalid.
+func unavailable(c *zip.Ctx) error {
+	const code, msg = "temporarily_unavailable", "the sign-in could not be checked; try again"
+	c.SetHeader("Retry-After", oidc.RetryAfter)
+	if legacyVerb(c.Path()) {
+		return c.JSON(http.StatusServiceUnavailable, httpx.Response{Status: "error", Msg: msg, Code: code})
+	}
+	return &zip.HTTPError{Status: http.StatusServiceUnavailable, Code: code, Msg: msg}
+}
+
 // verbs are the prefixes of the addresses that still carry the verb in the path
 // (get-account, delete-membership) and answer in the {status,msg} envelope. The
 // resource surface is noun-shaped (/v1/iam/users, /v1/iam/organizations), so the
@@ -577,13 +589,20 @@ func Guard(db orm.DB) zip.Handler {
 			return c.Continue()
 		}
 		p, actor, err := resolve(c, db)
+		if oidc.IsUnanswered(err) {
+			return unavailable(c)
+		}
 		if err != nil && !errors.Is(err, errImpersonated) {
 			// A tightly scoped, short-lived KindEnroll challenge permits ONLY
 			// calling the MFA setup initiate/enable endpoints for the challenge's
 			// own subject (no admin/sudo/cross-tenant authority, never any other
 			// route). It flows through the single principal.Bind site below.
 			if isMfaEnrollRoute(c.Method(), c.Path()) {
-				if eu, ch, eerr := oidc.ResolveEnrollChallenge(c, db); eerr == nil && eu != nil && ch != nil {
+				eu, ch, eerr := oidc.ResolveEnrollChallenge(c, db)
+				if oidc.IsUnanswered(eerr) {
+					return unavailable(c)
+				}
+				if eerr == nil && eu != nil && ch != nil {
 					p, actor, err = &principal.Principal{Org: eu.Owner, User: eu.Name}, "", nil
 					c.SetContext(oidc.WithEnrollChallenge(c.Context(), ch))
 				}
@@ -865,7 +884,9 @@ func stringField(v reflect.Value, name string) string {
 // phase grants machine identities explicit scope. This closes the phantom-admin subject: a token for
 // "admin/<nobody>" resolves to no authority, not SuperAdmin.
 func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
-	if p, ok := app(c, db); ok {
+	if p, ok, err := app(c, db); err != nil {
+		return nil, "", err
+	} else if ok {
 		return p, "", nil
 	}
 	bearer := httpx.Bearer(c)
@@ -884,7 +905,9 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 	// It lives only while its operator may still impersonate, and actor names them.
 	actor := ""
 	if claims.Imp {
-		if actor, err = oidc.Operator(ctx, db, claims); err != nil {
+		if actor, err = oidc.Operator(ctx, db, claims); oidc.IsUnanswered(err) {
+			return nil, "", err
+		} else if err != nil {
 			return nil, "", errRevoked
 		}
 	}
@@ -896,7 +919,7 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 	// the tenant's authority, not the claim's (the org-confusion defense).
 	u, err := store.GetUserBySubject(ctx, db, claims.Subject)
 	if err != nil {
-		return nil, "", err // fail closed: cannot establish the principal
+		return nil, "", oidc.Unanswered("subject", err) // fail closed: cannot establish the principal
 	}
 	if u != nil {
 		if u.IsForbidden || u.IsDeleted {
@@ -940,7 +963,11 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 		return nil, "", errNoSubject
 	}
 	if name != "" {
-		if a, err := store.GetApplicationByName(ctx, db, owner, name); err == nil && a != nil {
+		a, err := store.GetApplicationByName(ctx, db, owner, name)
+		if err != nil {
+			return nil, "", oidc.Unanswered("application", err)
+		}
+		if a != nil {
 			return appPrincipal(a), "", nil
 		}
 	}
@@ -958,6 +985,7 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 // and never widens one. The read is one indexed query on the user key.
 func membershipRoles(ctx context.Context, db orm.DB, user string) map[string]policy.Role {
 	rows, err := store.MembershipsByUser(ctx, db, user)
+	_ = oidc.Unanswered("memberships", err) // logged; the set stays empty
 	if err != nil || len(rows) == 0 {
 		return nil
 	}
@@ -986,20 +1014,21 @@ func membershipRoles(ctx context.Context, db orm.DB, user string) map[string]pol
 // nothing and is refused here rather than downstream), an application with no
 // registered secret, an empty presented secret (a public client must never
 // authenticate as an app), or a mismatch all report false — the caller then finds
-// no bearer either and answers 401. The comparison is constant-time.
-func app(c *zip.Ctx, db orm.DB) (*principal.Principal, bool) {
+// no bearer either and answers 401. A store that did not answer is an error, not
+// an unknown client. The comparison is constant-time.
+func app(c *zip.Ctx, db orm.DB) (*principal.Principal, bool, error) {
 	id, secret, ok := httpx.Basic(c)
 	if !ok || id == "" || secret == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	a, err := store.GetApplicationByClientId(c.Context(), db, id)
-	if err != nil || a == nil || a.Name == "" || a.ClientSecret == "" {
-		return nil, false
+	if err != nil {
+		return nil, false, oidc.Unanswered("client", err)
 	}
-	if !a.Proves(secret) {
-		return nil, false
+	if a == nil || a.Name == "" || a.ClientSecret == "" || !a.Proves(secret) {
+		return nil, false, nil
 	}
-	return appPrincipal(a), true
+	return appPrincipal(a), true, nil
 }
 
 // appPrincipal is the ONE shape a confidential client's authority takes, so the

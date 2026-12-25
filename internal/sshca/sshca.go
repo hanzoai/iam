@@ -168,6 +168,13 @@ func (h *Handler) IssueCertificate(c *zip.Ctx) error {
 
 	ctx := c.Context()
 	claims, err := oidc.VerifyToken(ctx, h.db, bearer)
+	if oidc.IsUnanswered(err) {
+		const msg = "the token could not be checked; try again"
+		c.SetHeader("Retry-After", oidc.RetryAfter)
+		return c.JSON(http.StatusServiceUnavailable, map[string]any{
+			"status": "error", "code": "temporarily_unavailable", "error": msg, "msg": msg,
+		})
+	}
 	if err != nil {
 		return writeJSONError(c, http.StatusUnauthorized, "invalid bearer token")
 	}

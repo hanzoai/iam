@@ -371,7 +371,7 @@ func Operator(ctx context.Context, db orm.DB, claims *Claims) (string, error) {
 	actor := actorKey(claims.Act)
 	op, err := userAt(ctx, db, actor)
 	if err != nil {
-		return "", err
+		return "", Unanswered("operator", err)
 	}
 	if _, why := operates(op); why != "" {
 		return "", ErrImpersonation

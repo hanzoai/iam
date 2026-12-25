@@ -43,11 +43,16 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		// A tenant's own relying party calls this with a token under its organization's
 		// issuer; the platform-authority paths verify the platform's alone.
 		claims, err := verifyIssuedBearer(ctx, db, bearer)
+		if IsUnanswered(err) {
+			return unanswered(c)
+		}
 		if err != nil {
 			return userinfoUnauthorized(c, "the access token is invalid")
 		}
 		if claims.Imp {
-			if _, err := Operator(ctx, db, claims); err != nil {
+			if _, err := Operator(ctx, db, claims); IsUnanswered(err) {
+				return unanswered(c)
+			} else if err != nil {
 				return userinfoUnauthorized(c, "the impersonation has ended")
 			}
 		}
@@ -200,6 +205,12 @@ func putIf(m map[string]any, key, v string) {
 	if v != "" {
 		m[key] = v
 	}
+}
+
+// unanswered answers a bearer the store could not be asked about.
+func unanswered(c *zip.Ctx) error {
+	c.SetHeader("Retry-After", RetryAfter)
+	return tokenError(c, 503, "temporarily_unavailable", "token store unavailable")
 }
 
 // userinfoUnauthorized answers an invalid/absent bearer with the OIDC 401 shape

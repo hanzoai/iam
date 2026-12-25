@@ -6,7 +6,6 @@ package oidc
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/golang-jwt/jwt/v5"
 	"hanzo.ai/orm"
@@ -51,11 +50,6 @@ var errNotBearer = errors.New("verify: not an access token")
 // and IAM resolves authority from the row, so it would be their SuperAdmin too.
 var errConfined = errors.New("verify: a confined token is not a bearer here")
 
-// errStoreUnavailable marks a database/store failure while resolving a signing
-// key during token verification, so callers like introspection can return 503
-// instead of misreporting a valid token as inactive/revoked.
-var errStoreUnavailable = errors.New("verify: signing key store unavailable")
-
 // verifyBearer is the verification of a credential presented to act: verifyToken,
 // then the token must be an access token (tokenType "access-token"), name an
 // audience, carry an issuer this IAM mints under or accepts (IAM_ACCEPTED_ISSUERS), and not be confined. It is the
@@ -88,7 +82,7 @@ func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p C
 	if claims.Type != schema.Program {
 		u, err := store.GetUserBySubject(ctx, db, claims.Subject)
 		if err != nil {
-			return nil, err
+			return nil, Unanswered("subject", err)
 		}
 		var iat int64
 		if claims.IssuedAt != nil {
@@ -150,7 +144,7 @@ func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p Cry
 		// signed by a tenant-created cert with a colliding name never verifies.
 		cert, err := store.GetSigningCert(ctx, db, kid)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errStoreUnavailable, err)
+			return nil, Unanswered("signing key", err)
 		}
 		if cert == nil {
 			return nil, errors.New("verify: unknown signing key")

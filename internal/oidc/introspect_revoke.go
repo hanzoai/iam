@@ -5,7 +5,6 @@ package oidc
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 
@@ -77,12 +76,6 @@ func client(ctx context.Context, db orm.DB, c *zip.Ctx) (app *schema.Application
 		return nil, false, false, nil
 	}
 	return app, true, true, nil
-}
-
-// isStoreNotFound reports whether err represents a missing row rather than a
-// genuine database/context failure.
-func isStoreNotFound(err error) bool {
-	return errors.Is(err, orm.ErrNotFound) || errors.Is(err, sql.ErrNoRows)
 }
 
 // introspectHandler answers whether an access token is still good, and what it
