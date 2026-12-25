@@ -82,6 +82,9 @@ type signupForm struct {
 	AUP   string `json:"aup"`
 }
 
+// errSeatGone is an invitation whose last seat went to another request.
+var errSeatGone = errors.New("signup: the invitation admits no more")
+
 // signupHandler creates an account from the sign-up form and applies the
 // application's own sign-up rules — whether self-service registration is open at
 // all, and which fields it requires.
@@ -309,102 +312,118 @@ func signupHandler(db orm.DB) zip.Handler {
 		// the one choosing this password. It is spent last, after every refusal that is
 		// about the request, so a person who mistyped their password does not also lose
 		// the code; a wrong code counts against the code like any other guess.
-		ok, err := otp.Prove(ctx, db, app.Organization, email, f.Code, nowFunc())
-		if err != nil {
+		//
+		// The code, the seat, the account and the org founded for it are one write:
+		// whichever part fails, none of it is made, and the code and the seat serve
+		// again. A wrong code is committed, so that it counts.
+		var created *schema.User
+		var wrong bool
+		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+			created, wrong = nil, false
+			ok, err := otp.Prove(ctx, tx, app.Organization, email, f.Code, nowFunc())
+			if err != nil || !ok {
+				wrong = err == nil
+				return err
+			}
+
+			// The invitation's seat is spent after the address code, so a mistyped code
+			// costs the org no seat, and before the account exists, so a seat is never
+			// taken twice by two signups racing for the last one.
+			if invite != nil {
+				spent, err := redeem(ctx, tx, invite, app, &f)
+				if err != nil {
+					return err
+				}
+				if !spent {
+					return errSeatGone
+				}
+			}
+
+			// Create through the ONE canonical user path (users.Create): argon2id-hash the
+			// password once, persist, return the REDACTED row (no plaintext, no digest ever
+			// stored or returned). PasswordType is stamped "argon2id" — exactly what
+			// internal/cred verifies for a new iam row.
+			made, err := users.New(tx).Create(ctx, &users.CreateInput{
+				// The class and the registering application are stated here, beside the
+				// create, rather than inside the user body — a signup makes a PERSON through
+				// THIS application, and only this code may say so.
+				Type:          "normal-user",
+				Application:   app.Name,
+				EmailVerified: true,
+				// An invitation that carries admin, written by someone allowed to grant
+				// it (invitations.role), makes its redeemer the org's admin.
+				Admin: invite != nil && invite.Role == store.RoleAdmin,
+				User: schema.User{
+					Owner:          f.Organization,
+					Name:           f.Username,
+					DisplayName:    displayName(f),
+					FirstName:      f.FirstName,
+					LastName:       f.LastName,
+					Email:          email,
+					Phone:          store.NormalizePhone(f.Phone),
+					CountryCode:    f.CountryCode,
+					Affiliation:    f.Affiliation,
+					Avatar:         org.DefaultAvatar,
+					RegisterType:   "Application Signup",
+					RegisterSource: f.Organization + "/" + app.Name,
+					Invitation:     invitationName(invite),
+				},
+				Password: f.Password,
+				// The answer the screen collected, recorded WITH the account. A new
+				// user therefore starts with an explicit answer instead of silence, and
+				// silence — for any account created by a path that does not ask — still
+				// reads as refusal. It rides the typed seam rather than a properties
+				// blob assembled here, because that blob is exactly what Create drops:
+				// this is the one caller entitled to state an answer, and being
+				// in-process is what distinguishes it from a request that claims to be.
+				Consent: &consent,
+				Terms:   accepted,
+			})
+			if err != nil {
+				return err
+			}
+			created = made
+
+			// The account is REGISTERED in the application's org — that is what every
+			// check above just decided — and at a founding application it WORKS in an org
+			// of its own, which this founds and moves it into.
+			//
+			// The two are different things. The application's org is where a username is
+			// unique and where the sign-in screen looks; the tenant is what holds
+			// credentials, connections and spend. An application open to strangers must
+			// keep them apart, or everyone it registers is a member of whichever tenant
+			// that application happens to belong to.
+			//
+			// Signup still does not mint an org the CALLER names — the refusal above is
+			// untouched, and it is what stopped an unauthenticated POST adding a row to
+			// the tenant registry. This slug is DERIVED, from an account this request has
+			// just created, so nothing about it is the caller's to choose.
+			//
+			// It is the same converge onboarding drives, not a second one: org + founder
+			// moved in as its admin + its owner membership + the org's metered credential,
+			// idempotent and resumable. So a person who signs up and a person who onboards
+			// arrive in the same state, and there is one place where founding an org is
+			// written down.
+			//
+			// An invited account founds nothing: it joins the org whose admin asked it to.
+			if invite == nil && app.OrgChoiceMode == orgChoiceCreate {
+				org, err := found(ctx, tx, created)
+				if err != nil {
+					return err
+				}
+				// The move re-keyed the row, so the response must name where the account
+				// actually is. Returning the pre-move owner tells the client to address an
+				// identity that no longer exists.
+				created.Owner = org
+			}
+			return nil
+		}); errors.Is(err, errSeatGone) {
+			return httpx.Err(c, "the user is not permitted to sign up to this application")
+		} else if err != nil {
 			return httpx.Refuse(c, err)
 		}
-		if !ok {
+		if wrong {
 			return httpx.Err(c, "the code is incorrect or has expired")
-		}
-
-		// The invitation's seat is spent after the address code, so a mistyped code
-		// costs the org no seat, and before the account exists, so a seat is never
-		// taken twice by two signups racing for the last one.
-		if invite != nil {
-			spent, err := redeem(ctx, db, invite, app, &f)
-			if err != nil {
-				return httpx.Refuse(c, err)
-			}
-			if !spent {
-				return httpx.Err(c, "the user is not permitted to sign up to this application")
-			}
-		}
-
-		// Create through the ONE canonical user path (users.Create): argon2id-hash the
-		// password once, persist, return the REDACTED row (no plaintext, no digest ever
-		// stored or returned). PasswordType is stamped "argon2id" — exactly what
-		// internal/cred verifies for a new iam row.
-		created, err := users.New(db).Create(ctx, &users.CreateInput{
-			// The class and the registering application are stated here, beside the
-			// create, rather than inside the user body — a signup makes a PERSON through
-			// THIS application, and only this code may say so.
-			Type:          "normal-user",
-			Application:   app.Name,
-			EmailVerified: true,
-			// An invitation that carries admin, written by someone allowed to grant
-			// it (invitations.role), makes its redeemer the org's admin.
-			Admin: invite != nil && invite.Role == store.RoleAdmin,
-			User: schema.User{
-				Owner:          f.Organization,
-				Name:           f.Username,
-				DisplayName:    displayName(f),
-				FirstName:      f.FirstName,
-				LastName:       f.LastName,
-				Email:          email,
-				Phone:          store.NormalizePhone(f.Phone),
-				CountryCode:    f.CountryCode,
-				Affiliation:    f.Affiliation,
-				Avatar:         org.DefaultAvatar,
-				RegisterType:   "Application Signup",
-				RegisterSource: f.Organization + "/" + app.Name,
-				Invitation:     invitationName(invite),
-			},
-			Password: f.Password,
-			// The answer the screen collected, recorded WITH the account. A new
-			// user therefore starts with an explicit answer instead of silence, and
-			// silence — for any account created by a path that does not ask — still
-			// reads as refusal. It rides the typed seam rather than a properties
-			// blob assembled here, because that blob is exactly what Create drops:
-			// this is the one caller entitled to state an answer, and being
-			// in-process is what distinguishes it from a request that claims to be.
-			Consent: &consent,
-			Terms:   accepted,
-		})
-		if err != nil {
-			return httpx.Refuse(c, err)
-		}
-
-		// The account is REGISTERED in the application's org — that is what every
-		// check above just decided — and at a founding application it WORKS in an org
-		// of its own, which this founds and moves it into.
-		//
-		// The two are different things. The application's org is where a username is
-		// unique and where the sign-in screen looks; the tenant is what holds
-		// credentials, connections and spend. An application open to strangers must
-		// keep them apart, or everyone it registers is a member of whichever tenant
-		// that application happens to belong to.
-		//
-		// Signup still does not mint an org the CALLER names — the refusal above is
-		// untouched, and it is what stopped an unauthenticated POST adding a row to
-		// the tenant registry. This slug is DERIVED, from an account this request has
-		// just created, so nothing about it is the caller's to choose.
-		//
-		// It is the same converge onboarding drives, not a second one: org + founder
-		// moved in as its admin + its owner membership + the org's metered credential,
-		// idempotent and resumable. So a person who signs up and a person who onboards
-		// arrive in the same state, and there is one place where founding an org is
-		// written down.
-		//
-		// An invited account founds nothing: it joins the org whose admin asked it to.
-		if invite == nil && app.OrgChoiceMode == orgChoiceCreate {
-			org, err := charter(ctx, db, created)
-			if err != nil {
-				return httpx.Refuse(c, err)
-			}
-			// The move re-keyed the row, so the response must name where the account
-			// actually is. Returning the pre-move owner tells the client to address an
-			// identity that no longer exists.
-			created.Owner = org
 		}
 		return httpx.Ok(c, created)
 	}

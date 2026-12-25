@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 
@@ -103,20 +104,25 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 		return httpx.Err(c, "an account already holds this address; sign in instead")
 	}
 
-	ok, err := otp.Prove(ctx, db, app.Organization, f.Username, f.Code, now)
-	if err != nil {
-		return httpx.Refuse(c, err)
-	}
-	if !ok {
-		return httpx.Err(c, errCodeRefused)
-	}
-
-	created, err := createWithCode(ctx, db, app, f.Username, &schema.Terms{
-		Terms:  f.Terms,
-		AUP:    f.AUP,
-		Time:   now.UTC().Format("2006-01-02T15:04:05Z07:00"),
-		Method: methodEmailCode,
-		IP:     httpx.ClientIP(c),
+	// The code, the account and its org are one write: a failure leaves the code to
+	// be used again. A wrong code is committed, so that it counts.
+	var created *schema.User
+	var wrong bool
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		created, wrong = nil, false
+		ok, err := otp.Prove(ctx, tx, app.Organization, f.Username, f.Code, now)
+		if err != nil || !ok {
+			wrong = err == nil
+			return err
+		}
+		created, err = createWithCode(ctx, tx, app, f.Username, &schema.Terms{
+			Terms:  f.Terms,
+			AUP:    f.AUP,
+			Time:   now.UTC().Format("2006-01-02T15:04:05Z07:00"),
+			Method: methodEmailCode,
+			IP:     httpx.ClientIP(c),
+		})
+		return err
 	})
 	if err != nil {
 		var ze *zip.HTTPError
@@ -124,6 +130,14 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 			return httpx.Err(c, "an account already holds this address; sign in instead")
 		}
 		return httpx.Refuse(c, err)
+	}
+	if wrong {
+		return httpx.Err(c, errCodeRefused)
+	}
+	// Read again: the row is bound to the transaction that made it.
+	if created, err = store.GetUserByName(ctx, db, created.Owner, created.Name); err != nil || created == nil {
+		slog.Error("iam: the account just made was not read", "err", err)
+		return httpx.Err(c, "your account is ready; sign in")
 	}
 	return afterFirstFactor(c, db, created, f, factor.Email)
 }

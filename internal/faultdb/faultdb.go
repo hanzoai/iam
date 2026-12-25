@@ -55,6 +55,24 @@ func (d *DB) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
 // A transaction opened inside one is the same transaction, refused by the same rule.
 func (t inTx) RunInTransaction(_ context.Context, fn func(orm.DB) error) error { return fn(t) }
 
+func (t inTx) RunInTransactionWith(_ context.Context, _ *orm.TxOptions, fn func(orm.DB) error) error {
+	return fn(t)
+}
+
+func (d *DB) CreateIfAbsent(ctx context.Context, key orm.Key, src any) (bool, error) {
+	if err := d.refused(key); err != nil {
+		return false, err
+	}
+	return d.DB.CreateIfAbsent(ctx, key, src)
+}
+
+func (t inTx) CreateIfAbsent(ctx context.Context, key orm.Key, src any) (bool, error) {
+	if err := t.of.refused(key); err != nil {
+		return false, err
+	}
+	return t.DB.CreateIfAbsent(ctx, key, src)
+}
+
 func (t inTx) Put(ctx context.Context, key orm.Key, src any) (orm.Key, error) {
 	if err := t.of.refused(key); err != nil {
 		return nil, err
