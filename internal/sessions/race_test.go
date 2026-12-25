@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
@@ -124,4 +125,32 @@ func ask(app *fiber.App) error {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// A row that cannot be decoded does not keep the person's other sessions alive.
+func TestABrokenSessionRowDoesNotStopAnEviction(t *testing.T) {
+	db := newDB(t)
+	for _, app := range []string{"a", "c"} {
+		if err := registerSID(db, "hanzo", "dave", app, "sid-"+app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := map[string]any{"owner": "hanzo", "name": "dave", "application": "b", "createdTime": 5}
+	if _, err := db.Put(context.Background(), db.NewKey("sessions", "hanzo/dave/b", 0, nil), &bad); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/", func(c fiber.Ctx) error { return RevokeOthers(c.Context(), c, db, "hanzo", "dave") })
+	if err := ask(app); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "c"} {
+		s, err := orm.Get[schema.Session](db, sessionID("hanzo", "dave", name))
+		if err != nil || len(s.SessionId) != 0 {
+			t.Errorf("%s: %v %v", name, s, err)
+		}
+	}
+	if _, err := orm.Get[schema.Session](db, sessionID("hanzo", "dave", "b")); !errors.Is(err, orm.ErrNotFound) {
+		t.Errorf("the broken row is still there: %v", err)
+	}
 }

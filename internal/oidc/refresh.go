@@ -190,17 +190,14 @@ func replayed(c *zip.Ctx, db orm.DB, family string) error {
 // revokeRefreshFamily deletes every token row in a rotation family, all or none
 // — the containment response when a rotated refresh token is replayed.
 func revokeRefreshFamily(ctx context.Context, db orm.DB, family string) error {
-	return db.RunInTransaction(ctx, func(tx orm.DB) error {
-		rows, err := store.ListTokensByRefreshFamily(ctx, tx, family)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			if err := store.DeleteToken(ctx, tx, r); err != nil {
-				return err
-			}
-		}
+	if family == "" {
 		return nil
+	}
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		rows := tx.Query("tokens").Filter("RefreshFamily=", family)
+		return store.Each(ctx, rows, func(key orm.Key, _ *schema.Token) error {
+			return tx.Delete(ctx, key)
+		})
 	})
 }
 

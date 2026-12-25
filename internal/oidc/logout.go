@@ -327,14 +327,15 @@ func revokeSiblings(ctx context.Context, db orm.DB, user, application string, ap
 	if app.Organization == "" {
 		return nil
 	}
-	rows, err := store.ListTokensByUser(ctx, db, user)
-	if err != nil {
-		return err
-	}
 	seen := map[string]bool{application: true}
-	for _, row := range rows {
+	rows := db.Query("tokens").Filter("User=", user)
+	return store.Each(ctx, rows, func(key orm.Key, row *schema.Token) error {
+		// A row that cannot be decoded names no application: it goes by its key.
+		if row == nil {
+			return db.Delete(ctx, key)
+		}
 		if isDelegatedGrant(row) || row.Application == "" || seen[row.Application] {
-			continue
+			return nil
 		}
 		seen[row.Application] = true
 		sibling, err := named(ctx, db, row.Application)
@@ -342,13 +343,10 @@ func revokeSiblings(ctx context.Context, db orm.DB, user, application string, ap
 			return err
 		}
 		if sibling == nil || sibling.Organization != app.Organization {
-			continue
+			return nil
 		}
-		if err := revokeGrant(ctx, db, user, row.Application); err != nil {
-			return err
-		}
-	}
-	return nil
+		return revokeGrant(ctx, db, user, row.Application)
+	})
 }
 
 // isDelegatedGrant reports whether row is an autonomous run-scoped delegated
@@ -403,32 +401,31 @@ func revokeShared(ctx context.Context, db orm.DB, user, application string, app 
 }
 
 // revokeGrant deletes every token row a user holds for one application, together
-// with the whole refresh-rotation family each belongs to. The family sweep is
-// what makes it a revocation rather than a gesture: a refresh chain rotates into
-// NEW rows, so deleting only the rows found by (user, app) can leave a rotated
-// descendant alive and mintable.
+// with the whole refresh-rotation family each belongs to, all or none. The family
+// sweep is what makes it a revocation rather than a gesture: a refresh chain
+// rotates into NEW rows, so deleting only the rows found by (user, app) can leave
+// a rotated descendant alive and mintable.
 //
-// A row already gone is revoked (store.DeleteToken treats it as success), so the
-// sweep is safe to repeat.
+// A row that cannot be decoded is deleted by its key. A row already gone is
+// revoked, so the sweep is safe to repeat.
 func revokeGrant(ctx context.Context, db orm.DB, user, application string) error {
-	rows, err := store.ListTokensByUserApp(ctx, db, user, application)
-	if err != nil {
-		return err
+	if user == "" || application == "" {
+		return nil
 	}
-	for _, row := range rows {
-		if isDelegatedGrant(row) {
-			continue
-		}
-		if row.RefreshFamily != "" {
-			if err := revokeRefreshFamily(ctx, db, row.RefreshFamily); err != nil {
-				return err
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		rows := tx.Query("tokens").Filter("User=", user).Filter("Application=", application)
+		return store.Each(ctx, rows, func(key orm.Key, row *schema.Token) error {
+			if row != nil {
+				if isDelegatedGrant(row) {
+					return nil
+				}
+				if err := revokeRefreshFamily(ctx, tx, row.RefreshFamily); err != nil {
+					return err
+				}
 			}
-		}
-		if err := store.DeleteToken(ctx, db, row); err != nil {
-			return err
-		}
-	}
-	return nil
+			return tx.Delete(ctx, key)
+		})
+	})
 }
 
 // appFromIDTokenHint resolves the application an id_token_hint was issued to, but

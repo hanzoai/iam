@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -273,4 +274,61 @@ func TestARevocationThatFailsIsNotAnsweredAsDone(t *testing.T) {
 	if status, out := refresh(t, app, "pub", second, nil); status != 400 {
 		t.Errorf("revoked and still good: %d %v", status, out)
 	}
+}
+
+// spoil writes a token row that cannot be decoded.
+func spoil(t *testing.T, db orm.DB, name string, fields map[string]any) orm.Key {
+	t.Helper()
+	fields["owner"], fields["name"], fields["expiresIn"] = "admin", name, "no number"
+	key := db.NewKey("tokens", "admin/"+name, 0, nil)
+	if _, err := db.Put(context.Background(), key, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// A row that cannot be decoded does not keep the rest of what it belongs to
+// alive: it is ended with them.
+func TestABrokenTokenRowDoesNotStopARevocation(t *testing.T) {
+	left := func(t *testing.T, db orm.DB, field, value string) int {
+		var docs []json.RawMessage
+		keys, err := db.Query("tokens").Filter(field, value).GetAll(context.Background(), &docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(keys)
+	}
+	t.Run("a replay", func(t *testing.T) {
+		app, db := newServer(t)
+		seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+		first := grantViaPKCE(t, app, "pub", "openid offline_access")["refresh_token"].(string)
+		refresh(t, app, "pub", first, nil)
+		row, err := orm.TypedQuery[schema.Token](db).Filter("User=", "hanzo/alice").First()
+		if err != nil {
+			t.Fatal(err)
+		}
+		spoil(t, db, "bad", map[string]any{"refreshFamily": row.RefreshFamily})
+		if n := left(t, db, "RefreshFamily=", row.RefreshFamily); n != 3 {
+			t.Fatalf("a family of %d", n)
+		}
+		if status, out := refresh(t, app, "pub", first, nil); status != 400 {
+			t.Fatalf("replay: %d %v", status, out)
+		}
+		if n := left(t, db, "RefreshFamily=", row.RefreshFamily); n != 0 {
+			t.Errorf("%d rows of the family left", n)
+		}
+	})
+	t.Run("a sign-out", func(t *testing.T) {
+		app, db := newServer(t)
+		seedApp(t, db, appOpts{clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+		grantViaPKCE(t, app, "conf", "openid offline_access")
+		spoil(t, db, "bad", map[string]any{"user": "hanzo/alice", "application": "conf"})
+		cookie := signIn(t, app, "conf")
+		logout(t, app, cookie, "", "everywhere=true")
+		if n := left(t, db, "User=", "hanzo/alice"); n != 0 {
+			t.Errorf("%d rows left", n)
+		}
+	})
 }
