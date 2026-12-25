@@ -114,7 +114,14 @@ func Since(c fiber.Ctx) int64 {
 	if at, ok := c.Locals(sinceKey).(int64); ok {
 		return at
 	}
-	return c.RequestCtx().Time().Unix()
+	// A transport that builds its own RequestCtx states no time. It counts as
+	// now, and the first answer stands for the request.
+	began := c.RequestCtx().Time()
+	if began.IsZero() {
+		began = time.Now()
+	}
+	c.Locals(sinceKey, began.Unix())
+	return began.Unix()
 }
 
 // SetSince states that this request finishes a proof given at `at`: a parked
