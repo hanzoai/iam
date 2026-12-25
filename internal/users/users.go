@@ -16,7 +16,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"hanzo.ai/iam/internal/httpx"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/principal"
 	"hanzo.ai/iam/pkg/schema"
