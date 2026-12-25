@@ -331,7 +331,7 @@ func TestAProviderSignInUnderWayEndsWithAReset(t *testing.T) {
 
 	gated, db := holding(rows)
 	state, cookie = signin(gated)
-	arrived, release := db.hold("oidc.grantRow", 1)
+	arrived, release := db.hold("oidc.federationMint", 1)
 	done := make(chan *http.Response, 1)
 	go func() { done <- callback(t, gated, state, "idp-code-2", cookie) }()
 	select {
@@ -352,5 +352,51 @@ func TestAProviderSignInUnderWayEndsWithAReset(t *testing.T) {
 	}
 	if s, n := held(); s != sessionsBefore || n != tokensBefore {
 		t.Errorf("sessions %d->%d, token rows %d->%d", sessionsBefore, s, tokensBefore, n)
+	}
+}
+
+// A link a provider sign-in was about to write is refused with it: no code, no
+// session and no link.
+func TestAProviderLinkUnderWayEndsWithAReset(t *testing.T) {
+	ctx := context.Background()
+	_, rows := newServer(t)
+	seedApp(t, rows, appOpts{clientID: "webapp", redirectURIs: []string{testRedirect}})
+	seedUser(t, rows, "alice", "alice@example.com", "pw")
+	u := userRow(t, rows, "alice")
+	u.EmailVerified = true
+	if err := u.UpdateCtx(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := newMockOIDC(t, fedGoogleCID)
+	seedOIDCProvider(t, rows, "webapp", m)
+	gated, db := holding(rows)
+	q, cookie := beginAuthorize(t, gated, "webapp", fedProvGoogle)
+	m.mu.Lock()
+	m.nonce = q.Get("nonce")
+	m.mu.Unlock()
+	arrived, release := db.hold("oidc.federationMint", 1)
+	done := make(chan *http.Response, 1)
+	go func() { done <- callback(t, gated, q.Get("state"), "idp-code", cookie) }()
+	select {
+	case <-arrived:
+	case resp := <-done:
+		t.Fatalf("not held: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if err := rows.RunInTransaction(ctx, func(tx orm.DB) error {
+		return store.Void(ctx, tx, "hanzo", "alice", "", users.Act(ctx, "hanzo", "password reset"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessions, tokens := aliceHolds(t, rows)
+	release()
+	resp := <-done
+	if loc := mustQuery(t, resp.Header.Get("Location")); loc.Get("code") != "" || loc.Get("error") != "access_denied" {
+		t.Errorf("%d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if s, n := aliceHolds(t, rows); s != sessions || n != tokens {
+		t.Errorf("sessions %d->%d, token rows %d->%d", sessions, s, tokens, n)
+	}
+	if after := userRow(t, rows, "alice"); after.Google != "" {
+		t.Errorf("the refused sign-in left the account linked to %q", after.Google)
 	}
 }

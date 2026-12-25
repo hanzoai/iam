@@ -294,6 +294,11 @@ func enable(db orm.DB) zip.Handler {
 			}
 		}
 		write := func(tx orm.DB) error {
+			// A factor is how the account signs in: none is added for a proof
+			// since voided.
+			if err := store.Hold(c.Context(), tx, owner+"/"+name, sessions.Since(c.Fiber())); err != nil {
+				return err
+			}
 			if enrollCh != nil {
 				// An enrollment stands on the factors the account held when it was issued:
 				// if those changed, its authority is over, and nothing is written.
@@ -318,10 +323,9 @@ func enable(db orm.DB) zip.Handler {
 			}
 			return oidc.MarkEnrollComplete(c.Context(), tx, enrollCh.Name, mfaType)
 		}
-		if enrollCh == nil && spend == nil {
-			err = write(db) // one write, and nothing to lose with it
-		} else {
-			err = db.RunInTransaction(c.Context(), write)
+		err = db.RunInTransaction(c.Context(), write)
+		if errors.Is(err, store.ErrVoided) {
+			return c.JSON(http.StatusUnauthorized, errResp("the account ended its sign-ins; sign in again"))
 		}
 		if errors.Is(err, errCodeGone) {
 			return c.JSON(200, errResp("the code is incorrect or has expired"))

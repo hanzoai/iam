@@ -329,6 +329,9 @@ func resume(c *zip.Ctx, db orm.DB, kind string) (*schema.User, wan.SessionData, 
 	if err != nil || user == nil {
 		return nil, s, nil, ErrChallenge
 	}
+	if ch.Proved > 0 {
+		sessions.SetSince(c.Fiber(), ch.Proved)
+	}
 	return user, s, ch.Offered, nil
 }
 
@@ -456,6 +459,9 @@ func registerFinish(db orm.DB) zip.Handler {
 			enrollID = offered[0]
 		}
 		err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+			if err := holdAccount(ctx, tx, user.Owner+"/"+user.Name, sessions.Since(c.Fiber())); err != nil {
+				return err
+			}
 			if enrollID == "" {
 				return write(ctx, tx, user, cred)
 			}
@@ -471,6 +477,9 @@ func registerFinish(db orm.DB) zip.Handler {
 			}
 			return MarkEnrollComplete(ctx, tx, enrollID, factor.WebAuthn)
 		})
+		if errors.Is(err, errVoided) {
+			return signedOut(c)
+		}
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}

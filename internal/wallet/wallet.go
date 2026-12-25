@@ -252,6 +252,7 @@ func check(db orm.DB, limit Cap) zip.Handler {
 		// burned challenge, so a challenge redeems only where it could be minted.
 		domain, _ := site(c, app)
 		in, err := verify(ctx, db, login{
+			Since:  sessions.Since(c.Fiber()),
 			Domain: domain,
 			Host:   trim(c.Host()),
 			Proof: wc.Proof{

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
+
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/oidc"
@@ -86,6 +87,9 @@ type login struct {
 	Host   string
 	Proof  wc.Proof
 	Method string // "signup" (default) | "login"
+	// Since is when this request began (sessions.Since): a session read then binds
+	// nothing to an account that voided it after (store.Hold).
+	Since int64
 
 	App *schema.Application
 	Org *schema.Organization
@@ -228,6 +232,11 @@ func resolve(ctx context.Context, db orm.DB, in login, address string, now time.
 
 	if user == nil {
 		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+			if in.Session != nil {
+				if err := store.Hold(ctx, tx, in.Session.Owner+"/"+in.Session.Name, in.Since); err != nil {
+					return err
+				}
+			}
 			// If a concurrent verify for the SAME wallet and application org just
 			// committed its link while we waited for the transaction lock, resolve
 			// idempotently to that identity instead of failing with errLinked or
@@ -421,6 +430,9 @@ func confirm(ctx context.Context, db orm.DB, in login, user *schema.User, now ti
 	}
 	var out *schema.User
 	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		if err := store.Hold(ctx, tx, user.Owner+"/"+user.Name, in.Since); err != nil {
+			return err
+		}
 		u, err := store.GetUserByName(ctx, tx, user.Owner, user.Name)
 		if err != nil || u == nil {
 			return errors.Join(err, errNoAccount)

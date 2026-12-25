@@ -478,7 +478,6 @@ func handoff(c *zip.Ctx, db orm.DB, st *schema.FederationState, prov *schema.Pro
 	}
 	h := *st
 	h.Name = id
-	h.CreatedTime = now.UTC().Format(time.RFC3339)
 	h.ExpireIn = now.Add(handoffTTL).Unix()
 	h.Used = false
 	// Every key is named, so the encoding is never empty and an empty Reply always
@@ -564,7 +563,7 @@ var errPKCERequired = errors.New("federation: PKCE is required for public client
 // and returns the RP redirect (redirect_uri?code&state). It is the ONE mint path
 // both the no-factor completion and the post-2FA resume reach, so a federated code
 // can never be minted two different ways. A link the sign-in resolved (p.Link) is
-// written here, first, so it is written only for a sign-in that completes.
+// written with the code, so it is written only for a sign-in that completes.
 func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema.User, p fedResumeParams, now time.Time) (string, error) {
 	ctx := c.Context()
 	// A public client must have carried a PKCE challenge, re-asserted at the mint so
@@ -572,22 +571,29 @@ func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema
 	if app.ClientSecret == "" && p.CodeChallenge == "" {
 		return "", errPKCERequired
 	}
-	if p.Link != nil {
-		if err := p.Link.write(ctx, db, user.Owner, user.Name, app.ClientId); err != nil {
-			return "", err
-		}
-	}
 	userID := user.Owner + "/" + user.Name
-	if err := RefuseUnconfirmed(ctx, db, userID); err != nil {
-		return "", err
-	}
 	codeRow, err := MintCode(app, userID, p.Scope, p.CodeChallenge, p.CodeChallengeMethod, p.Resource, now)
 	if err != nil {
 		return "", err
 	}
 	codeRow.RedirectUri = p.RedirectUri
 	codeRow.Nonce = p.AppNonce
-	if err := grantRow(ctx, db, codeRow, sessions.Since(c.Fiber())); err != nil {
+	// The link and the code are one write: refused, the account gets neither.
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		if err := holdAccount(ctx, tx, userID, sessions.Since(c.Fiber())); err != nil {
+			return err
+		}
+		if p.Link != nil {
+			if err := p.Link.write(ctx, tx, user.Owner, user.Name, app.ClientId); err != nil {
+				return err
+			}
+		}
+		if err := RefuseUnconfirmed(ctx, tx, userID); err != nil {
+			return err
+		}
+		return store.PersistToken(ctx, tx, codeRow)
+	})
+	if err != nil {
 		return "", err
 	}
 	// Someone just proved who they are to this IdP through another provider, so the
@@ -781,8 +787,22 @@ func fedAttachRedirect(c *zip.Ctx, db orm.DB, st *schema.FederationState, prov *
 		return fedErrorRedirect(c, st, "invalid_request", "provider has no local identity binding")
 	}
 	owner, name, _ := strings.Cut(st.Subject, "/")
-	switch err := attach(c.Context(), db, owner, name, binding, id.subject); {
+	// The person asked for this link when the transaction began: an account that
+	// ended its sign-ins since takes no new one.
+	asked, err := time.Parse(time.RFC3339, st.CreatedTime)
+	if err != nil {
+		return fedFault(c, st, "attach", err)
+	}
+	err = db.RunInTransaction(c.Context(), func(tx orm.DB) error {
+		if err := holdAccount(c.Context(), tx, st.Subject, asked.Unix()); err != nil {
+			return err
+		}
+		return attach(c.Context(), tx, owner, name, binding, id.subject)
+	})
+	switch {
 	case err == nil:
+	case errors.Is(err, errVoided):
+		return fedErrorRedirect(c, st, "access_denied", "the account ended its sign-ins; sign in again")
 	case errors.Is(err, errSubjectLinked):
 		return fedErrorRedirect(c, st, "access_denied", "that account is already connected to someone else")
 	default:

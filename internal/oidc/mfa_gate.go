@@ -899,7 +899,12 @@ func remember(c *zip.Ctx, db orm.DB, user *schema.User) error {
 	window := time.Duration(hours) * time.Hour
 	// Written with the SAME format `remembered` parses — a mismatch here is a
 	// permanent skip or a permanent challenge, silently.
-	_, err = updateUser(ctx, db, user.Owner, user.Name, func(_ orm.DB, fresh *schema.User) error {
+	// A remembered device skips the second factor, so an account that ended its
+	// sign-ins since the proof remembers none.
+	_, err = updateUser(ctx, db, user.Owner, user.Name, func(tx orm.DB, fresh *schema.User) error {
+		if err := holdAccount(ctx, tx, user.Owner+"/"+user.Name, sessions.Since(c.Fiber())); err != nil {
+			return err
+		}
 		fresh.MfaRememberDeadline = nowFunc().UTC().Add(window).Format(time.RFC3339)
 		fresh.MfaRememberDigest = digest
 		return nil

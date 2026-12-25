@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"time"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -145,6 +146,8 @@ func kept(u *schema.User, channel string) string {
 // code gets.
 func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 	return func(ctx context.Context, in *addressBody) (*httpx.Answer, error) {
+		// Taken before the caller is read (store.Hold).
+		since := time.Now().Unix()
 		owner, name, err := callerFrom(ctx, db, in.asker())
 		if err != nil {
 			return callerAnswer(err), nil
@@ -225,6 +228,10 @@ func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 
 		object, _ := json.Marshal(map[string]string{"field": channel, "client": app.ClientId})
 		saved, err := updateUser(ctx, db, user.Owner, user.Name, func(tx orm.DB, u *schema.User) error {
+			// An address signs a person in: none is added for a proof since voided.
+			if err := holdAccount(ctx, tx, user.Owner+"/"+user.Name, since); err != nil {
+				return err
+			}
 			// Re-read under the row lock: a concurrent add of another address must not
 			// be replaced by this one.
 			if current := kept(u, channel); current != "" && current != address {
@@ -250,6 +257,9 @@ func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 		})
 		if errors.Is(err, errAddressSet) {
 			return refuseSet(channel), nil
+		}
+		if errors.Is(err, errVoided) {
+			return httpx.Bad(401, "the account ended its sign-ins; sign in again", CodeLoginRequired), nil
 		}
 		if err != nil {
 			return httpx.Bad(400, "the address could not be added", ""), nil

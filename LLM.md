@@ -561,8 +561,10 @@ grant for a person locks the account row in the transaction that writes and
 refuses if the account `Voids(since)`: `since` is the start of the request that
 proved the person (`sessions.Since`, taken before the account was read), the
 `Proved` of a parked `LoginChallenge`, or `Issued` of the row redeemed.
-Introspection and userinfo only read and take no lock. `client_credentials`
-takes none. A request that changed a password answers after the second of the
+The same holds for whatever a sign-in leaves behind: a provider or wallet link
+(one write with its code), a passkey, a second factor, a remembered device, an
+added address. Introspection and userinfo only read and take no lock.
+`client_credentials` takes none. A request that changed a password answers after the second of the
 change (`store.PastVoid`), so what the person does next holds.
 
 **The servers' clocks are within 250 ms (`store.ClockSkew`).** `Epoch`, `since`

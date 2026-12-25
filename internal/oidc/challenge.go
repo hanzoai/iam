@@ -340,6 +340,10 @@ func ResolveEnrollChallenge(c *zip.Ctx, db orm.DB) (*schema.User, *schema.LoginC
 	if u == nil || u.IsForbidden || u.IsDeleted || u.Machine() {
 		return nil, nil, ErrChallenge
 	}
+	// What this request writes stands on the proof the challenge was filed for.
+	if ch.Proved > 0 {
+		sessions.SetSince(c.Fiber(), ch.Proved)
+	}
 	return u, ch, nil
 }
 
