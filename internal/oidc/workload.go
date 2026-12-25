@@ -732,7 +732,7 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 		if iss == "" || cfg.JWKS == "" {
 			return nil, fmt.Errorf("%s: entry %q states no jwks_uri", envClusters, iss)
 		}
-		client, err := reader(cfg.CA)
+		client, err := reader(iss, cfg.CA)
 		if err != nil {
 			return nil, fmt.Errorf("%s: entry %q: %w", envClusters, iss, err)
 		}
@@ -741,11 +741,22 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 	return set, nil
 }
 
+// keyExchange is the TLS 1.3 key exchange an issuer's key set is read over:
+// post-quantum only, except for githubIssuer, which serves no post-quantum group
+// and is offered X25519 beside the hybrid. The issuer decides it; nothing
+// configures it. crypto/tls ranks the hybrid above X25519 whatever the order here.
+func keyExchange(iss string) []tls.CurveID {
+	if iss == githubIssuer {
+		return []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
+	}
+	return []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768}
+}
+
 // baseTransport returns a cloned *http.Transport derived from http.DefaultTransport
 // when it is one, or a fresh transport with standard defaults when a host (such
 // as hanzoai/cloud's gzipFetchTransport) wraps http.DefaultTransport in a custom
 // http.RoundTripper.
-func baseTransport() *http.Transport {
+func baseTransport(curves []tls.CurveID) *http.Transport {
 	var tr *http.Transport
 	if def, ok := http.DefaultTransport.(*http.Transport); ok && def != nil {
 		tr = def.Clone()
@@ -766,7 +777,7 @@ func baseTransport() *http.Transport {
 	}
 	tr.TLSClientConfig.MinVersion = tls.VersionTLS13
 	tr.TLSClientConfig.MaxVersion = tls.VersionTLS13
-	tr.TLSClientConfig.CurvePreferences = []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768}
+	tr.TLSClientConfig.CurvePreferences = curves
 	tr.TLSClientConfig.CipherSuites = nil
 	return tr
 }
@@ -776,8 +787,9 @@ func baseTransport() *http.Transport {
 // root signs, so a client carrying only the system pool cannot read it at all.
 // An empty ca_file keeps the system pool, for an issuer published behind a
 // public CA.
-func reader(caFile string) (*http.Client, error) {
-	transport := baseTransport()
+func reader(iss, caFile string) (*http.Client, error) {
+	curves := keyExchange(iss)
+	transport := baseTransport(curves)
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {
@@ -791,7 +803,7 @@ func reader(caFile string) (*http.Client, error) {
 			RootCAs:          pool,
 			MinVersion:       tls.VersionTLS13,
 			MaxVersion:       tls.VersionTLS13,
-			CurvePreferences: []tls.CurveID{tls.MLKEM1024, tls.X25519MLKEM768},
+			CurvePreferences: curves,
 		}
 	}
 	return &http.Client{Transport: transport, Timeout: readTimeout}, nil
