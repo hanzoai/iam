@@ -467,12 +467,17 @@ func ForgetCredentials(ctx context.Context, db orm.DB, owner, name string) error
 	for _, k := range keys {
 		rows = append(rows, k)
 	}
-	tokens, err := orm.TypedQuery[schema.Token](db).Filter("User=", id).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+	if err := Each(ctx, db, func(q orm.DB) orm.Query {
+		return q.Query("tokens").Filter("User=", id)
+	}, func(tx orm.DB, page []Row[schema.Token]) error {
+		for _, row := range page {
+			if err := tx.Delete(ctx, row.Key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	for _, tk := range tokens {
-		rows = append(rows, tk)
 	}
 	for _, r := range rows {
 		if err := r.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {

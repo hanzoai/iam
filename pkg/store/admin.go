@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,23 +41,22 @@ func (a Act) Row(action string, object map[string]any) *schema.AuditLog {
 	}
 }
 
-// Void ends every credential the account owner/name holds, because it just lost
-// authority (demoted from org admin, or removed from an org). Three things, and
-// each closes a different door:
+// Void ends what the account owner/name is signed in with: it lost authority
+// (demoted from org admin, or removed from an org) or its password changed. keep
+// is the session id that stays, "" for none. Two writes, whatever number of
+// tokens the account holds:
 //
 //   - Epoch moves to now, so every token issued to the account at or before this
-//     second fails schema.User.Voids wherever a verifier reads the row — IAM's own
-//     bearer check, and any relying party that asks the row instead of trusting the
-//     signed claims for their whole lifetime (a first-party access token lives a
-//     week).
-//   - Its token rows go: every refresh grant, so nothing renews with the old
-//     claims, and every access token's row, so introspection answers inactive.
-//   - Its sign-in sessions go, so the browser holding one is asked to sign in again
-//     rather than silently minting a fresh token.
+//     second fails schema.User.Voids: IAM's bearer check, every grant that reads
+//     a token row (Voided), and any relying party that asks the account. The
+//     rows stay. A delegated run is exempt (Voided).
+//   - Its sign-in sessions end, all but keep, so a browser is asked to sign in
+//     again rather than silently minting a fresh token.
 //
-// The row and the ActionVoid audit row are written on db, so a caller passing its
-// transaction gets all of it or none. An account with no row holds nothing to void.
-func Void(ctx context.Context, db orm.DB, owner, name string, act Act) error {
+// API keys are not sign-ins and stay. The writes and the ActionVoid audit row are
+// made on db, so a caller passing its transaction gets all of it or none. An
+// account with no row holds nothing to void.
+func Void(ctx context.Context, db orm.DB, owner, name, keep string, act Act) error {
 	u, err := GetUserByName(ctx, db, owner, name)
 	if err != nil || u == nil {
 		return err
@@ -69,29 +69,83 @@ func Void(ctx context.Context, db orm.DB, owner, name string, act Act) error {
 	if err := fresh.UpdateCtx(ctx); err != nil {
 		return err
 	}
-	id := fresh.Owner + "/" + fresh.Name
-	tokens, err := orm.TypedQuery[schema.Token](db).Filter("User=", id).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
+	ended, err := EndSessions(ctx, db, fresh.Owner, fresh.Name, keep)
+	if err != nil {
 		return err
-	}
-	for _, t := range tokens {
-		if err := t.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {
-			return err
-		}
-	}
-	sessions, err := orm.TypedQuery[schema.Session](db).
-		Filter("Owner=", fresh.Owner).Filter("Name=", fresh.Name).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return err
-	}
-	for _, s := range sessions {
-		if err := s.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {
-			return err
-		}
 	}
 	return Append(ctx, db, act.Row(schema.ActionVoid, map[string]any{
-		"target": id, "epoch": fresh.Epoch, "tokens": len(tokens), "sessions": len(sessions),
+		"target": fresh.Owner + "/" + fresh.Name, "epoch": fresh.Epoch, "sessions": ended,
 	}))
+}
+
+// KeepEpoch locks u's stored row and carries its Epoch onto u, for a write of a
+// whole row read earlier: the epoch never goes back. Call it in the transaction
+// that writes u.
+func KeepEpoch(ctx context.Context, tx orm.DB, u *schema.User) error {
+	fresh, err := orm.GetForUpdate[schema.User](tx, u.Key().Encode())
+	if err != nil {
+		return err
+	}
+	u.Epoch = max(u.Epoch, fresh.Epoch)
+	return nil
+}
+
+// Voided reports whether the account row was issued to has voided it since
+// (Void). A delegated run (a "dl-" row) is never voided: a named client minted it
+// for work already under way, and it ends at its own deadline.
+func Voided(ctx context.Context, db orm.DB, row *schema.Token) (bool, error) {
+	if row == nil || strings.HasPrefix(row.Name, "dl-") {
+		return false, nil
+	}
+	owner, name, ok := strings.Cut(row.User, "/")
+	if !ok || owner == "" || name == "" {
+		return false, nil
+	}
+	u, err := GetUserByName(ctx, db, owner, name)
+	if err != nil {
+		return false, err
+	}
+	return u.Voids(row.Issued()), nil
+}
+
+// EndSessions ends every session the account owner/name holds, in every
+// application, but the one whose id is keep, and reports how many it ended.
+func EndSessions(ctx context.Context, db orm.DB, owner, name, keep string) (int, error) {
+	var ended int
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		ended = 0
+		return Each(ctx, tx, func(q orm.DB) orm.Query {
+			return q.Query("sessions").Filter("Owner=", owner).Filter("Name=", name)
+		}, func(tx orm.DB, page []Row[schema.Session]) error {
+			for _, row := range page {
+				// A row that cannot be decoded goes by its key.
+				if row.Val == nil {
+					if err := tx.Delete(ctx, row.Key); err != nil {
+						return err
+					}
+					continue
+				}
+				s, err := orm.GetForUpdate[schema.Session](tx, row.Key.Encode())
+				if errors.Is(err, orm.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				held := len(s.SessionId)
+				s.SessionId = slices.DeleteFunc(s.SessionId, func(sid string) bool { return keep == "" || sid != keep })
+				if len(s.SessionId) == held {
+					continue
+				}
+				ended += held - len(s.SessionId)
+				if err := s.Update(); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+	return ended, err
 }
 
 // LockOrg takes a row lock on org's Organization record inside the caller's

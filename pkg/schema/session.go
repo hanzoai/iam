@@ -25,7 +25,7 @@ type Session struct {
 	orm.Model[Session]
 
 	Owner       string `json:"owner"       orm:"varchar(100) notnull pk"`
-	Name        string `json:"name"        orm:"varchar(100) notnull pk"`
+	Name        string `json:"name"        orm:"varchar(100) notnull pk,index"`
 	Application string `json:"application" orm:"varchar(100) notnull pk"`
 	CreatedTime string `json:"createdTime" orm:"varchar(100)"`
 

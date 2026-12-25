@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -66,25 +67,21 @@ func twoBrowsers(t *testing.T) browsers {
 	return s
 }
 
-// left is which of the two browsers and the grant still work, and whether the
-// delegated run is still there.
-func (s browsers) left(t *testing.T) (mine, other, grant bool) {
+// left is which of the two browsers and the grant still work. The delegated run
+// is never voided.
+func (s *browsers) left(t *testing.T) (mine, other, grant bool) {
 	t.Helper()
 	mine, other = sessionLives(t, s.app, s.mine), sessionLives(t, s.app, s.other)
-	rows, err := orm.TypedQuery[schema.Token](s.db).Filter("User=", "hanzo/alice").GetAll(context.Background())
+	status, out := refresh(t, s.app, "conf", s.refreshToken, nil)
+	if grant = status == 200; grant {
+		s.refreshToken, _ = out["refresh_token"].(string)
+	}
+	run, err := orm.Get[schema.Token](s.db, "hanzo/dl-run")
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := false
-	for _, r := range rows {
-		if r.Name == "dl-run" {
-			run = true
-		} else if r.RefreshTokenHash != "" && !r.RefreshConsumed {
-			grant = true
-		}
-	}
-	if !run {
-		t.Error("the delegated run ended")
+	if voided, err := store.Voided(context.Background(), s.db, run); err != nil || voided {
+		t.Errorf("the delegated run ended: %v", err)
 	}
 	return mine, other, grant
 }
@@ -97,9 +94,6 @@ func TestAResetByCodeEndsEverySignIn(t *testing.T) {
 	}
 	if mine, other, grant := s.left(t); mine || other || grant {
 		t.Errorf("still live: mine=%v other=%v grant=%v", mine, other, grant)
-	}
-	if status, out := refresh(t, s.app, "conf", s.refreshToken, nil); status == 200 {
-		t.Errorf("the grant renews: %v", out)
 	}
 }
 
@@ -115,7 +109,7 @@ func TestAChangeWhileSignedInKeepsThisBrowser(t *testing.T) {
 
 // The password does not change while what it signed in cannot be ended.
 func TestAPasswordIsNotChangedWhenSignInsCannotBeEnded(t *testing.T) {
-	for _, kind := range []string{"sessions", "tokens"} {
+	for _, kind := range []string{"sessions", "audit_logs"} {
 		s := twoBrowsers(t)
 		app, db := faulty(s.db)
 		code := deliveredCode(t, app, s.db, "alice@hanzo.ai", "email")
@@ -154,5 +148,81 @@ func TestAnAdminEditEndsSignInsOnlyWithAPassword(t *testing.T) {
 	edit("Correct horse 9!")
 	if mine, other, grant := s.left(t); mine || other || grant {
 		t.Errorf("after an admin's new password: mine=%v other=%v grant=%v", mine, other, grant)
+	}
+}
+
+// A password sent again as it already is changes nothing.
+func TestTheSamePasswordSentAgainEndsNothing(t *testing.T) {
+	s := twoBrowsers(t)
+	u, err := store.GetUserByName(context.Background(), s.db, "hanzo", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := u.PasswordHash
+	if _, err := users.New(s.db).Update(context.Background(), &users.UpdateInput{User: *u, Password: "old correct horse"}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := store.GetUserByName(context.Background(), s.db, "hanzo", "alice"); u.PasswordHash != hash || u.Epoch != 0 {
+		t.Errorf("the account changed: epoch %d, new hash %v", u.Epoch, u.PasswordHash != hash)
+	}
+	if mine, other, grant := s.left(t); !mine || !other || !grant {
+		t.Errorf("mine=%v other=%v grant=%v", mine, other, grant)
+	}
+}
+
+// Every grant a token row carries is refused once its account voided it, and this
+// browser, whose session stays, signs its apps in again by itself.
+func TestEveryReaderOfATokenRowAsksTheAccount(t *testing.T) {
+	s := twoBrowsers(t)
+	verifier := "verifier-abcdefghijklmnopqrstuvwxyz-0123456789"
+	code := func() string {
+		t.Helper()
+		query := url.Values{"client_id": {"conf"}, "redirect_uri": {testRedirect}, "response_type": {"code"}, "state": {"s"},
+			"scope": {"openid offline_access"}, "code_challenge": {pkce.Challenge(verifier)}, "code_challenge_method": {"S256"}, "prompt": {"none"}}
+		req := navigate(formReqNoBody("GET", PathAuthorize+"?"+query.Encode()))
+		req.Header.Set("Cookie", s.mine)
+		resp, _ := do(t, s.app, req)
+		got := mustQuery(t, resp.Header.Get("Location")).Get("code")
+		if got == "" {
+			t.Fatalf("no code: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+		}
+		return got
+	}
+	redeem := func(code string) (int, map[string]any) {
+		t.Helper()
+		resp, out := exchangeCode(t, s.app, url.Values{"code": {code}, "client_id": {"conf"}, "redirect_uri": {testRedirect}, "code_verifier": {verifier}})
+		return resp.StatusCode, out
+	}
+	userinfo := func(access string) int {
+		t.Helper()
+		req := formReqNoBody("GET", PathUserInfo)
+		req.Header.Set("Authorization", "Bearer "+access)
+		resp, _ := do(t, s.app, req)
+		return resp.StatusCode
+	}
+	_, out := redeem(code())
+	access, _ := out["access_token"].(string)
+	if status := userinfo(access); status != 200 {
+		t.Fatalf("userinfo before: %d", status)
+	}
+	unredeemed := code()
+
+	if _, env := putPassword(t, s.app, s.mine, `{"oldPassword":"old correct horse","password":"Correct horse 9!"}`); env["status"] != "ok" {
+		t.Fatalf("change: %v", env)
+	}
+	if status := userinfo(access); status != 401 {
+		t.Errorf("this browser's access token: userinfo %d", status)
+	}
+	if status, out := redeem(unredeemed); status != 400 {
+		t.Errorf("a code from before the change: %d %v", status, out)
+	}
+	if status, out := refresh(t, s.app, "conf", out["refresh_token"].(string), nil); status != 400 {
+		t.Errorf("a refresh token from before the change: %d %v", status, out)
+	}
+	// An epoch is a second: what is issued within it is void too.
+	time.Sleep(1100 * time.Millisecond)
+	status, again := redeem(code())
+	if status != 200 || userinfo(again["access_token"].(string)) != 200 {
+		t.Errorf("signing in again: %d %v", status, again)
 	}
 }

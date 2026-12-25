@@ -405,11 +405,17 @@ func TestDemotionVoidsTheTokensAlreadyHeld(t *testing.T) {
 	if status, _ := h.get(t, "/v1/iam/users/orgb/carol", held); status != 401 {
 		t.Fatalf("the token held before the demotion answered %d, want 401", status)
 	}
-	if rows, _ := orm.TypedQuery[schema.Token](h.db).Filter("User=", "orgb/carol").GetAll(ctx); len(rows) != 0 {
-		t.Fatalf("%d token rows survived the demotion", len(rows))
+	rows, _ := orm.TypedQuery[schema.Token](h.db).Filter("User=", "orgb/carol").GetAll(ctx)
+	for _, row := range rows {
+		if voided, err := store.Voided(ctx, h.db, row); err != nil || !voided {
+			t.Fatalf("the grant %s survived the demotion: %v", row.Name, err)
+		}
 	}
-	if rows, _ := orm.TypedQuery[schema.Session](h.db).Filter("Owner=", "orgb").Filter("Name=", "carol").GetAll(ctx); len(rows) != 0 {
-		t.Fatalf("%d sessions survived the demotion", len(rows))
+	held2, _ := orm.TypedQuery[schema.Session](h.db).Filter("Owner=", "orgb").Filter("Name=", "carol").GetAll(ctx)
+	for _, s := range held2 {
+		if len(s.SessionId) != 0 {
+			t.Fatalf("sessions %v survived the demotion", s.SessionId)
+		}
 	}
 	fresh := h.minted(t, "orgb/carol", time.Now().Add(2*time.Second))
 	if status, body := h.get(t, "/v1/iam/users/orgb/carol", fresh); status != 200 || isAdmin(t, body) {
@@ -420,7 +426,7 @@ func TestDemotionVoidsTheTokensAlreadyHeld(t *testing.T) {
 	}
 	voids := h.trail(t, "orgb", schema.ActionVoid)
 	if len(voids) != 1 || voids[0]["target"] != "orgb/carol" || voids[0]["request"] != "req-demote" ||
-		voids[0]["tokens"] != float64(1) || voids[0]["sessions"] != float64(1) {
+		voids[0]["sessions"] != float64(1) {
 		t.Fatalf("void rows = %v, want one for orgb/carol on req-demote", voids)
 	}
 }

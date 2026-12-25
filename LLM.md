@@ -545,13 +545,21 @@ or removals of the last two admins leave one standing.
 
 **Revocation is immediate (`store.Void`).** A revoke of the flag, a removed
 membership (any role: its `orgs` claim keeps opening the org), an upsert
-lowering, and a deleted account each: set `User.Epoch` to now; delete the
-account's token rows (refresh grants and access-token rows, so refresh fails
-and introspection answers inactive) and its sessions (all applications).
+lowering, a deleted account, and a new password each: set `User.Epoch` to now
+and end its sign-in sessions (all but the one kept: the browser that changed
+its own password). No token row is written, however many the account holds.
 `verifyBearer` refuses a token whose subject's row `Voids(iat)` (`iat <=
-epoch`), so every IAM door refuses the old token at once; a token minted in
-the same second is void too. Cost in IAM: one indexed user read per bearer
-verification.
+epoch`), and every reader of a token row asks `store.Voided` (refresh, code,
+device and agent redemption, `/signin`, userinfo, introspection; token exchange
+asks of the subject token). A token issued in the same second is void too. A
+delegated run (`dl-` row) is exempt. The same password written again changes
+nothing. A write of a whole user row carries the stored epoch (`KeepEpoch`), so
+it never goes back.
+
+**A sweep of token rows pages (`store.Each`).** A plain `GetAll` stops at 10,000
+rows without saying so. A sign-out deletes what can still grant and skips what
+cannot; `tokens.user` and `sessions.name` are indexed, and are built
+`CONCURRENTLY` before a release that needs them.
 
 **Cloud must ask the row too.** cloud verifies IAM JWTs offline and caches the
 result per token until `exp` (`middleware_identity.go` validatedPrincipal,
@@ -569,7 +577,7 @@ window a revoked token still works.
 object = target, from, to, `reason`, `request` (X-Request-Id), with the actor in
 `user`: `org-admin` (a flag or admin grant/revoke: create, update, SCIM,
 upsert, onboarding's founder, an accepted admin invitation), `invitation-role`,
-`user-remove`, `void` (with token and session counts), plus the existing
+`user-remove`, `void` (with the session count), plus the existing
 `membership-grant` / `membership-revoke` (now with `request`).
 
 ## Impersonation — support signs in AS the person, and every token says so

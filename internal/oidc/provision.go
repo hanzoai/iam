@@ -285,6 +285,8 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 				return broken(err)
 			} else if now == nil {
 				return &fault{409, "the account is being founded by another request"}
+			} else {
+				user.Epoch = max(user.Epoch, now.Epoch) // it never goes back
 			}
 		}
 		if cl.move && (user.Owner != cl.slug || !user.IsAdmin) {

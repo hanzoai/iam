@@ -12,6 +12,7 @@ package routes_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,9 +162,11 @@ func TestASuperAdminWritesASuperAdmin(t *testing.T) {
 	h := newHarness(t)
 	operatorFixtures(t, h)
 
-	for _, sub := range []string{"admin/root", "admin/z"} {
+	// z first: a new password ends the tokens z already holds.
+	for i, sub := range []string{"admin/z", "admin/root"} {
 		before := digest(t, h, "admin", "z")
-		if status, body := h.send(t, h.person(t, sub), "PUT", "/v1/iam/users/admin/z", reset); status != 200 {
+		body := strings.Replace(reset, "a whole new password", fmt.Sprintf("a whole new password %d", i), 1)
+		if status, body := h.send(t, h.person(t, sub), "PUT", "/v1/iam/users/admin/z", body); status != 200 {
 			t.Fatalf("%s could not reset the operator: %d %s", sub, status, body)
 		}
 		if digest(t, h, "admin", "z") == before {

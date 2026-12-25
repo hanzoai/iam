@@ -444,7 +444,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 			// Re-judge the stored approver under the current rule: an approval stored
 			// under an older rule, or by an account since moved or disabled, mints
 			// nothing, and the code is gone either way.
-			if approver == nil || approver.IsForbidden || approver.IsDeleted || !mayApprove(approver, t, app) {
+			if approver == nil || approver.IsForbidden || approver.IsDeleted || approver.Voids(t.Issued()) || !mayApprove(approver, t, app) {
 				verdict = "unapproved"
 				return false, store.DeleteToken(ctx, tx, t)
 			}
@@ -517,7 +517,8 @@ func approveDevice(c *zip.Ctx, db orm.DB, user *schema.User, userCode string) er
 		if !pending(t) {
 			return false, errNotPending
 		}
-		t.User = who
+		// The grant is given now, however long ago the request was made.
+		t.User, t.CreatedTime = who, nowFunc().UTC().Format(time.RFC3339)
 		return true, nil
 	}); err != nil {
 		if a := httpx.Unwritten(err); a != nil {

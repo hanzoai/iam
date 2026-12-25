@@ -126,6 +126,11 @@ func introspectHandler(db orm.DB) zip.Handler {
 		if row == nil {
 			return c.JSON(200, inactiveToken())
 		}
+		if err := refuseVoided(ctx, db, row); errors.Is(err, errVoided) {
+			return c.JSON(200, inactiveToken())
+		} else if err != nil {
+			return tokenStoreUnavailable(c)
+		}
 		claims, err := parseIssued(ctx, db, tokenStr)
 		if err != nil {
 			if errors.Is(err, errStoreUnavailable) {

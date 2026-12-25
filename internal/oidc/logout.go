@@ -327,35 +327,89 @@ func revokeSiblings(ctx context.Context, db orm.DB, user, application string, ap
 	if app.Organization == "" {
 		return nil
 	}
-	seen := map[string]bool{application: true}
-	rows := db.Query("tokens").Filter("User=", user)
-	return store.Each(ctx, rows, func(key orm.Key, row *schema.Token) error {
-		// A row that cannot be decoded names no application: it goes by its key.
-		if row == nil {
-			return db.Delete(ctx, key)
+	// The applications of that organization, by name; one that cannot be resolved
+	// is not one of them.
+	inOrg := map[string]bool{application: false}
+	return revokeRows(ctx, db, func(q orm.DB) orm.Query {
+		return q.Query("tokens").Filter("User=", user)
+	}, func(tx orm.DB, row *schema.Token) (bool, error) {
+		yes, known := inOrg[row.Application]
+		if !known && row.Application != "" {
+			sibling, err := named(ctx, tx, row.Application)
+			if err != nil {
+				return false, err
+			}
+			yes = sibling != nil && sibling.Organization == app.Organization
+			inOrg[row.Application] = yes
 		}
-		if isDelegatedGrant(row) || row.Application == "" || seen[row.Application] {
-			return nil
-		}
-		seen[row.Application] = true
-		sibling, err := named(ctx, db, row.Application)
-		if err != nil {
-			return err
-		}
-		if sibling == nil || sibling.Organization != app.Organization {
-			return nil
-		}
-		return revokeGrant(ctx, db, user, row.Application)
+		return yes, nil
 	})
 }
 
-// isDelegatedGrant reports whether row is an autonomous run-scoped delegated
-// token ('dl-' / schema.Confined) minted via RFC 8693 actor delegation rather
-// than an interactive user sign-in grant. Browser sign-out retires interactive
-// grants and their refresh families; detached background runs own their own
-// lifecycle via PathRevoke and org-membership checks.
+// isDelegatedGrant reports whether row is a delegated run's token ('dl-'), which
+// a named client minted for work already under way (delegate.go). A sign-out
+// leaves it: it ends at its own deadline, or by PathRevoke.
 func isDelegatedGrant(row *schema.Token) bool {
-	return row != nil && (strings.HasPrefix(row.Name, "dl-") || schema.Confined(row.Scope))
+	return row != nil && strings.HasPrefix(row.Name, "dl-")
+}
+
+// grants reports whether row can still grant something at now: an access token
+// not yet expired, a refresh token not yet expired, a code not yet redeemed, or a
+// request a person is asked to approve.
+func grants(row *schema.Token, now int64) bool {
+	switch {
+	case row.UserCode != "":
+		return true
+	case row.Code != "" && !row.CodeIsUsed && (row.CodeExpireIn == 0 || now <= row.CodeExpireIn):
+		return true
+	case row.RefreshTokenHash != "" && (row.RefreshExpireIn == 0 || now <= row.RefreshExpireIn):
+		return true
+	case row.AccessTokenHash != "":
+		// A code is redeemed by CodeExpireIn at the latest, and the access token
+		// lives from then.
+		from := max(row.Issued(), row.CodeExpireIn)
+		return row.ExpiresIn <= 0 || row.Issued() == 0 || now <= from+int64(row.ExpiresIn)
+	}
+	return false
+}
+
+// revokeRows deletes every row query matches that can still grant something and
+// that wanted accepts, and the whole refresh family of one already rotated. A
+// page of rows and the families it names are one transaction, so no rotation
+// escapes into a row already passed. A row that cannot be decoded is deleted by its key.
+func revokeRows(ctx context.Context, db orm.DB, query func(orm.DB) orm.Query, wanted func(orm.DB, *schema.Token) (bool, error)) error {
+	now := nowFunc().Unix()
+	return store.Each(ctx, db, query, func(tx orm.DB, page []store.Row[schema.Token]) error {
+		families := map[string]bool{}
+		for _, row := range page {
+			if t := row.Val; t != nil {
+				if isDelegatedGrant(t) || !grants(t, now) {
+					continue
+				}
+				if yes, err := wanted(tx, t); err != nil {
+					return err
+				} else if !yes {
+					continue
+				}
+				// Only a consumed row has a successor. Any other goes by itself: a
+				// rotation of it that commits first is found consumed when the page
+				// is run again.
+				if f := t.RefreshFamily; f != "" && t.RefreshConsumed {
+					if !families[f] {
+						families[f] = true
+						if err := revokeRefreshFamily(ctx, tx, f); err != nil {
+							return err
+						}
+					}
+					continue
+				}
+			}
+			if err := tx.Delete(ctx, row.Key); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // envSignoutApps names, by clientId, the applications that share one sign-out:
@@ -400,32 +454,19 @@ func revokeShared(ctx context.Context, db orm.DB, user, application string, app 
 	return nil
 }
 
-// revokeGrant deletes every token row a user holds for one application, together
-// with the whole refresh-rotation family each belongs to, all or none. The family
-// sweep is what makes it a revocation rather than a gesture: a refresh chain
-// rotates into NEW rows, so deleting only the rows found by (user, app) can leave
-// a rotated descendant alive and mintable.
-//
-// A row that cannot be decoded is deleted by its key. A row already gone is
-// revoked, so the sweep is safe to repeat.
+// revokeGrant ends what a user holds for one application: every row that can
+// still grant something, with the whole refresh-rotation family each belongs to.
+// The family sweep is what makes it a revocation rather than a gesture: a refresh
+// chain rotates into NEW rows, so deleting only the rows found by (user, app) can
+// leave a rotated descendant alive and mintable. A row already gone is revoked,
+// so the sweep is safe to repeat.
 func revokeGrant(ctx context.Context, db orm.DB, user, application string) error {
 	if user == "" || application == "" {
 		return nil
 	}
-	return db.RunInTransaction(ctx, func(tx orm.DB) error {
-		rows := tx.Query("tokens").Filter("User=", user).Filter("Application=", application)
-		return store.Each(ctx, rows, func(key orm.Key, row *schema.Token) error {
-			if row != nil {
-				if isDelegatedGrant(row) {
-					return nil
-				}
-				if err := revokeRefreshFamily(ctx, tx, row.RefreshFamily); err != nil {
-					return err
-				}
-			}
-			return tx.Delete(ctx, key)
-		})
-	})
+	return revokeRows(ctx, db, func(q orm.DB) orm.Query {
+		return q.Query("tokens").Filter("User=", user).Filter("Application=", application)
+	}, func(orm.DB, *schema.Token) (bool, error) { return true, nil })
 }
 
 // appFromIDTokenHint resolves the application an id_token_hint was issued to, but

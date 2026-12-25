@@ -52,6 +52,11 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		if err != nil {
 			return userinfoUnauthorized(c, "the access token is invalid")
 		}
+		if err := refuseVoided(ctx, db, row); IsUnanswered(err) {
+			return unanswered(c)
+		} else if err != nil {
+			return userinfoUnauthorized(c, "the access token is invalid or revoked")
+		}
 		if claims.Imp {
 			if _, err := Operator(ctx, db, claims); IsUnanswered(err) {
 				return unanswered(c)

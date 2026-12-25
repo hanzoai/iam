@@ -6,6 +6,7 @@ package schema
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"hanzo.ai/orm"
 )
@@ -94,7 +95,7 @@ type Token struct {
 
 	Application  string `json:"application"`
 	Organization string `json:"organization"`
-	User         string `json:"user"`
+	User         string `json:"user" orm:"index"`
 
 	Code                string `json:"code" orm:"index" url:"-"`
 	UserCode            string `json:"userCode,omitempty" orm:"index" url:"-"`
@@ -185,4 +186,18 @@ type Token struct {
 	// its code, so it cannot become a session at the issuer.
 	Actor  string `json:"actor,omitempty" url:"-"`
 	Reason string `json:"reason,omitempty" url:"-"`
+}
+
+// Issued is when the grant the row records was given, in Unix seconds, or 0 when
+// the row states no time: the later of the row's creation and its CreatedTime,
+// which an approval sets for a grant a person gives after the row was made.
+func (t *Token) Issued() int64 {
+	var at int64
+	if !t.CreatedAt.IsZero() {
+		at = t.CreatedAt.Unix()
+	}
+	if given, err := time.Parse(time.RFC3339, t.CreatedTime); err == nil {
+		at = max(at, given.Unix())
+	}
+	return at
 }

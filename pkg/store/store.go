@@ -1036,38 +1036,6 @@ func GetTokenByRefreshHash(_ context.Context, db orm.DB, hash string) (*schema.T
 	return t, err
 }
 
-// ListTokensByRefreshFamily returns every row sharing a refresh-token family —
-// the rotation chain a reuse-detection event revokes as a unit.
-func ListTokensByRefreshFamily(ctx context.Context, db orm.DB, family string) ([]*schema.Token, error) {
-	if family == "" {
-		return nil, nil
-	}
-	return orm.TypedQuery[schema.Token](db).Filter("RefreshFamily=", family).GetAll(ctx)
-}
-
-// ListTokensByUserApp returns every token row one user holds for one application
-// — the grant an RP-initiated logout retires. User is the "owner/name" pair the
-// mint stamps on the row, and BOTH filters are required: a query missing either
-// would revoke across users or across applications, so an empty argument returns
-// nothing rather than matching everything.
-func ListTokensByUserApp(ctx context.Context, db orm.DB, user, application string) ([]*schema.Token, error) {
-	if user == "" || application == "" {
-		return nil, nil
-	}
-	return orm.TypedQuery[schema.Token](db).
-		Filter("User=", user).Filter("Application=", application).GetAll(ctx)
-}
-
-// ListTokensByUser returns every token row one user holds, across every
-// application — what a sign-out of every application of one organization
-// sorts through. An empty user returns nothing rather than matching everyone.
-func ListTokensByUser(ctx context.Context, db orm.DB, user string) ([]*schema.Token, error) {
-	if user == "" {
-		return nil, nil
-	}
-	return orm.TypedQuery[schema.Token](db).Filter("User=", user).GetAll(ctx)
-}
-
 // RekeyTokens moves every token row a user holds from one identity key to
 // another — the "owner/name" pair the mint stamps on the row as User. Moving a
 // user between orgs re-keys their identity, and a grant still naming the old key
@@ -1077,17 +1045,28 @@ func RekeyTokens(ctx context.Context, db orm.DB, from, to string) error {
 	if from == "" || to == "" || from == to {
 		return nil
 	}
-	rows, err := orm.TypedQuery[schema.Token](db).Filter("User=", from).GetAll(ctx)
-	if err != nil && !errors.Is(err, orm.ErrNotFound) {
-		return err
-	}
-	for _, tk := range rows {
-		tk.User = to
-		if err := tk.UpdateCtx(ctx); err != nil {
-			return err
+	return Each(ctx, db, func(q orm.DB) orm.Query {
+		return q.Query("tokens").Filter("User=", from)
+	}, func(tx orm.DB, page []Row[schema.Token]) error {
+		for _, row := range page {
+			// A row that cannot be decoded names nobody who can use it.
+			if row.Val == nil {
+				continue
+			}
+			tk, err := orm.GetForUpdate[schema.Token](tx, row.Key.Encode())
+			if errors.Is(err, orm.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			tk.User = to
+			if err := tk.UpdateCtx(ctx); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // RekeyIdentity carries everything IAM files under one identity to its new key: the

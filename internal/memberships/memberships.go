@@ -263,7 +263,7 @@ func remove(db orm.DB) zip.Handler {
 			}
 			// A removal ends the access the account's tokens still carry: the `orgs`
 			// claim they were minted with names this org for as long as they live.
-			return store.Void(ctx, tx, owner, name, acted(c, in.Org, "removed from "+in.Org))
+			return store.Void(ctx, tx, owner, name, "", acted(c, in.Org, "removed from "+in.Org))
 		})
 		if err != nil {
 			var he *zip.HTTPError

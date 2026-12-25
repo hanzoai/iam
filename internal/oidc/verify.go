@@ -169,3 +169,16 @@ func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p Cry
 	}
 	return claims, nil
 }
+
+// refuseVoided is errVoided for a token row whose account voided it since it was
+// issued (store.Voided).
+func refuseVoided(ctx context.Context, db orm.DB, row *schema.Token) error {
+	voided, err := store.Voided(ctx, db, row)
+	if err != nil {
+		return Unanswered("account", err)
+	}
+	if voided {
+		return errVoided
+	}
+	return nil
+}

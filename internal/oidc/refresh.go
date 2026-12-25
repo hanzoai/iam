@@ -126,6 +126,9 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		if err := RefuseUnconfirmed(ctx, tx, cur.User); err != nil {
 			return err
 		}
+		if err := refuseVoided(ctx, tx, cur); err != nil {
+			return err
+		}
 		cur.RefreshConsumed = true
 		if err := cur.UpdateCtx(ctx); err != nil {
 			return err
@@ -156,6 +159,9 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 	})
 	if errors.Is(err, errReplay) {
 		return replayed(c, db, tok.RefreshFamily)
+	}
+	if errors.Is(err, errVoided) {
+		return tokenError(c, 400, "invalid_grant", "refresh token is invalid or revoked")
 	}
 	if errors.Is(err, errRefreshExpired) {
 		return tokenError(c, 400, "invalid_grant", "refresh token expired")
@@ -194,9 +200,15 @@ func revokeRefreshFamily(ctx context.Context, db orm.DB, family string) error {
 		return nil
 	}
 	return db.RunInTransaction(ctx, func(tx orm.DB) error {
-		rows := tx.Query("tokens").Filter("RefreshFamily=", family)
-		return store.Each(ctx, rows, func(key orm.Key, _ *schema.Token) error {
-			return tx.Delete(ctx, key)
+		return store.Each(ctx, tx, func(q orm.DB) orm.Query {
+			return q.Query("tokens").Filter("RefreshFamily=", family)
+		}, func(tx orm.DB, page []store.Row[schema.Token]) error {
+			for _, row := range page {
+				if err := tx.Delete(ctx, row.Key); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	})
 }

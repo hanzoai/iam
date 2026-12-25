@@ -291,7 +291,13 @@ func rotate(db orm.DB) zip.Handler {
 		if err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if err := sa.UpdateCtx(c.Context()); err != nil {
+		if err := db.RunInTransaction(c.Context(), func(tx orm.DB) error {
+			if err := store.KeepEpoch(c.Context(), tx, sa); err != nil {
+				return err
+			}
+			sa.Init(tx)
+			return sa.UpdateCtx(c.Context())
+		}); err != nil {
 			return httpx.Err(c, err.Error())
 		}
 		actor := ""

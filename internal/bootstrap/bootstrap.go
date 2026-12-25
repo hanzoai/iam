@@ -556,14 +556,22 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 				lowered := existing.IsAdmin && !in.IsAdmin
 				existing.DisplayName, existing.Email, existing.Phone = display, email, phone
 				existing.IsAdmin = in.IsAdmin
-				if hash != existing.PasswordHash {
+				rotated := hash != existing.PasswordHash
+				if rotated {
 					existing.PasswordHash, existing.PasswordType, existing.PasswordSalt = hash, kind, ""
 				}
 				existing.UpdatedTime = now()
 				err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+					if err := store.KeepEpoch(ctx, tx, existing); err != nil {
+						return err
+					}
 					existing.Init(tx)
 					if err := existing.UpdateCtx(ctx); err != nil {
 						return err
+					}
+					// A new password ends what was signed in with the old one.
+					if rotated && !lowered {
+						return store.Void(ctx, tx, existing.Owner, existing.Name, "", declared(ctx, in.Owner, "password reset"))
 					}
 					if !lowered {
 						return nil
@@ -574,7 +582,7 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 						map[string]any{"target": who, "from": true, "to": false})); err != nil {
 						return err
 					}
-					return store.Void(ctx, tx, existing.Owner, existing.Name, x)
+					return store.Void(ctx, tx, existing.Owner, existing.Name, "", x)
 				})
 				if err != nil {
 					return refuse(500, "server_error"), nil

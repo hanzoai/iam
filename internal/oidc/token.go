@@ -291,6 +291,9 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 		if fresh.CodeExpireIn != 0 && now.Unix() > fresh.CodeExpireIn {
 			return ErrCodeExpired
 		}
+		if err := refuseVoided(ctx, tx, fresh); err != nil {
+			return err
+		}
 		fresh.CodeIsUsed, fresh.PublicGrant = true, !clientAuthed
 		r, err := issueTokens(ctx, tx, c, app, fresh, newFamilyID(fresh), now)
 		if err != nil {
@@ -304,6 +307,9 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 	})
 	if errors.Is(err, ErrCodeUsed) || errors.Is(err, ErrCodeExpired) {
 		return redeemErrToResponse(c, err)
+	}
+	if errors.Is(err, errVoided) {
+		return tokenError(c, 400, "invalid_grant", "invalid authorization code")
 	}
 	if err != nil {
 		if !entered {

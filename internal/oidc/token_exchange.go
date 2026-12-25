@@ -100,6 +100,14 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	if user == nil || user.IsForbidden || user.IsDeleted {
 		return tokenError(c, 400, "invalid_grant", "the subject is unknown or forbidden")
 	}
+	// A subject_token its account has voided since is exchanged for nothing.
+	var issued int64
+	if claims.IssuedAt != nil {
+		issued = claims.IssuedAt.Unix()
+	}
+	if user.Voids(issued) {
+		return tokenError(c, 400, "invalid_grant", "subject_token is invalid or expired")
+	}
 	// Every authority claim is the TARGET USER's, read from the resolved row —
 	// never split from the (now-opaque) subject.
 	owner := user.Owner

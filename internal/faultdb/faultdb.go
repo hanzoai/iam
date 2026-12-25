@@ -218,6 +218,15 @@ func (q query) Filter(f string, v any) orm.Query {
 	q.filters += fmt.Sprintf(" %v", v)
 	return q.with(q.Query.Filter(f, v))
 }
+
+// After keeps the refusal on a query walked in key order.
+func (q query) After(id string) (orm.Query, error) {
+	next, err := orm.After(q.Query, id)
+	if err != nil {
+		return nil, err
+	}
+	return q.with(next), nil
+}
 func (q query) Order(f string) orm.Query { return q.with(q.Query.Order(f)) }
 func (q query) Limit(n int) orm.Query    { return q.with(q.Query.Limit(n)) }
 func (q query) Offset(n int) orm.Query   { return q.with(q.Query.Offset(n)) }

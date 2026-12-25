@@ -73,6 +73,11 @@ func signinHandler(db orm.DB) zip.Handler {
 		if tok.Actor != "" {
 			return httpx.Err(c, "an impersonation does not open a session here")
 		}
+		if voided, err := store.Voided(ctx, db, tok); err != nil {
+			return httpx.Err(c, "server_error")
+		} else if voided {
+			return httpx.Err(c, "the authorization code is invalid or expired")
+		}
 		owner, name := splitSub(tok.User)
 		if owner == "" || name == "" {
 			return httpx.Err(c, "the authorization code has no subject")

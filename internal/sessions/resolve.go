@@ -647,7 +647,8 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 			keep = sc.SID
 		}
 	}
-	return store.EndSessions(ctx, db, owner, name, keep)
+	_, err := store.EndSessions(ctx, db, owner, name, keep)
+	return err
 }
 
 // change hands fn the session row id as the lock holder reads it, nil when there

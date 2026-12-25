@@ -569,7 +569,7 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 			t.CodeIsUsed, verdict = true, "claim"
 			// The approver is asked again what the page asked, because minutes have
 			// passed and what the account is allowed may have changed with them.
-			if approver == nil || !mayClaim(approver, t) {
+			if approver == nil || approver.Voids(t.Issued()) || !mayClaim(approver, t) {
 				verdict = "stale"
 				return true, nil
 			}
@@ -970,7 +970,7 @@ func agentAccount(ctx context.Context, db orm.DB, row *schema.Token) (*schema.Us
 	if err != nil || u == nil {
 		return nil, err
 	}
-	if u.IsDeleted || u.IsForbidden || u.Type != schema.ServiceAccount || u.Tag != registrationOf(row) {
+	if u.IsDeleted || u.IsForbidden || u.Voids(row.Issued()) || u.Type != schema.ServiceAccount || u.Tag != registrationOf(row) {
 		return nil, nil
 	}
 	return u, nil

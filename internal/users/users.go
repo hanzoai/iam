@@ -704,8 +704,21 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 	u.AccessKey = existing.AccessKey
 	u.PasswordType = existing.PasswordType
 	// A new plaintext password is the one secret a caller MAY state, through its own
-	// field rather than the user row.
+	// field rather than the user row. The one already stored, sent again (a
+	// directory sync repeats what it holds), changes nothing.
+	changed := false
 	if in.Password != "" {
+		org, err := store.GetOrganizationByName(ctx, a.db, existing.Owner)
+		if err != nil {
+			return nil, httpx.Fault(err)
+		}
+		scheme := ""
+		if org != nil {
+			scheme = org.PasswordType
+		}
+		changed = !VerifyPassword(existing, in.Password, scheme)
+	}
+	if changed {
 		hash, err := hashPassword(in.Password)
 		if err != nil {
 			return nil, zip.ErrInternal("hash password: " + err.Error())
@@ -771,14 +784,24 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 				return err
 			}
 		}
+		// The row is read again under its lock: the epoch never goes back, and a
+		// write that sets no password keeps the one stored now.
+		fresh, err := orm.GetForUpdate[schema.User](tx, existing.Key().Encode())
+		if err != nil {
+			return err
+		}
+		u.Epoch = fresh.Epoch
+		if !changed {
+			u.PasswordHash, u.PasswordType, u.PasswordSalt = fresh.PasswordHash, fresh.PasswordType, fresh.PasswordSalt
+		}
 		u.Init(tx)
 		u.SetKey(existing.Key())
 		if err := u.UpdateCtx(ctx); err != nil {
 			return err
 		}
 		// A new password ends what was signed in with the old one, or is not set.
-		if in.Password != "" {
-			if err := store.EndSignIns(ctx, tx, existing.Owner, existing.Name, ""); err != nil {
+		if changed {
+			if err := store.Void(ctx, tx, existing.Owner, existing.Name, "", Act(ctx, existing.Owner, "password reset")); err != nil {
 				return err
 			}
 		}
@@ -798,7 +821,7 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if admin {
 			return nil
 		}
-		return store.Void(ctx, tx, existing.Owner, existing.Name, x)
+		return store.Void(ctx, tx, existing.Owner, existing.Name, "", x)
 	})
 	if err != nil {
 		var he *zip.HTTPError
@@ -897,7 +920,7 @@ func (a *API) Delete(ctx context.Context, in *Ref) (*DeleteOutput, error) {
 		if err := keepsAnAdmin(ctx, tx, existing.Owner, existing.Name); err != nil {
 			return err
 		}
-		if err := store.Void(ctx, tx, existing.Owner, existing.Name, x); err != nil {
+		if err := store.Void(ctx, tx, existing.Owner, existing.Name, "", x); err != nil {
 			return err
 		}
 		existing.Init(tx)

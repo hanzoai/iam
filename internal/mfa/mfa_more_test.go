@@ -328,6 +328,10 @@ type writeFaultDB struct {
 	kind string
 }
 
+func (d writeFaultDB) RunInTransaction(ctx context.Context, fn func(orm.DB) error) error {
+	return d.DB.RunInTransaction(ctx, func(tx orm.DB) error { return fn(writeFaultDB{tx, d.kind}) })
+}
+
 func (d writeFaultDB) Put(ctx context.Context, key orm.Key, src interface{}) (orm.Key, error) {
 	if key != nil && key.Kind() == d.kind {
 		return nil, errStoreFault

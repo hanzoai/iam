@@ -283,38 +283,47 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		// and this write replaces the only password anybody holds — so whoever set the
 		// old one can no longer sign in with it, and the proof is recorded with the
 		// credential it belongs to.
-		if _, err := updateUser(ctx, db, user.Owner, user.Name, func(tx orm.DB, u *schema.User) error {
-			if in.Code != "" {
-				ok, err := otp.Consume(ctx, tx, user, in.Username, in.Code, nowFunc())
-				if err != nil {
-					return err
+		reason := "password changed"
+		if in.Code != "" {
+			reason = "password reset"
+		}
+		act := users.Act(ctx, user.Owner, reason)
+		act.Actor = user.Owner + "/" + user.Name
+		// The new password and the end of what was signed in with the old one are
+		// one transaction: neither happens without the other.
+		change := func(tx orm.DB) error {
+			if _, err := updateUser(ctx, tx, user.Owner, user.Name, func(tx orm.DB, u *schema.User) error {
+				if in.Code != "" {
+					ok, err := otp.Consume(ctx, tx, user, in.Username, in.Code, nowFunc())
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return errCodeGone
+					}
 				}
-				if !ok {
-					return errCodeGone
+				u.PasswordHash = hash
+				u.PasswordType = cred.TypeArgon2id
+				u.PasswordSalt = ""
+				u.SigninWrongTimes = 0
+				u.LastSigninWrongTime = ""
+				u.NeedUpdatePassword = false
+				now := provisionNow()
+				u.LastChangePasswordTime = now
+				if in.Code != "" && u.Email != "" && store.NormalizeEmail(in.Username) == store.NormalizeEmail(u.Email) {
+					u.EmailVerified = true
 				}
-			}
-			// What was signed in with the old password ends with it, or the password
-			// does not change.
-			if err := store.EndSignIns(ctx, tx, u.Owner, u.Name, keep); err != nil {
+				u.UpdatedTime = now
+				if pwChallengeID != "" {
+					return MarkPasswordChangeComplete(ctx, tx, pwChallengeID)
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
-			u.PasswordHash = hash
-			u.PasswordType = cred.TypeArgon2id
-			u.PasswordSalt = ""
-			u.SigninWrongTimes = 0
-			u.LastSigninWrongTime = ""
-			u.NeedUpdatePassword = false
-			now := provisionNow()
-			u.LastChangePasswordTime = now
-			if in.Code != "" && u.Email != "" && store.NormalizeEmail(in.Username) == store.NormalizeEmail(u.Email) {
-				u.EmailVerified = true
-			}
-			u.UpdatedTime = now
-			if pwChallengeID != "" {
-				return MarkPasswordChangeComplete(ctx, tx, pwChallengeID)
-			}
-			return nil
-		}); errors.Is(err, errCodeGone) {
+			return store.Void(ctx, tx, user.Owner, user.Name, keep, act)
+		}
+		if err := db.RunInTransaction(ctx, change); errors.Is(err, errCodeGone) {
 			return httpx.Bad(400, errPasswordCode, ""), nil
 		} else if errors.Is(err, ErrChallenge) {
 			return httpx.Bad(400, ErrChallenge.Error(), ""), nil

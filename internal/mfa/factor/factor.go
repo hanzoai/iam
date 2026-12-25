@@ -689,13 +689,20 @@ func Save(ctx context.Context, db orm.DB, u *schema.User) error {
 	if u == nil {
 		return errNoUser
 	}
-	stored, err := store.GetUserByName(ctx, db, u.Owner, u.Name)
-	if err != nil {
-		return err
-	}
-	if stored == nil {
-		return errNoUser
-	}
-	Copy(stored, u)
-	return stored.UpdateCtx(ctx)
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		stored, err := store.GetUserByName(ctx, tx, u.Owner, u.Name)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			return errNoUser
+		}
+		// Loaded again under its lock, so this writes over nothing newer.
+		fresh, err := orm.GetForUpdate[schema.User](tx, stored.Key().Encode())
+		if err != nil {
+			return err
+		}
+		Copy(fresh, u)
+		return fresh.UpdateCtx(ctx)
+	})
 }
