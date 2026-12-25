@@ -533,51 +533,59 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "invalid_grant", "the registration's application no longer registers agents")
 	}
 
-	// Once a person has approved, the approver and the signing key are read before
-	// the claim token is spent, so a read the store does not answer leaves it to
-	// claim again.
-	who := row.User
-	var approver *schema.User
-	var signer *Signer
-	var refused error
-	if who != "" && !row.Denied {
-		if approver, err = approverOf(ctx, db, row); err != nil {
-			return tokenUnread(c, "account", err)
-		}
-		if signer, refused = signerFor(ctx, db, app, iss, originOf(c)); IsUnanswered(refused) {
-			return tokenUnavailable(c)
-		}
-	}
-
 	// Decided on the row as the lock holder reads it, exactly as the device poll
 	// decides (device.go): one outcome stands, and two polls never both claim.
+	//
+	// A claim is one transaction: the claim token is spent, the service account is
+	// made, the registration names it, the grant is recorded and the token it
+	// issues is stored together, so a failure in any of it leaves none of them and
+	// the claim token to poll again.
 	var verdict string
-	err = store.WithToken(ctx, db, row, func(t *schema.Token) (bool, error) {
-		switch {
-		case t.CodeIsUsed || expired(t.CodeExpireIn, now):
-			verdict = "dead"
-			return false, nil
-		case t.Denied:
-			t.CodeIsUsed, verdict = true, "denied"
-			return true, nil
-		case t.User == "":
-			at := now.UnixMilli()
-			if t.Polled != 0 && at-t.Polled < deviceTooFast {
-				verdict = "slow"
+	var resp agentTokenResponse
+	var unissued error
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		verdict, resp, unissued = "", agentTokenResponse{}, nil
+		return store.WithToken(ctx, tx, row, func(t *schema.Token) (bool, error) {
+			switch {
+			case t.CodeIsUsed || expired(t.CodeExpireIn, now):
+				verdict = "dead"
 				return false, nil
+			case t.Denied:
+				t.CodeIsUsed, verdict = true, "denied"
+				return true, nil
+			case t.User == "":
+				at := now.UnixMilli()
+				if t.Polled != 0 && at-t.Polled < deviceTooFast {
+					verdict = "slow"
+					return false, nil
+				}
+				t.Polled, verdict = at, "pending"
+				return true, nil
 			}
-			t.Polled, verdict = at, "pending"
-			return true, nil
-		case t.User != who:
-			// Approved since it was read: the next poll claims for that approval.
-			verdict = "pending"
-			return false, nil
-		default:
+			approver, err := approverOf(ctx, tx, t)
+			if err != nil {
+				return false, Unanswered("account", err)
+			}
 			t.CodeIsUsed, verdict = true, "claim"
-			return true, nil
-		}
+			// The approver is asked again what the page asked, because minutes have
+			// passed and what the account is allowed may have changed with them.
+			if approver == nil || !mayClaim(approver, t) {
+				verdict = "stale"
+				return true, nil
+			}
+			resp, unissued = file(c, tx, app, approver, t, iss, now)
+			return unissued == nil, unissued
+		})
 	})
-	if err != nil {
+	switch {
+	case httpx.Unconfirmed(err):
+		return mintError(c, err)
+	case unissued != nil:
+		log.Printf("agent: %s: not claimed: %v", registrationOf(row), unissued)
+		return mintError(c, unissued)
+	case IsUnanswered(err):
+		return tokenUnavailable(c)
+	case err != nil:
 		return tokenUnread(c, "registration", err)
 	}
 	switch verdict {
@@ -589,31 +597,36 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "slow_down", "poll no faster than the interval")
 	case "pending":
 		return tokenError(c, 400, "authorization_pending", "the person has not approved the registration yet")
-	}
-
-	// Claimed exactly once: the row was burned under the lock. The approver is asked
-	// again what the page asked, because minutes have passed and what the account is
-	// allowed may have changed with them.
-	if approver == nil || !mayClaim(approver, row) {
+	case "stale":
 		return tokenError(c, 400, "access_denied", "the approval no longer stands")
 	}
+	return c.JSON(200, resp)
+}
+
+// file makes what an approved registration claims, inside the transaction that
+// spends its claim token: the service account, the record of the grant, the
+// access token and the identity assertion. It names the account on row, which the
+// caller saves.
+func file(c *zip.Ctx, tx orm.DB, app *schema.Application, approver *schema.User, row *schema.Token, iss string, now time.Time) (agentTokenResponse, error) {
+	ctx := c.Context()
+	var none agentTokenResponse
 	regID := registrationOf(row)
 	if !validRegistrationID(regID) {
-		return tokenError(c, 500, "server_error", "")
+		return none, errors.New("agent: the registration has no usable id")
 	}
-	sa, err := serviceaccounts.Enroll(ctx, db, approver.Owner, agentAccountTag+regID[len(agentRegPrefix):len(agentRegPrefix)+agentShortLen], regID)
+	signer, err := signerFor(ctx, tx, app, iss, originOf(c))
 	if err != nil {
-		log.Printf("agent: %s: file the service account in %s: %v", regID, approver.Owner, err)
-		return tokenError(c, 500, "server_error", "")
+		return none, err
+	}
+	sa, err := serviceaccounts.Enroll(ctx, tx, approver.Owner, agentAccountTag+regID[len(agentRegPrefix):len(agentRegPrefix)+agentShortLen], regID)
+	if err != nil {
+		return none, err
 	}
 	account := sa.Owner + "/" + sa.Name
 	// From here the registration's subject is the account it became.
 	row.User = account
-	if err := store.SaveToken(ctx, db, row); err != nil {
-		return mintError(c, err)
-	}
 	object, _ := json.Marshal(map[string]string{"registration": regID, "account": account, "client": app.ClientId})
-	store.Record(ctx, db, &schema.AuditLog{
+	if err := store.Append(ctx, tx, &schema.AuditLog{
 		Owner:        sa.Owner,
 		Organization: sa.Owner,
 		User:         approver.Owner + "/" + approver.Name,
@@ -623,27 +636,25 @@ func agentClaim(c *zip.Ctx, db orm.DB) error {
 		Action:       schema.ActionAgentClaim,
 		Object:       string(object),
 		StatusCode:   http.StatusOK,
-	})
-
-	if refused != nil {
-		return mintError(c, refused)
+	}); err != nil {
+		return none, err
 	}
-	access, ttl, err := agentAccess(ctx, db, signer, app, sa, row.Scope, now)
+	access, ttl, err := agentAccess(ctx, tx, signer, app, sa, row.Scope, now)
 	if err != nil {
-		return mintError(c, err)
+		return none, err
 	}
 	assertion, until, err := signAssertion(signer, app, regID, iss, now)
 	if err != nil {
-		return mintError(c, err)
+		return none, err
 	}
-	return c.JSON(200, agentTokenResponse{
+	return agentTokenResponse{
 		AccessToken:       access,
 		TokenType:         "Bearer",
 		ExpiresIn:         int(ttl.Seconds()),
 		Scope:             row.Scope,
 		IdentityAssertion: assertion,
 		AssertionExpires:  until.UTC().Format(time.RFC3339),
-	})
+	}, nil
 }
 
 // agentDead is the one answer for a claim token that cannot be claimed — unknown,

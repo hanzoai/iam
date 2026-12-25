@@ -174,3 +174,42 @@ func TestARedeemRunsAgain(t *testing.T) {
 		}
 	}
 }
+
+// A claim is one write: whichever part of it fails, no account is made and the
+// claim token serves again; a serialization failure is run again.
+func TestAFailedClaimMakesNothing(t *testing.T) {
+	approved := func(t *testing.T) (*zip.App, *faultdb.DB, orm.DB, string) {
+		good, rows := newServer(t)
+		offerAgents(t, rows)
+		seedApprover(t, rows, testAgentOrg, "alice", testAgentHint, true, true)
+		reg := serviceAuth(t, good, testAgentHint)
+		if m := approveAs(t, good, testAgentOrg, "alice", userCodeOf(reg)); m["status"] != "ok" {
+			t.Fatalf("approve: %v", m)
+		}
+		app, db := faulty(rows)
+		return app, db, rows, reg["claim_token"].(string)
+	}
+	// The claim writes the account, the grant's record, the token and the claim's row.
+	for _, at := range []struct {
+		kind string
+		skip int
+	}{{"users", 0}, {"audit_logs", 0}, {"tokens", 0}, {"tokens", 1}, {faultdb.Commit, 0}} {
+		t.Run(fmt.Sprintf("%s %d", at.kind, at.skip), func(t *testing.T) {
+			app, db, rows, token := approved(t)
+			db.FailAfter(at.kind, at.skip, errors.New("disk full"))
+			if resp, m := claimPoll(t, app, token); resp.StatusCode == 200 || db.Waiting() {
+				t.Fatalf("the write was not failed: %d %v", resp.StatusCode, m)
+			}
+			if n := len(agentAccounts(t, rows, testAgentOrg)); n != 0 {
+				t.Fatalf("%d accounts after a failed claim", n)
+			}
+			db.FailOnce(at.kind, serialization)
+			if resp, m := claimPoll(t, app, token); resp.StatusCode != 200 || db.Waiting() {
+				t.Fatalf("claim: %d %v", resp.StatusCode, m)
+			}
+			if n := len(agentAccounts(t, rows, testAgentOrg)); n != 1 {
+				t.Errorf("%d accounts", n)
+			}
+		})
+	}
+}

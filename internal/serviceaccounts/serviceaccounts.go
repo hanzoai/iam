@@ -564,7 +564,7 @@ func find(ctx context.Context, db orm.DB, owner, name string) (*schema.User, err
 		if err == orm.ErrNotFound {
 			return nil, nil
 		}
-		return nil, zip.ErrInternal(err.Error())
+		return nil, httpx.Fault(err)
 	}
 	return u, nil
 }
