@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -131,5 +132,45 @@ func TestAnOnboardRunsAgain(t *testing.T) {
 				t.Errorf("%d orgs, %d keys", o, k)
 			}
 		})
+	}
+}
+
+// approved is a device code a person has approved, with the server that polls it.
+func approved(t *testing.T) (*zip.App, *faultdb.DB, string) {
+	t.Helper()
+	good, rows := newServer(t)
+	seedDeviceApp(t, rows, "hanzo-app")
+	_, da := requestDevice(t, good, "hanzo-app", "openid")
+	if m := approveAs(t, good, "hanzo", "alice", da["user_code"].(string)); m["status"] != "ok" {
+		t.Fatalf("approve: %v", m)
+	}
+	app, db := faulty(rows)
+	return app, db, da["device_code"].(string)
+}
+
+// A device code is spent in the write that records its tokens: whichever write
+// of the row fails, the code is spent only if tokens were given.
+func TestAFailedRedeemKeepsTheCode(t *testing.T) {
+	for skip := range 2 {
+		app, db, code := approved(t)
+		db.FailAfter("tokens", skip, errors.New("disk full"))
+		resp, m := pollDevice(t, app, "hanzo-app", code)
+		if resp.StatusCode != 200 {
+			db.FailWrite("", nil)
+			resp, m = pollDevice(t, app, "hanzo-app", code)
+		}
+		if resp.StatusCode != 200 || m["access_token"] == nil {
+			t.Errorf("after write %d failed: %d %v", skip+1, resp.StatusCode, m)
+		}
+	}
+}
+
+func TestARedeemRunsAgain(t *testing.T) {
+	for _, at := range []string{"tokens", faultdb.Commit} {
+		app, db, code := approved(t)
+		db.FailOnce(at, serialization)
+		if resp, m := pollDevice(t, app, "hanzo-app", code); resp.StatusCode != 200 || db.Waiting() {
+			t.Errorf("%s: %d %v, waiting=%v", at, resp.StatusCode, m, db.Waiting())
+		}
 	}
 }

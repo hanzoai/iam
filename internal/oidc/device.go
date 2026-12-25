@@ -404,58 +404,75 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 	// What state the row is in, and what this poll does to it, is decided on the row
 	// as the lock holder reads it (store.WithToken), never on the copy read above: an
 	// approval, a refusal and another poll all land on this row, and each used to
-	// decide on its own stale copy and overwrite the others. Here the burn is atomic,
-	// so a refusal never lands beside a mint and two polls never both mint. A person's
-	// refusal is told once (RFC 8628 §3.5) and burned, after the client authenticates
-	// like the pending answer, so an unauthenticated poll never learns what was
-	// decided. A poll that finds the request pending and comes sooner than the
-	// interval allows is told slow_down.
-	// Once a person has approved, what the mint reads is read before the code is
-	// spent, so a read the store does not answer leaves the code to poll again.
-	who := row.User
-	var approver *schema.User
-	var ready *mintable
-	var refused error
-	if who != "" && !row.Denied {
-		owner, name := splitSub(who)
-		if approver, err = store.GetUserByName(ctx, db, owner, name); err != nil {
-			return tokenUnread(c, "account", err)
-		}
-		if ready, refused = readMintable(ctx, db, c, app, row); IsUnanswered(refused) {
-			return tokenUnavailable(c)
-		}
-	}
+	// decide on its own stale copy and overwrite the others. So a refusal never lands
+	// beside a mint and two polls never both mint. A person's refusal is told once
+	// (RFC 8628 §3.5) and burned, after the client authenticates like the pending
+	// answer, so an unauthenticated poll never learns what was decided. A poll that
+	// finds the request pending and comes sooner than the interval allows is told
+	// slow_down.
+	//
+	// A mint is one transaction: the code is spent, what the tokens state is read and
+	// the tokens are recorded together, so a failure in any of it leaves the code to
+	// poll again.
 	var verdict string
-	err = store.WithToken(ctx, db, row, func(t *schema.Token) (bool, error) {
-		switch {
-		case t.CodeIsUsed || expired(t.CodeExpireIn, now):
-			verdict = "dead"
-			return false, nil
-		case t.Denied:
-			t.CodeIsUsed, verdict = true, "denied"
-			return true, nil
-		case t.User == "":
-			at := now.UnixMilli()
-			if t.Polled != 0 && at-t.Polled < deviceTooFast {
-				verdict = "slow"
+	var resp tokenResponse
+	var refused, unissued error
+	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
+		verdict, resp, refused, unissued = "", tokenResponse{}, nil, nil
+		return store.WithToken(ctx, tx, row, func(t *schema.Token) (bool, error) {
+			switch {
+			case t.CodeIsUsed || expired(t.CodeExpireIn, now):
+				verdict = "dead"
 				return false, nil
+			case t.Denied:
+				t.CodeIsUsed, verdict = true, "denied"
+				return true, nil
+			case t.User == "":
+				at := now.UnixMilli()
+				if t.Polled != 0 && at-t.Polled < deviceTooFast {
+					verdict = "slow"
+					return false, nil
+				}
+				t.Polled, verdict = at, "pending"
+				return true, nil
 			}
-			t.Polled, verdict = at, "pending"
-			return true, nil
-		case t.User != who:
-			// Approved since it was read: the next poll mints for that approval.
-			verdict = "pending"
-			return false, nil
-		default:
+			owner, name := splitSub(t.User)
+			approver, err := store.GetUserByName(ctx, tx, owner, name)
+			if err != nil {
+				return false, Unanswered("account", err)
+			}
+			// Re-judge the stored approver under the current rule: an approval stored
+			// under an older rule, or by an account since moved or disabled, mints
+			// nothing, and the code is gone either way.
+			if approver == nil || approver.IsForbidden || approver.IsDeleted || !mayApprove(approver, t, app) {
+				verdict = "unapproved"
+				return false, store.DeleteToken(ctx, tx, t)
+			}
 			t.CodeIsUsed, t.Device, verdict = true, true, "mint"
-			return true, nil
-		}
+			ready, err := readMintable(ctx, tx, c, app, t)
+			if IsUnanswered(err) {
+				return false, err
+			}
+			if err != nil {
+				// A grant that is refused spends the code.
+				refused = err
+				return true, nil
+			}
+			resp, unissued = ready.issue(app, t, newFamilyID(t), now)
+			return unissued == nil, unissued
+		})
 	})
-	if httpx.Unconfirmed(err) {
+	switch {
+	case httpx.Unconfirmed(err):
 		return mintError(c, err)
-	}
-	if err != nil {
+	case unissued != nil:
+		return mintError(c, unissued)
+	case IsUnanswered(err):
+		return tokenUnavailable(c)
+	case err != nil:
 		return tokenUnread(c, "device code", err)
+	case refused != nil:
+		return mintError(c, refused)
 	}
 	switch verdict {
 	case "dead":
@@ -466,28 +483,8 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 		return tokenError(c, 400, "slow_down", "poll no faster than the interval")
 	case "pending":
 		return tokenError(c, 400, "authorization_pending", "the device authorization is pending approval")
-	}
-
-	// Re-judge the stored approver under the current rule: an approval stored
-	// under an older rule, or by an account since moved/disabled, mints nothing,
-	// and the code is deleted/spent either way.
-	if approver == nil || approver.IsForbidden || approver.IsDeleted || !mayApprove(approver, row, app) {
-		_ = store.DeleteToken(ctx, db, row)
+	case "unapproved":
 		return tokenError(c, 400, "access_denied", "the device authorization was not approved inside the application's organization")
-	}
-
-	// Minted exactly once: the row was burned under the lock above, so any later poll
-	// finds it redeemed. Like the authorization-code grant beside it the tokens are
-	// issued and the row saved after, which nothing else can change now.
-	if refused != nil {
-		return mintError(c, refused)
-	}
-	resp, err := ready.issue(app, row, newFamilyID(row), now)
-	if err != nil {
-		return mintError(c, err)
-	}
-	if err := store.SaveToken(ctx, db, row); err != nil {
-		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
 }

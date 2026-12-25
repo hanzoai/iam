@@ -29,6 +29,7 @@ type DB struct {
 	wkind string
 	werr  error
 	once  bool
+	skip  int
 }
 
 // Commit is the kind FailOnce takes to refuse a commit.
@@ -42,7 +43,7 @@ const attempts = 5
 func (d *DB) FailWrite(kind string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.wkind, d.werr, d.once = kind, err, false
+	d.wkind, d.werr, d.once, d.skip = kind, err, false, 0
 }
 
 // FailOnce makes the next write of a kind, or the next commit, return err, and
@@ -50,7 +51,14 @@ func (d *DB) FailWrite(kind string, err error) {
 func (d *DB) FailOnce(kind string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.wkind, d.werr, d.once = kind, err, true
+	d.wkind, d.werr, d.once, d.skip = kind, err, true, 0
+}
+
+// FailAfter is [DB.FailOnce] for the write of a kind that follows skip of them.
+func (d *DB) FailAfter(kind string, skip int, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.wkind, d.werr, d.once, d.skip = kind, err, true, skip
 }
 
 // Waiting reports whether a FailOnce has yet to be met.
@@ -64,6 +72,10 @@ func (d *DB) refused(kind string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.werr == nil || kind != d.wkind {
+		return nil
+	}
+	if d.skip > 0 {
+		d.skip--
 		return nil
 	}
 	err := d.werr
