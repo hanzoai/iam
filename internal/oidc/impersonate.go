@@ -293,16 +293,22 @@ func impersonate(c *zip.Ctx, db orm.DB, app *schema.Application, q authorizeRequ
 }
 
 // signedInHere reports whether actor ("owner/name") holds a live session on the
-// browser making this request — the operator's own proof, beside the hint.
+// browser behind c, on an account that may still sign in.
 func signedInHere(c *zip.Ctx, db orm.DB, actor string) (bool, error) {
-	list, err := sessions.Accounts(c.Context(), c.Fiber(), db)
+	ctx := c.Context()
+	list, err := sessions.Accounts(ctx, c.Fiber(), db)
 	if err != nil {
 		return false, Unanswered("session", err)
 	}
 	for _, sc := range list {
-		if sc.Owner+"/"+sc.Name == actor {
-			return true, nil
+		if sc.Owner+"/"+sc.Name != actor {
+			continue
 		}
+		user, err := store.GetUserByName(ctx, db, sc.Owner, sc.Name)
+		if err = Unanswered("account", err); IsUnanswered(err) {
+			return false, err
+		}
+		return err == nil && user != nil && !user.IsForbidden && !user.IsDeleted, nil
 	}
 	return false, nil
 }

@@ -450,6 +450,28 @@ func TestLink_StartedWithoutABrowserCompletesOnlyInThePersons(t *testing.T) {
 	refused("opened a second time", visit(t, app, address, alice))
 }
 
+// The session of an account disabled since the link was begun opens nothing.
+func TestLink_ADisabledAccountsSessionOpensNothing(t *testing.T) {
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	m := newMockOIDC(t, fedGoogleCID)
+	linkable(t, db, m)
+	alice := sessionCookieFor(t, app)
+	env, _ := beginLink(t, app, "", alice, fedProvGoogle, "conf", testRedirect)
+	if env["status"] != "ok" {
+		t.Fatalf("link did not start: %v", env["msg"])
+	}
+	u := userRow(t, db, "alice")
+	u.IsForbidden = true
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if resp := visit(t, app, env["data"].(string), alice); resp.StatusCode == 302 {
+		t.Errorf("a disabled account's session opened a link: %s", resp.Header.Get("Location"))
+	}
+}
+
 // permitUnlink turns on the application's CanUnlink flag for one provider item —
 // the tenant policy unlink consults before letting a holder disconnect.
 func permitUnlink(t *testing.T, db orm.DB, appClientID, providerName string) {
