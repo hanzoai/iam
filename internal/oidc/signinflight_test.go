@@ -9,14 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
-	"sync"
 	"testing"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/faultdb"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/testhttp"
 	"hanzo.ai/iam/internal/users"
@@ -25,61 +24,8 @@ import (
 	"hanzo.ai/iam/pkg/store"
 )
 
-// heldDB stops the next transactions the function named `at` opens, before they
-// begin, until release.
-type heldDB struct {
-	orm.DB
-	mu      sync.Mutex
-	at      string
-	left    int
-	arrived chan struct{}
-	open    chan struct{}
-}
-
-func (h *heldDB) hold(at string, n int) (arrived <-chan struct{}, release func()) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.at, h.left = at, n
-	h.arrived, h.open = make(chan struct{}, n), make(chan struct{})
-	open := h.open
-	return h.arrived, func() { close(open) }
-}
-
-func (h *heldDB) wait() {
-	var pcs [32]uintptr
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
-	h.mu.Lock()
-	at, arrived, open := h.at, h.arrived, h.open
-	found := false
-	for f, more := frames.Next(); at != "" && h.left > 0; f, more = frames.Next() {
-		if strings.Contains(f.Function, at) {
-			found = true
-			h.left--
-			break
-		}
-		if !more {
-			break
-		}
-	}
-	h.mu.Unlock()
-	if found {
-		arrived <- struct{}{}
-		<-open
-	}
-}
-
-func (h *heldDB) RunInTransaction(ctx context.Context, fn func(orm.DB) error) error {
-	h.wait()
-	return h.DB.RunInTransaction(ctx, fn)
-}
-
-func (h *heldDB) RunInTransactionWith(ctx context.Context, o *orm.TxOptions, fn func(orm.DB) error) error {
-	h.wait()
-	return h.DB.RunInTransactionWith(ctx, o, fn)
-}
-
-func holding(rows orm.DB) (*zip.App, *heldDB) {
-	db := &heldDB{DB: rows}
+func holding(rows orm.DB) (*zip.App, *faultdb.Held) {
+	db := &faultdb.Held{DB: rows}
 	app := zip.New(zip.Config{AppName: "held", DisableStartupMessage: true, ReadBufferSize: testhttp.ReadBufferSize})
 	Route(app.Group(""), db)
 	return app, db
@@ -137,7 +83,7 @@ func TestASignInUnderWayEndsWithTheChange(t *testing.T) {
 		params["codeChallengeMethod"] = "S256"
 		params["type"] = c.kind
 
-		arrived, release := db.hold(c.at, 1)
+		arrived, release := db.Hold(c.at, 1)
 		answer := send(app, jsonReq("POST", PathLogin, params))
 		<-arrived
 		if _, env := putPassword(t, app, s.mine, `{"oldPassword":"old correct horse","password":"Correct horse 9!"}`); env["status"] != "ok" {
@@ -159,7 +105,7 @@ func TestASignInUnderWayEndsWithTheChange(t *testing.T) {
 func TestARefreshUnderWayEndsWithTheChange(t *testing.T) {
 	s := twoBrowsers(t)
 	app, db := holding(s.db)
-	arrived, release := db.hold("oidc.refresh", 1)
+	arrived, release := db.Hold("oidc.refresh", 1)
 	answer := send(app, formReq("POST", PathToken, url.Values{"grant_type": {"refresh_token"}, "client_id": {"conf"}, "refresh_token": {s.refreshToken}}))
 	<-arrived
 	if _, env := putPassword(t, app, s.mine, `{"oldPassword":"old correct horse","password":"Correct horse 9!"}`); env["status"] != "ok" {
@@ -193,7 +139,7 @@ func TestTwoSigninsWithOneCode(t *testing.T) {
 	code := signinCode(t, app)
 	before, _ := aliceHolds(t, s.db)
 
-	arrived, release := db.hold("oidc.signinHandler", 2)
+	arrived, release := db.Hold("oidc.signinHandler", 2)
 	a := send(app, formReqNoBody("POST", PathSignin+"?code="+code))
 	b := send(app, formReqNoBody("POST", PathSignin+"?code="+code))
 	<-arrived
@@ -331,7 +277,7 @@ func TestAProviderSignInUnderWayEndsWithAReset(t *testing.T) {
 
 	gated, db := holding(rows)
 	state, cookie = signin(gated)
-	arrived, release := db.hold("oidc.federationMint", 1)
+	arrived, release := db.Hold("oidc.federationMint", 1)
 	done := make(chan *http.Response, 1)
 	go func() { done <- callback(t, gated, state, "idp-code-2", cookie) }()
 	select {
@@ -374,7 +320,7 @@ func TestAProviderLinkUnderWayEndsWithAReset(t *testing.T) {
 	m.mu.Lock()
 	m.nonce = q.Get("nonce")
 	m.mu.Unlock()
-	arrived, release := db.hold("oidc.federationMint", 1)
+	arrived, release := db.Hold("oidc.federationMint", 1)
 	done := make(chan *http.Response, 1)
 	go func() { done <- callback(t, gated, q.Get("state"), "idp-code", cookie) }()
 	select {
