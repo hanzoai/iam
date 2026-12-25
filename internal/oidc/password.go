@@ -183,6 +183,9 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 
 		var user *schema.User
 		var pwChallengeID string
+		// The session that stays: this browser's, when the person is signed in and
+		// gives the password they are replacing. A reset keeps none.
+		var keep string
 		switch {
 		case in.Code != "":
 			var err error
@@ -202,6 +205,15 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 			}
 			if user == nil {
 				return httpx.Bad(400, "the user does not exist", ""), nil
+			}
+			held, err := sessions.AccountsValue(ctx, sessionCookie(in.Cookie), db)
+			if err != nil {
+				return unstored("session", err), nil
+			}
+			for _, sc := range held {
+				if sc.Owner == owner && sc.Name == name {
+					keep = sc.SID
+				}
 			}
 			// The one human-credential check, so a rotation is subject to the same
 			// lockout as a login and a correct old password clears the running count.
@@ -280,6 +292,11 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 				if !ok {
 					return errCodeGone
 				}
+			}
+			// What was signed in with the old password ends with it, or the password
+			// does not change.
+			if err := store.EndSignIns(ctx, tx, u.Owner, u.Name, keep); err != nil {
+				return err
 			}
 			u.PasswordHash = hash
 			u.PasswordType = cred.TypeArgon2id

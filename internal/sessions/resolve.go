@@ -647,31 +647,7 @@ func RevokeOthers(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name strin
 			keep = sc.SID
 		}
 	}
-	return db.RunInTransaction(ctx, func(tx orm.DB) error {
-		rows := tx.Query("sessions").Filter("Owner=", owner).Filter("Name=", name)
-		return store.Each(ctx, rows, func(key orm.Key, row *schema.Session) error {
-			// A row that cannot be decoded goes by its key.
-			if row == nil {
-				return tx.Delete(ctx, key)
-			}
-			return change(tx, sessionID(row.Owner, row.Name, row.Application), func(_ orm.DB, s *schema.Session) error {
-				if s == nil {
-					return nil
-				}
-				kept := make([]string, 0, 1)
-				for _, sid := range s.SessionId {
-					if sid == keep {
-						kept = append(kept, sid)
-					}
-				}
-				if len(kept) == len(s.SessionId) {
-					return nil
-				}
-				s.SessionId = kept
-				return s.Update()
-			})
-		})
-	})
+	return store.EndSessions(ctx, db, owner, name, keep)
 }
 
 // change hands fn the session row id as the lock holder reads it, nil when there

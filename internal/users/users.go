@@ -776,6 +776,12 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if err := u.UpdateCtx(ctx); err != nil {
 			return err
 		}
+		// A new password ends what was signed in with the old one, or is not set.
+		if in.Password != "" {
+			if err := store.EndSignIns(ctx, tx, existing.Owner, existing.Name, ""); err != nil {
+				return err
+			}
+		}
 		if !moved {
 			return nil
 		}
