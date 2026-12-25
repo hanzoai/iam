@@ -715,10 +715,17 @@ the third thing. Code: `internal/oidc/delegate.go`; tests `TestDelegate_*`.
     actor_token=<its own machine token>     client_credentials or workload grant
     requested_subject=<sub | owner/name>    the person
     org=<slug>                              the org the run bills
-    scope=ai:inference                      schema.Inference, the only one
+    scope=ai:inference                      schema.Inference, always
+                                            + research, workflow:gpu, or route:<METHOD>:<path>
     resource=https://api.hanzo.ai           RFC 8707, on IAM_DELEGATION_AUDIENCES
     lifetime=<seconds>                      ≤ 4h (delegationTTL), one way
     run=<id>                                audit only
+
+**Routes.** `route:POST:/v1/notify/send` names one address the token is for: a
+method and a literal `/v1/` path, at most 32, never beside the science scopes.
+IAM checks the shape only. Cloud decides which routes a token may name at all and
+serves such a token those and nothing else; a Cloud that does not read them
+serves it model calls only. A scheduled workflow uses them.
 
 **Who may ask.** `IAM_DELEGATION_APPS` (clientIds, admin-owned, fail closed) —
 its own list, not `IAM_TOKEN_EXCHANGE_APPS`: a client allowed the narrower act

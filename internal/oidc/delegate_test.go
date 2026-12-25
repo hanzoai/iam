@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -718,6 +719,58 @@ func TestDelegate_autonomousScienceScopesRemainConfined(t *testing.T) {
 	for _, bad := range []string{"research", "workflow:gpu", "ai:inference kms:read", "ai:inference profile"} {
 		if st, body := delegated(t, app, url.Values{"scope": {bad}}); st != 400 || body["error"] != "invalid_scope" {
 			t.Errorf("scope %q: got %d %v, want 400 invalid_scope", bad, st, body)
+		}
+	}
+}
+
+// A delegation may name the routes it is for. The token carries them, sorted,
+// beside ai:inference, so it stays confined and IAM still takes it nowhere.
+func TestDelegate_routesAreLiteralBoundedAndAlone(t *testing.T) {
+	app, db := delegationServer(t)
+	status, tok := delegated(t, app, url.Values{"scope": {
+		"route:POST:/v1/notify/send ai:inference route:GET:/v1/crm/contacts route:POST:/v1/notify/send"}})
+	if status != 200 {
+		t.Fatalf("route delegation refused: %d %v", status, tok)
+	}
+	want := "ai:inference route:GET:/v1/crm/contacts route:POST:/v1/notify/send"
+	if tok["scope"] != want {
+		t.Fatalf("scope = %v, want %q", tok["scope"], want)
+	}
+	raw := tok["access_token"].(string)
+	c, err := verifyToken(context.Background(), db, raw)
+	if err != nil || c.Scope != want || !schema.Confined(c.Scope) {
+		t.Fatalf("verify: err=%v scope=%q", err, c.Scope)
+	}
+	if _, err := VerifyToken(context.Background(), db, raw); err == nil {
+		t.Fatal("IAM bearer check accepted a route token")
+	}
+	got := schema.Routes(c.Scope)
+	if len(got) != 2 || got[1] != (schema.Route{Method: "POST", Path: "/v1/notify/send"}) || got[1].Scope() != "route:POST:/v1/notify/send" {
+		t.Fatalf("routes = %v", got)
+	}
+
+	many := []string{"ai:inference"}
+	for i := 0; i <= 32; i++ {
+		many = append(many, fmt.Sprintf("route:GET:/v1/crm/c%d", i))
+	}
+	for _, bad := range []string{
+		"route:POST:/v1/notify/send",
+		"ai:inference research route:GET:/v1/crm",
+		"ai:inference route:GET:/v1/crm/{{id}}",
+		"ai:inference route:GET:/v1/crm/*",
+		"ai:inference route:GET:/v1/crm/../iam/users",
+		"ai:inference route:GET:/v1/crm/%2e%2e",
+		"ai:inference route:GET:/v1/crm?org=other",
+		"ai:inference route:GET:/v1/crm/",
+		"ai:inference route:GET:/api/crm",
+		"ai:inference route:GET:/v1",
+		"ai:inference route:HEAD:/v1/crm",
+		"ai:inference route::/v1/crm",
+		"ai:inference route:GET:/v1/" + strings.Repeat("a", 130),
+		strings.Join(many, " "),
+	} {
+		if st, body := delegated(t, app, url.Values{"scope": {bad}}); st != 400 || body["error"] != "invalid_scope" {
+			t.Errorf("scope %q: got %d %v, want 400 invalid_scope", bad, st, body["error"])
 		}
 	}
 }

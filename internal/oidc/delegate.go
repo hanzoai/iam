@@ -41,7 +41,7 @@ import (
 //	actor_token=<its own access token>    RFC 8693 §2.1
 //	requested_subject=<sub | owner/name>  the person
 //	org=<slug>                            the org the work bills
-//	scope=ai:inference                    the one scope a delegation carries
+//	scope=ai:inference                    always; may add route:<METHOD>:<path> (schema.DelegationScope)
 //	resource=https://api.hanzo.ai         RFC 8707, on IAM_DELEGATION_AUDIENCES
 //	lifetime=<seconds>                    at most delegationTTL, one way
 //	run=<id>                              recorded, never signed
@@ -176,6 +176,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 		ttl = want
 	}
 	d.ttl = ttl
+	d.scope = scope
 
 	// The person as their own token states them, narrowed to the one org. The
 	// billing claim names the HOME org's pool; acting anywhere else, the person's
@@ -447,6 +448,7 @@ type delegation struct {
 	// known to be allowed to name an org, then the org it named.
 	filed string
 	ttl   time.Duration
+	scope string
 }
 
 // record writes the row. A failed write never fails the act; this is a record.
@@ -456,7 +458,8 @@ func (d delegation) record(ctx context.Context, db orm.DB, status int, why strin
 		Org   string `json:"org,omitempty"`
 		Run   string `json:"run,omitempty"`
 		TTL   int    `json:"ttl,omitempty"`
-	}{d.client, clip(d.org, 128), clip(d.run, 128), int(d.ttl / time.Second)})
+		Scope string `json:"scope,omitempty"`
+	}{d.client, clip(d.org, 128), clip(d.run, 128), int(d.ttl / time.Second), clip(d.scope, 2048)})
 	store.Record(ctx, db, &schema.AuditLog{
 		Owner:        d.filed,
 		Organization: d.filed,

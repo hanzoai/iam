@@ -4,6 +4,7 @@
 package schema
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,7 +25,43 @@ const (
 	Inference            = "ai:inference"
 	DelegatedResearch    = "research"
 	DelegatedWorkflowGPU = "workflow:gpu"
+	// DelegatedRoute prefixes a scope that names one address the token is for,
+	// route:<METHOD>:<path>. A delegation that names routes reaches those and
+	// nothing else; which of them may be named at all is the resource server's to
+	// decide.
+	DelegatedRoute = "route:"
 )
+
+// A delegation names at most maxRoutes routes, each path at most maxRoutePath
+// bytes.
+const (
+	maxRoutes    = 32
+	maxRoutePath = 128
+)
+
+var routeScope = regexp.MustCompile(`^route:(GET|POST|PUT|PATCH|DELETE):/v1(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$`)
+
+// Routes is the method-and-path pairs scope names, in the order it names them.
+func Routes(scope string) []Route {
+	var out []Route
+	for _, f := range strings.Fields(scope) {
+		rest, ok := strings.CutPrefix(f, DelegatedRoute)
+		if !ok {
+			continue
+		}
+		method, path, ok := strings.Cut(rest, ":")
+		if ok {
+			out = append(out, Route{Method: method, Path: path})
+		}
+	}
+	return out
+}
+
+// Route is one address by the method that reaches it.
+type Route struct{ Method, Path string }
+
+// Scope is r as a scope value.
+func (r Route) Scope() string { return DelegatedRoute + r.Method + ":" + r.Path }
 
 // Confined reports whether scope — the space-separated OAuth list (RFC 6749
 // §3.3) — names Inference.
@@ -34,28 +71,34 @@ func Confined(scope string) bool {
 
 // DelegationScope validates and canonicalizes the scope requested on an RFC 8693
 // actor delegation. Every delegation MUST carry Inference (so Confined holds on
-// every token signed by CertDelegation), and may optionally include the bounded
-// autonomous-science sub-scopes (DelegatedResearch, DelegatedWorkflowGPU); any
-// general OAuth/OIDC or unknown scope is rejected.
+// every token signed by CertDelegation), and may add either the autonomous-science
+// sub-scopes (DelegatedResearch, DelegatedWorkflowGPU) or the routes it is for
+// (DelegatedRoute), never both; any general OAuth/OIDC or unknown scope is
+// rejected, and so is a route whose path is not literal.
 func DelegationScope(scope string) (string, bool) {
 	fields := strings.Fields(scope)
 	if len(fields) == 0 {
 		return "", false
 	}
 	var hasInference, hasResearch, hasGPU bool
+	var routes []string
 	for _, f := range fields {
-		switch f {
-		case Inference:
+		switch {
+		case f == Inference:
 			hasInference = true
-		case DelegatedResearch:
+		case f == DelegatedResearch:
 			hasResearch = true
-		case DelegatedWorkflowGPU:
+		case f == DelegatedWorkflowGPU:
 			hasGPU = true
+		case routeScope.MatchString(f) && len(f)-strings.Index(f, "/") <= maxRoutePath:
+			routes = append(routes, f)
 		default:
 			return "", false
 		}
 	}
-	if !hasInference {
+	slices.Sort(routes)
+	routes = slices.Compact(routes)
+	if !hasInference || len(routes) > maxRoutes || (len(routes) > 0 && (hasResearch || hasGPU)) {
 		return "", false
 	}
 	out := []string{Inference}
@@ -65,7 +108,7 @@ func DelegationScope(scope string) (string, bool) {
 	if hasGPU {
 		out = append(out, DelegatedWorkflowGPU)
 	}
-	return strings.Join(out, " "), true
+	return strings.Join(append(out, routes...), " "), true
 }
 
 // Token is an issued OAuth2/OIDC token record (v1 the legacy surface `token`, v2 kind
