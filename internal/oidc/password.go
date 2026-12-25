@@ -257,16 +257,6 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		if err != nil {
 			return httpx.Bad(400, "server_error", ""), nil
 		}
-		if in.Code != "" {
-			ok, err := otp.Consume(ctx, db, user, in.Username, in.Code, nowFunc())
-			if err != nil {
-				return unstored("code", err), nil
-			}
-			if !ok {
-				return httpx.Bad(400, errPasswordCode, ""), nil
-			}
-		}
-
 		// One row-locked write for the digest AND the lockout, through the same seam
 		// every other pre-authentication user-row write uses. Clearing the counter
 		// here rather than in users.Update is deliberate: a full-row admin profile
@@ -274,11 +264,23 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 		// would silently unlock a locked account mid-attack. What retires the run of
 		// guesses is replacing the credential they were aimed at, which is this.
 		//
+		// The code is spent, and the parked sign-in marked, in the same transaction, so
+		// a write that fails leaves both to be used again.
+		//
 		// A code sent to the account's own address and spent here proves that address,
 		// and this write replaces the only password anybody holds — so whoever set the
 		// old one can no longer sign in with it, and the proof is recorded with the
 		// credential it belongs to.
-		if _, err := updateUser(ctx, db, user.Owner, user.Name, func(_ orm.DB, u *schema.User) error {
+		if _, err := updateUser(ctx, db, user.Owner, user.Name, func(tx orm.DB, u *schema.User) error {
+			if in.Code != "" {
+				ok, err := otp.Consume(ctx, tx, user, in.Username, in.Code, nowFunc())
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errCodeGone
+				}
+			}
 			u.PasswordHash = hash
 			u.PasswordType = cred.TypeArgon2id
 			u.PasswordSalt = ""
@@ -291,22 +293,26 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 				u.EmailVerified = true
 			}
 			u.UpdatedTime = now
+			if pwChallengeID != "" {
+				return MarkPasswordChangeComplete(ctx, tx, pwChallengeID)
+			}
 			return nil
-		}); err != nil {
+		}); errors.Is(err, errCodeGone) {
+			return httpx.Bad(400, errPasswordCode, ""), nil
+		} else if errors.Is(err, ErrChallenge) {
+			return httpx.Bad(400, ErrChallenge.Error(), ""), nil
+		} else if err != nil {
 			return unstored("account", err), nil
 		}
 		if pwChallengeID != "" {
-			if err := MarkPasswordChangeComplete(ctx, db, pwChallengeID); err != nil {
-				if a := httpx.Unwritten(err); a != nil {
-					return a, nil
-				}
-				return httpx.Bad(400, ErrChallenge.Error(), ""), nil
-			}
 			return httpx.Good(map[string]any{"challenge": pwChallengeID, "passwordUpdated": true}), nil
 		}
 		return httpx.Good(nil), nil
 	}
 }
+
+// errCodeGone is a code spent by another request between its check and this one.
+var errCodeGone = errors.New("password: the code was already spent")
 
 // unstored answers a password change the store failed, at read or write. What the
 // store said goes to the log.

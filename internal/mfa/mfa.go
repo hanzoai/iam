@@ -241,6 +241,8 @@ func enable(db orm.DB) zip.Handler {
 			return c.JSON(200, errResp("the code from your "+proofWord(mfaType)+" is required"))
 		}
 
+		// spend retires a delivered code, in the transaction that records the factor.
+		var spend func(orm.DB) error
 		switch mfaType {
 		case factor.App:
 			if req.Secret == "" {
@@ -251,7 +253,8 @@ func enable(db orm.DB) zip.Handler {
 			}
 			factor.Add(u, mfaType, req.Secret)
 		case factor.SMS, factor.Email:
-			ok, err := otp.Consume(c.Context(), db, u, factor.Destination(u, mfaType), req.Passcode, nowFunc())
+			to := factor.Destination(u, mfaType)
+			ok, err := otp.Verify(c.Context(), db, u, to, req.Passcode, nowFunc())
 			if a := httpx.Unwritten(err); a != nil {
 				return httpx.Write(c, a)
 			}
@@ -262,6 +265,13 @@ func enable(db orm.DB) zip.Handler {
 				return c.JSON(200, errResp("the code is incorrect or has expired"))
 			}
 			factor.Add(u, mfaType, "")
+			spend = func(tx orm.DB) error {
+				ok, err := otp.Consume(c.Context(), tx, u, to, req.Passcode, nowFunc())
+				if err == nil && !ok {
+					err = errCodeGone
+				}
+				return err
+			}
 		default:
 			return c.JSON(200, errResp("unsupported factor: "+mfaType))
 		}
@@ -283,10 +293,8 @@ func enable(db orm.DB) zip.Handler {
 				return c.JSON(500, errResp("server_error"))
 			}
 		}
-		if enrollCh == nil {
-			err = save(c, db, u)
-		} else {
-			err = db.RunInTransaction(c.Context(), func(tx orm.DB) error {
+		write := func(tx orm.DB) error {
+			if enrollCh != nil {
 				// An enrollment stands on the factors the account held when it was issued:
 				// if those changed, its authority is over, and nothing is written.
 				locked, err := store.LockUser(tx, u)
@@ -296,11 +304,27 @@ func enable(db orm.DB) zip.Handler {
 				if err := oidc.EnrollCurrent(c.Context(), tx, enrollCh, locked); err != nil {
 					return err
 				}
-				if err := save(c, tx, u); err != nil {
+			}
+			if spend != nil {
+				if err := spend(tx); err != nil {
 					return err
 				}
-				return oidc.MarkEnrollComplete(c.Context(), tx, enrollCh.Name, mfaType)
-			})
+			}
+			if err := save(c, tx, u); err != nil {
+				return err
+			}
+			if enrollCh == nil {
+				return nil
+			}
+			return oidc.MarkEnrollComplete(c.Context(), tx, enrollCh.Name, mfaType)
+		}
+		if enrollCh == nil && spend == nil {
+			err = write(db) // one write, and nothing to lose with it
+		} else {
+			err = db.RunInTransaction(c.Context(), write)
+		}
+		if errors.Is(err, errCodeGone) {
+			return c.JSON(200, errResp("the code is incorrect or has expired"))
 		}
 		if errors.Is(err, oidc.ErrEnrollStale) {
 			return c.JSON(http.StatusUnauthorized, errResp(oidc.ErrEnrollStale.Error()))
@@ -322,6 +346,9 @@ func enable(db orm.DB) zip.Handler {
 		return c.JSON(200, okData(data))
 	}
 }
+
+// errCodeGone is a code spent by another request between its check and this one.
+var errCodeGone = errors.New("mfa: the code was already spent")
 
 // disable turns a factor off, so sign-in stops asking for it. Naming no factor turns
 // off ALL of them — the reset path. People may do this for themselves; doing it for
