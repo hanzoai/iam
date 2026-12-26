@@ -106,7 +106,15 @@ type Message struct {
 	// plain-text alternative. Empty for an SMS and for every message worded as text
 	// alone, which is then sent as Body.
 	HTML string
+	// Neutral is the code in words no org wrote. A carrier may send it from the
+	// deployment's own account when Org holds none, under [NeutralSubject]. Empty
+	// for every message that is not a verification code, which only Org's own
+	// account may carry: its text is the org's.
+	Neutral string
 }
+
+// NeutralSubject is the subject of a [Message.Neutral] sent as an email.
+const NeutralSubject = "Your verification code"
 
 // Sender carries one [Message]. It is the ONE seam between this package and the
 // delivery service, and it holds the transport and nothing else — no wording, no
@@ -134,7 +142,7 @@ func message(org, channel, to, code string) Message {
 			code, int(TTL.Minutes())),
 	}
 	if channel == Email {
-		m.Subject = "Your verification code"
+		m.Subject = NeutralSubject
 	}
 	return m
 }
@@ -371,6 +379,9 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	m, err := word(rec.Type, rec.Receiver, code)
 	if err != nil {
 		return err
+	}
+	if purpose == PurposeCode {
+		m.Neutral = message(org, rec.Type, rec.Receiver, code).Body
 	}
 	if err := sender.Send(ctx, m); err != nil {
 		// Nobody holds this code. Retired, it neither reads as sent nor makes the

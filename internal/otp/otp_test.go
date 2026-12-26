@@ -319,6 +319,7 @@ func TestIssueLinkWording(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			want.Neutral = message("hanzo", Channel(tc.dest), Receiver(tc.dest), code).Body
 			if got != want {
 				t.Errorf("sent %+v\nwant %+v", got, want)
 			}
@@ -371,6 +372,7 @@ func TestIssueDesignsTheEmail(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		want.Neutral = message(tc.org, Channel(tc.dest), Receiver(tc.dest), code).Body
 		if got != want {
 			t.Errorf("%s %s: sent %+v\nwant %+v", tc.org, tc.dest, got, want)
 		}
