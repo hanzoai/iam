@@ -29,9 +29,12 @@ type KV interface {
 	Del(ctx context.Context, keys ...string)
 }
 
-// HanzoKV adapts a github.com/hanzokv/go/v9 client to the store.KV interface.
-// Every operation uses a tight timeout so a degraded KV pod never stalls login.
+// HanzoKV adapts either a native Pure-PQ mTLS 1.3 Hanzo KV ZAP client
+// (zap+pq:// / zap+purepq://, port 9653) or a github.com/hanzokv/go/v9 RESP
+// client to the store.KV interface. Every operation uses a tight timeout so a
+// degraded KV pod never stalls login.
 type HanzoKV struct {
+	zap     *zapKVClient
 	client  kv.UniversalClient
 	prefix  string
 	timeout time.Duration
@@ -53,12 +56,27 @@ func NewHanzoKV(client kv.UniversalClient, prefix string) *HanzoKV {
 	}
 }
 
-// OpenKV connects to a Hanzo KV / Valkey / Redis endpoint (supporting kv://,
-// kvs://, valkey://, redis://, rediss://) and returns a ready KV adapter.
+// OpenKV connects to a Hanzo KV endpoint.
+//
+// Pure-PQ mTLS 1.3 binary ZAP endpoints (zap+pq://, zap+purepq://, default port
+// 9653) are preferred for in-cluster traffic. Plaintext zap:// and non-Pure-PQ
+// zap+tls:// endpoints are refused fail-closed. Legacy RESP endpoints (kv://,
+// kvs://, valkey://, redis://, rediss://) remain supported for fallback.
 func OpenKV(ctx context.Context, rawURL string) (*HanzoKV, error) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
 		return nil, fmt.Errorf("store: empty KV URL")
+	}
+	if isZAPKVScheme(u) {
+		zc, err := openZAPKV(ctx, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &HanzoKV{
+			zap:     zc,
+			prefix:  "iam:v1:",
+			timeout: 50 * time.Millisecond,
+		}, nil
 	}
 	parsed, err := url.Parse(u)
 	if err != nil {
@@ -89,18 +107,34 @@ func OpenKV(ctx context.Context, rawURL string) (*HanzoKV, error) {
 
 // Close closes the underlying Hanzo KV connection pool.
 func (h *HanzoKV) Close() error {
-	if h == nil || h.client == nil {
+	if h == nil {
+		return nil
+	}
+	if h.zap != nil {
+		return h.zap.Close()
+	}
+	if h.client == nil {
 		return nil
 	}
 	return h.client.Close()
 }
 
 func (h *HanzoKV) Get(ctx context.Context, key string) ([]byte, bool) {
-	if h == nil || h.client == nil {
+	if h == nil {
 		return nil, false
 	}
 	c, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
+	if h.zap != nil {
+		b, err := h.zap.Get(c, h.prefix+key)
+		if err != nil || len(b) == 0 {
+			return nil, false
+		}
+		return b, true
+	}
+	if h.client == nil {
+		return nil, false
+	}
 	b, err := h.client.Get(c, h.prefix+key).Bytes()
 	if err != nil || len(b) == 0 {
 		return nil, false
@@ -109,16 +143,23 @@ func (h *HanzoKV) Get(ctx context.Context, key string) ([]byte, bool) {
 }
 
 func (h *HanzoKV) Set(ctx context.Context, key string, val []byte, ttl time.Duration) {
-	if h == nil || h.client == nil || len(val) == 0 || ttl <= 0 {
+	if h == nil || len(val) == 0 || ttl <= 0 {
 		return
 	}
 	c, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
+	if h.zap != nil {
+		_ = h.zap.Set(c, h.prefix+key, val, ttl)
+		return
+	}
+	if h.client == nil {
+		return
+	}
 	_ = h.client.Set(c, h.prefix+key, val, ttl).Err()
 }
 
 func (h *HanzoKV) Del(ctx context.Context, keys ...string) {
-	if h == nil || h.client == nil || len(keys) == 0 {
+	if h == nil || len(keys) == 0 {
 		return
 	}
 	prefixed := make([]string, len(keys))
@@ -127,6 +168,13 @@ func (h *HanzoKV) Del(ctx context.Context, keys ...string) {
 	}
 	c, cancel := context.WithTimeout(ctx, h.timeout)
 	defer cancel()
+	if h.zap != nil {
+		_ = h.zap.Del(c, prefixed...)
+		return
+	}
+	if h.client == nil {
+		return
+	}
 	_ = h.client.Del(c, prefixed...).Err()
 }
 

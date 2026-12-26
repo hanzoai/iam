@@ -126,10 +126,17 @@ func report(err error) {
 	slog.Log(context.Background(), level, "iam: store", "err", err)
 }
 
-// hostPort resolves a Hanzo SQL / datastore address to the host:port the ZAP
-// transport dials. It accepts the scheme-qualified form (sql://host, datastore://host)
-// or a bare host:port, and rejects a wire scheme it forked from — Hanzo SQL is
-// addressed as sql://, never postgres://. Empty stays empty (orm localhost default).
+// hostPort resolves a Hanzo SQL / datastore address to the address the ZAP
+// transport dials. It accepts:
+//   - bare host:port (or empty for the orm localhost default)
+//   - plain scheme-qualified form (sql://host, datastore://host)
+//   - Pure-PQ mTLS 1.3 ZAP schemes (sql+pq://, sql+purepq://, sql+pq+zt://,
+//     sql+purepq+zt://, datastore+pq://, datastore+purepq://, datastore+pq+zt://,
+//     datastore+purepq+zt://, zap+pq://, zap+purepq://, zap+pq+zt://, zap+purepq+zt://),
+//     which are preserved so hanzo.ai/orm/db enforces fail-closed Pure-PQ mTLS 1.3
+//
+// It rejects wire schemes it forked from (postgres://, postgresql://, mysql://)
+// and cross-backend mismatches.
 func hostPort(scheme, addr string) (string, error) {
 	if addr == "" {
 		return "", nil
@@ -138,8 +145,22 @@ func hostPort(scheme, addr string) (string, error) {
 	if i < 0 {
 		return addr, nil
 	}
-	if got := addr[:i]; got != scheme {
-		return "", fmt.Errorf("store: %s backend is addressed as %s://, not %s://", scheme, scheme, got)
+	got := strings.ToLower(addr[:i])
+	rest := addr[i+3:]
+	switch got {
+	case scheme:
+		return rest, nil
+	case "zap+pq", "zap+purepq", "zap+pq+zt", "zap+purepq+zt":
+		return got + "://" + rest, nil
+	case scheme + "+pq", scheme + "+purepq", scheme + "+pq+zt", scheme + "+purepq+zt":
+		// hanzo.ai/orm/db.resolveZapTLSConfig recognizes sql+pq*:// and zap+pq*://.
+		// Normalize datastore+pq*:// to zap+pq*:// so Pure-PQ mTLS 1.3 is enforced
+		// identically for both sql and datastore backends.
+		if scheme == "datastore" {
+			return "zap" + got[len(scheme):] + "://" + rest, nil
+		}
+		return got + "://" + rest, nil
+	default:
+		return "", fmt.Errorf("store: %s backend is addressed as %s:// or %s+pq://, not %s://", scheme, scheme, scheme, got)
 	}
-	return addr[i+3:], nil
 }

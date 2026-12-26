@@ -56,12 +56,20 @@ func TestHostPort(t *testing.T) {
 		wantErr            bool
 	}{
 		{"sql", "sql://a:9651", "a:9651", false},
+		{"sql", "sql+pq://a:9651", "sql+pq://a:9651", false},
+		{"sql", "sql+purepq://a:9651", "sql+purepq://a:9651", false},
+		{"sql", "sql+pq+zt://sql.zt", "sql+pq+zt://sql.zt", false},
+		{"sql", "zap+pq://a:9651", "zap+pq://a:9651", false},
 		{"sql", "a:9651", "a:9651", false},
 		{"sql", "", "", false},
 		{"datastore", "datastore://b:9655", "b:9655", false},
+		{"datastore", "datastore+pq://b:9655", "zap+pq://b:9655", false},
+		{"datastore", "datastore+purepq://b:9655", "zap+purepq://b:9655", false},
+		{"datastore", "zap+pq://b:9655", "zap+pq://b:9655", false},
 		{"sql", "postgresql://a", "", true},
 		{"sql", "postgres://a", "", true},
 		{"datastore", "sql://a", "", true},
+		{"datastore", "sql+pq://a:9651", "", true},
 	} {
 		got, err := hostPort(tc.scheme, tc.addr)
 		if tc.wantErr {
