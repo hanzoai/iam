@@ -105,7 +105,6 @@ require (
 	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.40.0 // indirect
 	golang.org/x/tools v0.47.0 // indirect
-	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	hanzo.ai/csqlite v0.1.4 // indirect
 	hanzo.ai/dbx v1.17.6 // indirect
@@ -119,7 +118,7 @@ require (
 	lux.network/log v1.6.5 // indirect
 	lux.network/math v1.5.6 // indirect
 	lux.network/mdns v0.2.2 // indirect
-	lux.network/metric v1.11.5 // indirect
+	lux.network/metric v1.11.6-0.20261227102854-8b26db7e9205 // indirect
 	lux.network/mock v0.2.1 // indirect
 	lux.network/zap v1.2.15-0.20261227074439-9babd1952550 // indirect
 	modernc.org/libc v1.72.3 // indirect
