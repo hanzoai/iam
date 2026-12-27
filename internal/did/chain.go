@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,10 +15,13 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"time"
 
 	"lux.network/geth/common"
 	luxcrypto "lux.network/geth/crypto"
 	"lux.network/geth/rlp"
+
+	"hanzo.ai/iam/pkg/zapclient"
 )
 
 // The chain leg: a JSON-RPC client and a legacy EIP-155 transaction signer, and
@@ -31,10 +35,34 @@ import (
 // estate accepts, including the ones that never activated London. A fee market
 // would buy nothing here: these transactions are not competing for inclusion.
 
-// rpc is a minimal JSON-RPC 2.0 caller over one endpoint.
+// rpc is a minimal JSON-RPC 2.0 caller over one endpoint (Pure-PQ ZAP-HTTP when
+// the endpoint uses a zap+pq:// / zap+purepq:// / zap:// scheme, or HTTPS).
 type rpc struct {
-	url    string
-	client *http.Client
+	url     string
+	client  *http.Client
+	closeFn func()
+}
+
+// newRPC constructs an rpc client, routing zap+pq:// / zap+purepq:// / zap://
+// endpoints over Pure-PQ mTLS 1.3 ZAP-HTTP (zap-proto.io/http).
+func newRPC(endpoint string, httpClient *http.Client, tlsCfg *tls.Config) (rpc, error) {
+	if zapclient.IsZAPURL(endpoint) && httpClient == nil {
+		baseURL, cli, closeFn, err := zapclient.NewHTTPClient(endpoint, tlsCfg, 20*time.Second)
+		if err != nil {
+			return rpc{}, fmt.Errorf("did: zap rpc: %w", err)
+		}
+		return rpc{url: baseURL, client: cli, closeFn: closeFn}, nil
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+	return rpc{url: endpoint, client: httpClient}, nil
+}
+
+func (r rpc) close() {
+	if r.closeFn != nil {
+		r.closeFn()
+	}
 }
 
 type rpcError struct {

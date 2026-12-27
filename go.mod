@@ -43,6 +43,7 @@ require (
 	lux.network/crypto v1.20.18
 	lux.network/geth v1.20.7
 	zap-proto.io/fiber/v3 v3.4.2
+	zap-proto.io/go v1.9.10
 	zap-proto.io/http v0.3.14
 	zap-proto.io/zip v1.37.51
 )
@@ -125,6 +126,5 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 	modernc.org/sqlite v1.51.0 // indirect
-	zap-proto.io/go v1.9.10 // indirect
 	zap-proto.io/mcp v1.0.7 // indirect
 )

@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -42,7 +41,12 @@ import (
 // leaving an operator to wonder why nothing is being written.
 const (
 	// EnvRPC is the JSON-RPC endpoint of the chain the registry lives on.
+	// Accepts both Pure-PQ ZAP (zap+pq://...) and HTTPS endpoints.
 	EnvRPC = "IAM_DID_RPC"
+	// EnvRPCZAP is an optional Pure-PQ ZAP JSON-RPC endpoint (e.g.
+	// zap+pq://lux-mainnet.zt:9653/v1/bc/C/rpc) preferred over IAM_DID_RPC
+	// when set.
+	EnvRPCZAP = "IAM_DID_ZAP_RPC"
 	// EnvRegistry is the DIDRegistry contract address (0x-prefixed).
 	//
 	// There is no default, deliberately. An address that ships in source is an
@@ -102,7 +106,10 @@ type Registry struct {
 // FromEnv builds the Registry a deployment configured, or (nil, nil) when it
 // configured none — the off state, which is not an error.
 func FromEnv() (*Registry, error) {
-	rpcURL := env(EnvRPC)
+	rpcURL := env(EnvRPCZAP)
+	if rpcURL == "" {
+		rpcURL = env(EnvRPC)
+	}
 	contract := env(EnvRegistry)
 	chain := env(EnvChain)
 	keyFile := env(EnvKeyFile)
@@ -136,8 +143,12 @@ func FromEnv() (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("did: %w", err)
 	}
+	chainRPC, err := newRPC(rpcURL, nil, nil)
+	if err != nil {
+		return nil, err
+	}
 	return &Registry{
-		rpc:      rpc{url: rpcURL, client: &http.Client{Timeout: 20 * time.Second}},
+		rpc:      chainRPC,
 		contract: common.HexToAddress(contract),
 		chainID:  id,
 		key:      k,

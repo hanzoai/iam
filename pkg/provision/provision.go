@@ -35,6 +35,7 @@ package provision
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,11 +46,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/goccy/go-yaml"
 
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/zapclient"
 )
 
 // Doc is a provision document: the complete app graph for one or more orgs.
@@ -668,12 +671,20 @@ type AccountResult struct {
 }
 
 // Reconciler converges a live IAM onto derived clients over the admin upsert
-// endpoint.
+// endpoint. Pure-PQ ZAP (ZAPEndpoint or zap+pq:// BaseURL) is preferred over
+// plaintext HTTP when configured.
 type Reconciler struct {
 	BaseURL string
-	Token   string
-	HTTP    *http.Client
-	DryRun  bool
+	// ZAPEndpoint is an optional Pure-PQ ZAP endpoint (e.g. zap+pq://iam.zt:9653)
+	// preferred over BaseURL when set. BaseURL also accepts zap+pq:// directly.
+	ZAPEndpoint string
+	// ZAPTLS overrides the Pure-PQ mTLS client config used for ZAPEndpoint /
+	// zap+pq:// BaseURL. Nil loads the canonical PQ bundle from env or
+	// /etc/hanzo/pq-zap-tls.
+	ZAPTLS *tls.Config
+	Token  string
+	HTTP   *http.Client
+	DryRun bool
 	// Credentials resolves an account's `kms://<path>` passwordRef to a plaintext
 	// password. Nil, or a resolver that reports os.ErrNotExist, means NO password
 	// is sent and the upsert PRESERVES the credential the account already has.
@@ -684,6 +695,52 @@ type Reconciler struct {
 	// reads what that path already delivered. DirCredentials is the one
 	// implementation; a test supplies its own.
 	Credentials func(kmsPath string) (string, error)
+
+	zapMu      sync.Mutex
+	zapReady   bool
+	zapBaseURL string
+	zapClient  *http.Client
+	zapClose   func()
+	zapErr     error
+}
+
+// Close releases pooled idle ZAP connections if a ZAP transport was opened.
+func (r *Reconciler) Close() {
+	r.zapMu.Lock()
+	fn := r.zapClose
+	r.zapClose = nil
+	r.zapMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (r *Reconciler) resolveTransport() (baseURL string, client *http.Client, err error) {
+	zapTarget := strings.TrimSpace(r.ZAPEndpoint)
+	if zapTarget == "" && zapclient.IsZAPURL(r.BaseURL) {
+		zapTarget = strings.TrimSpace(r.BaseURL)
+	}
+	if zapTarget == "" && strings.TrimSpace(r.BaseURL) == "" && r.HTTP == nil {
+		if envZAP := strings.TrimSpace(os.Getenv("HANZO_IAM_ZAP_URL")); envZAP != "" {
+			zapTarget = envZAP
+		}
+	}
+	if zapTarget != "" {
+		if !zapclient.IsZAPURL(zapTarget) {
+			zapTarget = "zap+pq://" + zapTarget
+		}
+		r.zapMu.Lock()
+		defer r.zapMu.Unlock()
+		if !r.zapReady {
+			r.zapReady = true
+			r.zapBaseURL, r.zapClient, r.zapClose, r.zapErr = zapclient.NewHTTPClient(zapTarget, r.ZAPTLS, 30*time.Second)
+		}
+		return r.zapBaseURL, r.zapClient, r.zapErr
+	}
+	if r.HTTP == nil {
+		r.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	return strings.TrimRight(r.BaseURL, "/"), r.HTTP, nil
 }
 
 // DirCredentials resolves a KMS path against a directory of mounted credential
@@ -833,18 +890,22 @@ func (r *Reconciler) upsert(ctx context.Context, c Client) (string, error) {
 // The request body is never logged or wrapped into an error: the account body
 // carries a password.
 func (r *Reconciler) post(ctx context.Context, path string, body, out any) error {
+	baseURL, cli, err := r.resolveTransport()
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.BaseURL, "/")+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 
-	resp, err := r.HTTP.Do(req)
+	resp, err := cli.Do(req)
 	if err != nil {
 		return err
 	}
