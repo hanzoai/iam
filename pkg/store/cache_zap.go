@@ -28,6 +28,7 @@ import (
 // Wire constants matching hanzoai/kv/modules/zap/zap_protocol.h.
 const (
 	zapKVMagic       = "ZAP\x00"
+	zapKVMagicU32    = uint32('Z') | uint32('A')<<8 | uint32('P')<<16
 	zapKVVersion     = uint16(1)
 	zapKVHeaderSize  = 16
 	zapKVRootFixed   = 20 // [0..3] reserved, [4..11] path ptr, [12..19] body ptr
@@ -39,6 +40,13 @@ const (
 	zapKVDefaultPort = "9653"
 	zapKVMaxFrame    = 16 << 20
 )
+
+var zapKVReqBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+}
 
 var errZAPKVNotFound = errors.New("store: kv zap: not found")
 
@@ -274,13 +282,24 @@ func (c *zapKVClient) putConn(conn *tls.Conn) {
 }
 
 func encodeZAPKVRequest(path string, body []byte) []byte {
+	return encodeZAPKVRequestInto(nil, path, body)
+}
+
+func encodeZAPKVRequestInto(dst []byte, path string, body []byte) []byte {
 	const rootOff = zapKVHeaderSize
 	pathOff := rootOff + zapKVRootFixed
 	bodyOff := pathOff + len(path)
 	total := (bodyOff + len(body) + 7) &^ 7
 
-	buf := make([]byte, total)
-	copy(buf[0:4], zapKVMagic)
+	var buf []byte
+	if cap(dst) >= total {
+		buf = dst[:total]
+		clear(buf[:pathOff])
+		clear(buf[bodyOff+len(body) : total])
+	} else {
+		buf = make([]byte, total)
+	}
+	binary.LittleEndian.PutUint32(buf[0:4], zapKVMagicU32)
 	binary.LittleEndian.PutUint16(buf[4:6], zapKVVersion)
 	binary.LittleEndian.PutUint16(buf[6:8], zapKVMsgType)
 	binary.LittleEndian.PutUint32(buf[8:12], uint32(rootOff))
@@ -305,7 +324,7 @@ func decodeZAPKVResponse(frame []byte) (uint32, []byte, error) {
 	if len(frame) < zapKVHeaderSize {
 		return 0, nil, errors.New("kv zap: truncated header")
 	}
-	if string(frame[0:4]) != zapKVMagic {
+	if binary.LittleEndian.Uint32(frame[0:4]) != zapKVMagicU32 {
 		return 0, nil, fmt.Errorf("kv zap: invalid magic %q", frame[0:4])
 	}
 	if ver := binary.LittleEndian.Uint16(frame[4:6]); ver != zapKVVersion {
@@ -335,7 +354,7 @@ func readZAPKVFrame(r io.Reader) ([]byte, error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
-	if string(hdr[0:4]) != zapKVMagic {
+	if binary.LittleEndian.Uint32(hdr[0:4]) != zapKVMagicU32 {
 		return nil, fmt.Errorf("kv zap: invalid response magic %q", hdr[0:4])
 	}
 	if ver := binary.LittleEndian.Uint16(hdr[4:6]); ver != zapKVVersion {
@@ -359,7 +378,14 @@ func (c *zapKVClient) roundTrip(ctx context.Context, path string, reqBody []byte
 	if err := ctx.Err(); err != nil {
 		return 0, nil, err
 	}
-	frame := encodeZAPKVRequest(path, reqBody)
+	bp := zapKVReqBufPool.Get().(*[]byte)
+	frame := encodeZAPKVRequestInto(*bp, path, reqBody)
+	defer func() {
+		if cap(frame) <= 64<<10 {
+			*bp = frame[:0]
+		}
+		zapKVReqBufPool.Put(bp)
+	}()
 	for attempt := 0; attempt < 2; attempt++ {
 		conn, reused, err := c.getConn(ctx)
 		if err != nil {

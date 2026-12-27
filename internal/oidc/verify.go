@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -13,6 +14,14 @@ import (
 
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
+)
+
+// Pre-built JWT parsers for the common zero-extra-options path (avoiding
+// per-call Parser + option slice allocations while still delegating clock
+// reads to nowFunc so tests overriding nowFunc stay exact).
+var (
+	pqTokenParser     = jwt.NewParser(jwt.WithValidMethods(pqAcceptedAlgs), jwt.WithTimeFunc(func() time.Time { return nowFunc() }))
+	legacyTokenParser = jwt.NewParser(jwt.WithValidMethods(legacyAcceptedAlgs), jwt.WithTimeFunc(func() time.Time { return nowFunc() }))
 )
 
 // Token verification is a pure reduction of a signed value: read the `kid`,
@@ -29,14 +38,24 @@ import (
 // as every OIDC route, and is an access token this IAM issued. Uses the active
 // process CryptoPolicy (Pure-PQ MLDSA65 by default).
 func VerifyToken(ctx context.Context, db orm.DB, tokenStr string) (*Claims, error) {
-	return verifyBearerWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy())
+	claims, _, _, err := verifyBearerUserWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy())
+	return claims, err
+}
+
+// VerifyTokenUser verifies a bearer access token like VerifyToken and also
+// returns the user row already loaded for the revocation/voids check when
+// loaded is true (non-Program tokens), so authz.resolve avoids a redundant
+// second GetUserBySubject database round-trip on every authenticated request.
+func VerifyTokenUser(ctx context.Context, db orm.DB, tokenStr string) (claims *Claims, user *schema.User, loaded bool, err error) {
+	return verifyBearerUserWithPolicy(ctx, db, tokenStr, CurrentCryptoPolicy())
 }
 
 // VerifyTokenWithPolicy verifies a bearer access token under an explicit
 // CryptoPolicy without mutating process-wide state. The zero CryptoPolicy
 // enforces native post-quantum MLDSA65 only.
 func VerifyTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy) (*Claims, error) {
-	return verifyBearerWithPolicy(ctx, db, tokenStr, p)
+	claims, _, _, err := verifyBearerUserWithPolicy(ctx, db, tokenStr, p)
+	return claims, err
 }
 
 // errNotBearer refuses a signed token that is not an access token: an id_token
@@ -61,18 +80,23 @@ func verifyBearer(ctx context.Context, db orm.DB, tokenStr string) (*Claims, err
 }
 
 func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy) (*Claims, error) {
+	claims, _, _, err := verifyBearerUserWithPolicy(ctx, db, tokenStr, p)
+	return claims, err
+}
+
+func verifyBearerUserWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p CryptoPolicy) (*Claims, *schema.User, bool, error) {
 	claims, err := parseTokenWithPolicy(ctx, db, tokenStr, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
 	// A runner's token (hanzo_runner) is the Factory's. It names the Factory as its
 	// audience, which this check does not compare, so the marker is what keeps it from
 	// being a bearer here.
 	if claims.TokenType != "access-token" || len(claims.Audience) == 0 || !accepts(claims.Issuer) || claims.Runner != nil {
-		return nil, errNotBearer
+		return nil, nil, false, errNotBearer
 	}
 	if schema.Confined(claims.Scope) {
-		return nil, errConfined
+		return nil, nil, false, errConfined
 	}
 	// A token its subject's account voided (schema.User.Voids) speaks for authority
 	// that account no longer holds: it was demoted or removed after the token was
@@ -83,17 +107,18 @@ func verifyBearerWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p C
 	if claims.Type != schema.Program {
 		u, err := store.GetUserBySubject(ctx, db, claims.Subject)
 		if err != nil {
-			return nil, Unanswered("subject", err)
+			return nil, nil, false, Unanswered("subject", err)
 		}
 		var iat int64
 		if claims.IssuedAt != nil {
 			iat = claims.IssuedAt.Unix()
 		}
 		if u.Voids(iat) {
-			return nil, errVoided
+			return nil, nil, false, errVoided
 		}
+		return claims, u, true, nil
 	}
-	return claims, nil
+	return claims, nil, false, nil
 }
 
 // errVoided refuses a token minted before its account's epoch (store.Void).
@@ -160,6 +185,16 @@ func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p Cry
 			return nil, err
 		}
 		return pub, nil
+	}
+	if len(extra) == 0 {
+		parser := pqTokenParser
+		if p.AllowLegacyClassicalCrypto {
+			parser = legacyTokenParser
+		}
+		if _, err := parser.ParseWithClaims(tokenStr, claims, keyFunc); err != nil {
+			return nil, err
+		}
+		return claims, nil
 	}
 	opts := append([]jwt.ParserOption{
 		jwt.WithValidMethods(acceptedAlgsFor(p)),

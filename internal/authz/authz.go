@@ -64,6 +64,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -359,6 +360,9 @@ func readTarget(c *zip.Ctx) (owner, name string, ok bool) {
 	// owner, and fail-closed refused a caller reading its own record.
 	if o, n := c.Param("owner"), c.Param("name"); o != "" {
 		return o, n, true
+	}
+	if len(c.Fiber().Request().URI().QueryString()) == 0 {
+		return "", "", true
 	}
 	// THE MAP THE BINDER READS, not c.Query, and read the way the binder reads it.
 	// A query key may repeat, and the two readers disagree on which value it has:
@@ -716,6 +720,7 @@ func Control(db orm.DB) zip.Handler {
 	// The call plane is a SUBTREE — its constant ends in "/" — so its door is the
 	// collection itself and everything beneath it.
 	callPath := strings.TrimSuffix(zip.CallPath, "/")
+	callPrefix := callPath + "/"
 	return func(c *zip.Ctx) error {
 		// THE SPELLING THE ROUTER MATCHED, not the one the caller typed. The router
 		// lowercases the path and strips EVERY trailing slash before it matches
@@ -724,16 +729,37 @@ func Control(db orm.DB) zip.Handler {
 		// path — or one stripping a single slash — therefore decides about a different
 		// string than the router routed, and every door stands open under the
 		// spellings its normalization missed. Normalize the SAME WAY the router does,
-		// once, here, so the gate and the router agree on what was asked for.
-		p := strings.TrimRight(strings.ToLower(c.Path()), "/")
-		switch {
-		case p == mcpPath, p == zip.SpecPath, p == zip.DocsPath,
-			p == zip.GraphPath, p == zip.PluginPath,
-			p == callPath, strings.HasPrefix(p, callPath+"/"):
+		// without allocating on non-control paths.
+		p := strings.TrimRight(c.Path(), "/")
+		if asciiEqualFold(p, mcpPath) ||
+			asciiEqualFold(p, zip.SpecPath) ||
+			asciiEqualFold(p, zip.DocsPath) ||
+			asciiEqualFold(p, zip.GraphPath) ||
+			asciiEqualFold(p, zip.PluginPath) ||
+			asciiEqualFold(p, callPath) ||
+			(len(p) >= len(callPrefix) && asciiEqualFold(p[:len(callPrefix)], callPrefix)) {
 			return guard(c)
 		}
 		return c.Continue()
 	}
+}
+
+// asciiEqualFold reports whether a equals lower (an all-lowercase ASCII target)
+// under ASCII case-folding without allocating.
+func asciiEqualFold(a, lower string) bool {
+	if len(a) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Authorize is the AUTHORIZATION hook. It is installed with Authorize on the
@@ -848,6 +874,28 @@ type scoped interface {
 // (directly, or promoted from an embedded record), read reflectively so no entity
 // needs bespoke binding and an attacker-supplied nested sub-struct is never a
 // target.
+type targetFieldSpec struct {
+	ownerIdx []int
+	nameIdx  []int
+}
+
+var targetFieldCache sync.Map // reflect.Type -> targetFieldSpec
+
+func lookupTargetFields(t reflect.Type) targetFieldSpec {
+	if v, ok := targetFieldCache.Load(t); ok {
+		return v.(targetFieldSpec)
+	}
+	var spec targetFieldSpec
+	if f, ok := t.FieldByName("Owner"); ok && f.Type.Kind() == reflect.String {
+		spec.ownerIdx = f.Index
+	}
+	if f, ok := t.FieldByName("Name"); ok && f.Type.Kind() == reflect.String {
+		spec.nameIdx = f.Index
+	}
+	targetFieldCache.Store(t, spec)
+	return spec
+}
+
 func decodedTarget(in any) (owner, name string) {
 	if o, ok := in.(owned); ok {
 		return o.AuthzTarget()
@@ -862,19 +910,32 @@ func decodedTarget(in any) (owner, name string) {
 	if v.Kind() != reflect.Struct {
 		return "", ""
 	}
-	return stringField(v, "Owner"), stringField(v, "Name")
+	spec := lookupTargetFields(v.Type())
+	return fieldByIndexString(v, spec.ownerIdx), fieldByIndexString(v, spec.nameIdx)
 }
 
-// stringField returns the string value of the named field (traversing embedded
-// anonymous fields via FieldByName), or "" when the field is absent or not a
-// string. FieldByName does not descend named sub-fields, so it reads the record's
-// own owner, never one nested under an unrelated field.
-func stringField(v reflect.Value, name string) string {
-	f := v.FieldByName(name)
-	if f.IsValid() && f.Kind() == reflect.String {
-		return f.String()
+func fieldByIndexString(v reflect.Value, idx []int) string {
+	switch len(idx) {
+	case 0:
+		return ""
+	case 1:
+		return v.Field(idx[0]).String()
+	default:
+		cur := v
+		for _, i := range idx {
+			if cur.Kind() == reflect.Pointer {
+				if cur.IsNil() {
+					return ""
+				}
+				cur = cur.Elem()
+			}
+			cur = cur.Field(i)
+		}
+		if cur.Kind() == reflect.String {
+			return cur.String()
+		}
+		return ""
 	}
-	return ""
 }
 
 // resolve turns the verified bearer into a Principal, failing closed on a
@@ -900,7 +961,7 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 		return nil, "", errNoBearer
 	}
 	ctx := c.Context()
-	claims, err := oidc.VerifyToken(ctx, db, bearer)
+	claims, u, userLoaded, err := oidc.VerifyTokenUser(ctx, db, bearer)
 	if err != nil {
 		return nil, "", err
 	}
@@ -923,9 +984,13 @@ func resolve(c *zip.Ctx, db orm.DB) (*principal.Principal, string, error) {
 	// Super from the LOADED record — never from the `owner` claim (the app's org), so
 	// a token whose owner claim names admin but whose subject is a tenant user gets
 	// the tenant's authority, not the claim's (the org-confusion defense).
-	u, err := store.GetUserBySubject(ctx, db, claims.Subject)
-	if err != nil {
-		return nil, "", oidc.Unanswered("subject", err) // fail closed: cannot establish the principal
+	// For non-Program tokens, VerifyTokenUser already loaded u from the exact same
+	// store.GetUserBySubject call for the Voids check, avoiding a duplicate DB read.
+	if !userLoaded {
+		u, err = store.GetUserBySubject(ctx, db, claims.Subject)
+		if err != nil {
+			return nil, "", oidc.Unanswered("subject", err) // fail closed: cannot establish the principal
+		}
 	}
 	if u != nil {
 		if u.IsForbidden || u.IsDeleted {

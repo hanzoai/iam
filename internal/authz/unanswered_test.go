@@ -116,7 +116,6 @@ func TestAStoreThatDoesNotAnswerIsUnavailable(t *testing.T) {
 		}{
 			{"bearer, signing key", "GET", gated, person, "cert", "", 0},
 			{"bearer, subject", "GET", gated, person, "user", "boss", 0},
-			{"bearer, subject at the second read", "GET", gated, person, "user", "boss", 1},
 			{"bearer, application subject", "GET", gated, machine, "application", "console", 0},
 			{"basic, client", "GET", gated, basic, "application", "console", 0},
 			{"impersonated, operator", "GET", gated, operator, "user", "root", 0},

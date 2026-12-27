@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,6 +185,8 @@ func (h *HanzoKV) Del(ctx context.Context, keys ...string) {
 
 type cacheEntry struct {
 	data      []byte
+	app       *schema.Application
+	prov      *schema.Provider
 	expiresAt time.Time
 }
 
@@ -195,6 +200,7 @@ type hotCache struct {
 var (
 	activeCache atomic.Pointer[hotCache]
 	sharedKV    atomic.Pointer[kvBox]
+	dbPrefixMap sync.Map // comparable orm.DB -> string
 )
 
 type kvBox struct {
@@ -255,34 +261,25 @@ func DisableCache() {
 	activeCache.Store(nil)
 }
 
-func (c *hotCache) get(ctx context.Context, l1Key, l2Key string) ([]byte, bool) {
+func (c *hotCache) getEntry(ctx context.Context, l1Key, l2Key string) (cacheEntry, bool) {
 	now := time.Now()
 	c.mu.RLock()
 	e, ok := c.l1[l1Key]
 	c.mu.RUnlock()
 	if ok && now.Before(e.expiresAt) {
-		return e.data, true
+		return e, true
 	}
 	if c.l2 != nil {
 		if b, hit := c.l2.Get(ctx, l2Key); hit {
-			c.setL1(l1Key, b, now.Add(c.ttl))
-			return b, true
+			entry := cacheEntry{data: b, expiresAt: now.Add(c.ttl)}
+			c.setL1Entry(l1Key, entry)
+			return entry, true
 		}
 	}
-	return nil, false
+	return cacheEntry{}, false
 }
 
-func (c *hotCache) set(ctx context.Context, l1Key, l2Key string, data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	c.setL1(l1Key, data, time.Now().Add(c.ttl))
-	if c.l2 != nil {
-		c.l2.Set(ctx, l2Key, data, c.ttl)
-	}
-}
-
-func (c *hotCache) setL1(l1Key string, data []byte, exp time.Time) {
+func (c *hotCache) setL1Entry(l1Key string, entry cacheEntry) {
 	c.mu.Lock()
 	if len(c.l1) > 4096 {
 		now := time.Now()
@@ -292,7 +289,7 @@ func (c *hotCache) setL1(l1Key string, data []byte, exp time.Time) {
 			}
 		}
 	}
-	c.l1[l1Key] = cacheEntry{data: data, expiresAt: exp}
+	c.l1[l1Key] = entry
 	c.mu.Unlock()
 }
 
@@ -306,6 +303,17 @@ func (c *hotCache) del(ctx context.Context, l1Key, l2Key string) {
 }
 
 func dbKeyPrefix(db orm.DB) string {
+	if db == nil {
+		return "nil:"
+	}
+	if t := reflect.TypeOf(db); t != nil && t.Comparable() {
+		if v, ok := dbPrefixMap.Load(db); ok {
+			return v.(string)
+		}
+		p := fmt.Sprintf("%p:", db)
+		dbPrefixMap.Store(db, p)
+		return p
+	}
 	return fmt.Sprintf("%p:", db)
 }
 
@@ -349,20 +357,158 @@ func InvalidateProvider(ctx context.Context, db orm.DB, owner, name string) {
 	c.del(ctx, l1Key, l2Key)
 }
 
+func cloneApplication(src *schema.Application, db orm.DB) *schema.Application {
+	cp := *src
+	cp.OrganizationObj = nil
+	cp.CertObj = nil
+	if len(src.Providers) > 0 {
+		cp.Providers = make([]*schema.ProviderItem, len(src.Providers))
+		for i, item := range src.Providers {
+			if item == nil {
+				continue
+			}
+			it := *item
+			it.Provider = nil
+			if item.BindingRule != nil {
+				br := slices.Clone(*item.BindingRule)
+				it.BindingRule = &br
+			}
+			if len(item.CountryCodes) > 0 {
+				it.CountryCodes = slices.Clone(item.CountryCodes)
+			}
+			cp.Providers[i] = &it
+		}
+	}
+	if len(src.RedirectUris) > 0 {
+		cp.RedirectUris = slices.Clone(src.RedirectUris)
+	}
+	if len(src.GrantTypes) > 0 {
+		cp.GrantTypes = slices.Clone(src.GrantTypes)
+	}
+	if len(src.Tags) > 0 {
+		cp.Tags = slices.Clone(src.Tags)
+	}
+	if len(src.TokenFields) > 0 {
+		cp.TokenFields = slices.Clone(src.TokenFields)
+	}
+	if len(src.OtherDomains) > 0 {
+		cp.OtherDomains = slices.Clone(src.OtherDomains)
+	}
+	if len(src.Scopes) > 0 {
+		cp.Scopes = make([]*schema.ScopeItem, len(src.Scopes))
+		for i, s := range src.Scopes {
+			if s == nil {
+				continue
+			}
+			sc := *s
+			if len(s.Tools) > 0 {
+				sc.Tools = slices.Clone(s.Tools)
+			}
+			cp.Scopes[i] = &sc
+		}
+	}
+	if len(src.SigninMethods) > 0 {
+		cp.SigninMethods = make([]*schema.SigninMethod, len(src.SigninMethods))
+		for i, m := range src.SigninMethods {
+			if m != nil {
+				mc := *m
+				cp.SigninMethods[i] = &mc
+			}
+		}
+	}
+	if len(src.SignupItems) > 0 {
+		cp.SignupItems = make([]*schema.SignupItem, len(src.SignupItems))
+		for i, s := range src.SignupItems {
+			if s != nil {
+				sc := *s
+				if len(s.Options) > 0 {
+					sc.Options = slices.Clone(s.Options)
+				}
+				cp.SignupItems[i] = &sc
+			}
+		}
+	}
+	if len(src.SigninItems) > 0 {
+		cp.SigninItems = make([]*schema.SigninItem, len(src.SigninItems))
+		for i, s := range src.SigninItems {
+			if s != nil {
+				sc := *s
+				cp.SigninItems[i] = &sc
+			}
+		}
+	}
+	if len(src.SamlAttributes) > 0 {
+		cp.SamlAttributes = make([]*schema.SamlItem, len(src.SamlAttributes))
+		for i, s := range src.SamlAttributes {
+			if s != nil {
+				sc := *s
+				cp.SamlAttributes[i] = &sc
+			}
+		}
+	}
+	if len(src.TokenAttributes) > 0 {
+		cp.TokenAttributes = make([]*schema.JwtItem, len(src.TokenAttributes))
+		for i, s := range src.TokenAttributes {
+			if s != nil {
+				sc := *s
+				cp.TokenAttributes[i] = &sc
+			}
+		}
+	}
+	if len(src.CustomScopes) > 0 {
+		cp.CustomScopes = make([]*schema.ScopeDescription, len(src.CustomScopes))
+		for i, s := range src.CustomScopes {
+			if s != nil {
+				sc := *s
+				cp.CustomScopes[i] = &sc
+			}
+		}
+	}
+	if src.ThemeData != nil {
+		td := *src.ThemeData
+		cp.ThemeData = &td
+	}
+	if db != nil {
+		cp.Init(db)
+	}
+	return &cp
+}
+
+func cloneProvider(src *schema.Provider, db orm.DB) *schema.Provider {
+	cp := *src
+	if len(src.UserMapping) > 0 {
+		cp.UserMapping = maps.Clone(src.UserMapping)
+	}
+	if len(src.HttpHeaders) > 0 {
+		cp.HttpHeaders = maps.Clone(src.HttpHeaders)
+	}
+	if db != nil {
+		cp.Init(db)
+	}
+	return &cp
+}
+
 func cachedGetAppByClientId(ctx context.Context, db orm.DB, clientId string) (*schema.Application, bool) {
 	c := activeCache.Load()
 	if c == nil || clientId == "" {
 		return nil, false
 	}
 	l1Key, l2Key := appCacheKeys(db, clientId)
-	raw, ok := c.get(ctx, l1Key, l2Key)
+	e, ok := c.getEntry(ctx, l1Key, l2Key)
 	if !ok {
 		return nil, false
 	}
+	if e.app != nil {
+		return cloneApplication(e.app, db), true
+	}
 	var app schema.Application
-	if err := json.Unmarshal(raw, &app); err != nil {
+	if err := json.Unmarshal(e.data, &app); err != nil {
 		return nil, false
 	}
+	// Populate typed template in L1 so subsequent hits avoid json.Unmarshal.
+	tmpl := cloneApplication(&app, nil)
+	e.app = tmpl
+	c.setL1Entry(l1Key, e)
 	app.Init(db)
 	return &app, true
 }
@@ -372,26 +518,19 @@ func cachePutAppByClientId(ctx context.Context, db orm.DB, clientId string, app 
 	if c == nil || clientId == "" || app == nil {
 		return
 	}
-	// Strip transient enriched provider pointers before marshaling so we never
-	// cache stale Provider sub-documents inside an Application entry.
-	copyApp := *app
-	if len(app.Providers) > 0 {
-		copyApp.Providers = make([]*schema.ProviderItem, len(app.Providers))
-		for i, item := range app.Providers {
-			if item == nil {
-				continue
-			}
-			it := *item
-			it.Provider = nil
-			copyApp.Providers[i] = &it
-		}
-	}
-	raw, err := json.Marshal(&copyApp)
-	if err != nil {
-		return
-	}
+	// Strip transient enriched pointers so we never cache stale sub-documents.
+	tmpl := cloneApplication(app, nil)
 	l1Key, l2Key := appCacheKeys(db, clientId)
-	c.set(ctx, l1Key, l2Key, raw)
+	var raw []byte
+	if c.l2 != nil {
+		var err error
+		raw, err = json.Marshal(tmpl)
+		if err != nil {
+			return
+		}
+		c.l2.Set(ctx, l2Key, raw, c.ttl)
+	}
+	c.setL1Entry(l1Key, cacheEntry{data: raw, app: tmpl, expiresAt: time.Now().Add(c.ttl)})
 }
 
 func cachedGetProvider(ctx context.Context, db orm.DB, owner, name string) (*schema.Provider, bool) {
@@ -400,14 +539,20 @@ func cachedGetProvider(ctx context.Context, db orm.DB, owner, name string) (*sch
 		return nil, false
 	}
 	l1Key, l2Key := providerCacheKeys(db, owner, name)
-	raw, ok := c.get(ctx, l1Key, l2Key)
+	e, ok := c.getEntry(ctx, l1Key, l2Key)
 	if !ok {
 		return nil, false
 	}
+	if e.prov != nil {
+		return cloneProvider(e.prov, db), true
+	}
 	var p schema.Provider
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := json.Unmarshal(e.data, &p); err != nil {
 		return nil, false
 	}
+	tmpl := cloneProvider(&p, nil)
+	e.prov = tmpl
+	c.setL1Entry(l1Key, e)
 	p.Init(db)
 	return &p, true
 }
@@ -417,12 +562,18 @@ func cachePutProvider(ctx context.Context, db orm.DB, owner, name string, p *sch
 	if c == nil || owner == "" || name == "" || p == nil {
 		return
 	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return
-	}
+	tmpl := cloneProvider(p, nil)
 	l1Key, l2Key := providerCacheKeys(db, owner, name)
-	c.set(ctx, l1Key, l2Key, raw)
+	var raw []byte
+	if c.l2 != nil {
+		var err error
+		raw, err = json.Marshal(tmpl)
+		if err != nil {
+			return
+		}
+		c.l2.Set(ctx, l2Key, raw, c.ttl)
+	}
+	c.setL1Entry(l1Key, cacheEntry{data: raw, prov: tmpl, expiresAt: time.Now().Add(c.ttl)})
 }
 
 // FindLinkedProvider resolves a single sign-in-enabled provider link on app

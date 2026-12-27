@@ -10,9 +10,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -382,7 +382,7 @@ func groupsOf(orgs []schema.OrgRef, typ string) []string {
 		return nil
 	}
 	sudo := Claims{Type: typ, Orgs: orgs}.sudo()
-	var out []string
+	out := make([]string, 0, len(orgs))
 	for _, o := range orgs {
 		if o.Org == "" {
 			continue
@@ -401,6 +401,9 @@ func groupsOf(orgs []schema.OrgRef, typ string) []string {
 			continue
 		}
 		out = append(out, o.Org)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -546,16 +549,70 @@ func (s *Signer) reserves(c Claims) bool {
 	if held {
 		return false
 	}
-	return slices.ContainsFunc(strings.Fields(c.Scope), schema.ReservedScope)
+	return hasReservedScope(c.Scope)
+}
+
+// hasReservedScope scans space-separated scope tokens without allocating a slice,
+// matching strings.Fields semantics identically.
+func hasReservedScope(scope string) bool {
+	i := 0
+	n := len(scope)
+	for i < n {
+		for i < n {
+			b := scope[i]
+			if b < utf8.RuneSelf {
+				if b != ' ' && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r' {
+					break
+				}
+				i++
+			} else {
+				r, sz := utf8.DecodeRuneInString(scope[i:])
+				if !unicode.IsSpace(r) {
+					break
+				}
+				i += sz
+			}
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n {
+			b := scope[i]
+			if b < utf8.RuneSelf {
+				if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					break
+				}
+				i++
+			} else {
+				r, sz := utf8.DecodeRuneInString(scope[i:])
+				if unicode.IsSpace(r) {
+					break
+				}
+				i += sz
+			}
+		}
+		if schema.ReservedScope(scope[start:i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // sudo reports whether a resource server reading these claims grants SuperAdmin
 // authority: authz.Claims.Sudo, asked of the same membership set and class.
 func (c Claims) sudo() bool {
-	p := policy.Claims{Type: c.Type}
-	for _, o := range c.Orgs {
-		p.Orgs = append(p.Orgs, policy.Membership{Org: o.Org, Role: policy.Role(o.Role)})
+	var stackBuf [4]policy.Membership
+	var orgs []policy.Membership
+	if len(c.Orgs) <= len(stackBuf) {
+		orgs = stackBuf[:len(c.Orgs)]
+	} else {
+		orgs = make([]policy.Membership, len(c.Orgs))
 	}
+	for i, o := range c.Orgs {
+		orgs[i] = policy.Membership{Org: o.Org, Role: policy.Role(o.Role)}
+	}
+	p := policy.Claims{Type: c.Type, Orgs: orgs}
 	return p.Sudo()
 }
 

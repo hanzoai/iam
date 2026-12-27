@@ -8,15 +8,50 @@ import (
 	"crypto"
 	"crypto/mldsa"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
+	"sync"
+	"unsafe"
 
 	"hanzo.ai/iam/pkg/schema"
 )
+
+type cachedPubKey struct {
+	pub crypto.PublicKey
+	alg string
+	x5c []string
+}
+
+type pubCertCacheKey struct {
+	alg  string
+	cert string
+}
+
+type privDigestCacheKey struct {
+	alg    string
+	digest [32]byte
+}
+
+const maxCachedPubKeys = 256
+
+var (
+	pubKeyCacheMu     sync.RWMutex
+	pubKeyByCert      = make(map[pubCertCacheKey]cachedPubKey, 16)
+	pubKeyByPrivHash  = make(map[privDigestCacheKey]cachedPubKey, 16)
+)
+
+func sha256String(s string) [32]byte {
+	if len(s) == 0 {
+		return sha256.Sum256(nil)
+	}
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
 
 // certkey resolves the PUBLIC half of a signing Cert and encodes it as a JWK.
 // It is the one place cert → public-key happens, shared by the JWKS endpoint
@@ -27,42 +62,104 @@ import (
 
 // certPublicKey returns a Cert's public key, its JOSE alg, and (for x509 certs)
 // the base64 DER chain for the JWK `x5c`. An ML-DSA cert yields a raw ML-DSA
-// public key and no chain.
+// public key and no chain. Parsed public keys are cached by content (never
+// storing private key plaintext in cache keys) so verification avoids repeated
+// PEM/base64/FIPS-204 key expansion on every request.
 func certPublicKey(cert *schema.Cert) (pub crypto.PublicKey, alg string, x5c []string, err error) {
 	if cert == nil {
 		return nil, "", nil, errors.New("jwks: nil cert")
 	}
-	if isMLDSACert(cert) {
-		pk, err := mldsa65PublicFromCert(cert)
-		if err != nil {
-			return nil, "", nil, err
+	if cert.Certificate != "" {
+		k := pubCertCacheKey{alg: cert.CryptoAlgorithm, cert: cert.Certificate}
+		pubKeyCacheMu.RLock()
+		e, ok := pubKeyByCert[k]
+		pubKeyCacheMu.RUnlock()
+		if ok {
+			if len(e.x5c) > 0 {
+				return e.pub, e.alg, slices.Clone(e.x5c), nil
+			}
+			return e.pub, e.alg, nil, nil
 		}
-		return pk, algMLDSA65, nil, nil
+	} else if cert.PrivateKey != "" {
+		k := privDigestCacheKey{alg: cert.CryptoAlgorithm, digest: sha256String(cert.PrivateKey)}
+		pubKeyCacheMu.RLock()
+		e, ok := pubKeyByPrivHash[k]
+		pubKeyCacheMu.RUnlock()
+		if ok {
+			if len(e.x5c) > 0 {
+				return e.pub, e.alg, slices.Clone(e.x5c), nil
+			}
+			return e.pub, e.alg, nil, nil
+		}
+	}
+
+	pub, alg, x5c, fromCert, err := parseCertPublicKey(cert)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	entry := cachedPubKey{pub: pub, alg: alg, x5c: slices.Clone(x5c)}
+	if fromCert && cert.Certificate != "" {
+		k := pubCertCacheKey{alg: cert.CryptoAlgorithm, cert: cert.Certificate}
+		pubKeyCacheMu.Lock()
+		if len(pubKeyByCert) >= maxCachedPubKeys {
+			clear(pubKeyByCert)
+		}
+		pubKeyByCert[k] = entry
+		pubKeyCacheMu.Unlock()
+	} else if cert.Certificate == "" && cert.PrivateKey != "" {
+		k := privDigestCacheKey{alg: cert.CryptoAlgorithm, digest: sha256String(cert.PrivateKey)}
+		pubKeyCacheMu.Lock()
+		if len(pubKeyByPrivHash) >= maxCachedPubKeys {
+			clear(pubKeyByPrivHash)
+		}
+		pubKeyByPrivHash[k] = entry
+		pubKeyCacheMu.Unlock()
+	}
+	return pub, alg, x5c, nil
+}
+
+func parseCertPublicKey(cert *schema.Cert) (pub crypto.PublicKey, alg string, x5c []string, fromCert bool, err error) {
+	if isMLDSACert(cert) {
+		if cert.Certificate != "" {
+			if pk, perr := parseMLDSA65PublicKey(cert.Certificate); perr == nil {
+				return pk, algMLDSA65, nil, true, nil
+			}
+		}
+		sk, perr := parseMLDSA65PrivateKey(cert.PrivateKey)
+		if perr != nil {
+			return nil, "", nil, false, perr
+		}
+		pk, perr := mldsa65PublicFromSigner(sk)
+		if perr != nil {
+			return nil, "", nil, false, perr
+		}
+		return pk, algMLDSA65, nil, false, nil
 	}
 	if cert.Certificate != "" {
 		block, _ := pem.Decode([]byte(cert.Certificate))
 		if block != nil {
-			x509Cert, err := x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				return nil, "", nil, err
+			x509Cert, perr := x509.ParseCertificate(block.Bytes)
+			if perr != nil {
+				return nil, "", nil, false, perr
 			}
-			a, err := classicalAlg(x509Cert.PublicKey, cert.CryptoAlgorithm)
-			if err != nil {
-				return nil, "", nil, err
+			a, perr := classicalAlg(x509Cert.PublicKey, cert.CryptoAlgorithm)
+			if perr != nil {
+				return nil, "", nil, false, perr
 			}
-			return x509Cert.PublicKey, a, []string{base64.StdEncoding.EncodeToString(x509Cert.Raw)}, nil
+			return x509Cert.PublicKey, a, []string{base64.StdEncoding.EncodeToString(x509Cert.Raw)}, true, nil
 		}
 	}
 	// Dev/test cert that stores only the private key: derive the public half.
 	signer, err := parsePrivateKeyPEM(cert.PrivateKey)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, false, err
 	}
 	a, err := classicalAlg(signer.Public(), cert.CryptoAlgorithm)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, false, err
 	}
-	return signer.Public(), a, nil, nil
+	return signer.Public(), a, nil, false, nil
 }
 
 // certToJWK encodes a Cert's public key as a JWK map: {kty, alg, use:"sig", kid,

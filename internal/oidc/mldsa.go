@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"strings"
+	"unsafe"
 
 	"github.com/golang-jwt/jwt/v5"
 	"lux.network/crypto/pq/mldsa/mldsa65"
@@ -45,17 +46,18 @@ func (signingMethodMLDSA65) Alg() string { return algMLDSA65 }
 
 // Sign produces a deterministic ML-DSA-65 signature over the JWS signing input.
 func (signingMethodMLDSA65) Sign(signingString string, key any) ([]byte, error) {
+	msg := unsafe.Slice(unsafe.StringData(signingString), len(signingString))
 	switch sk := key.(type) {
 	case *mldsa.PrivateKey:
 		if sk == nil || sk.PublicKey().Parameters() != mldsa.MLDSA65() {
 			return nil, jwt.ErrInvalidKeyType
 		}
-		return sk.SignDeterministic([]byte(signingString), nil)
+		return sk.SignDeterministic(msg, nil)
 	case *mldsa65.PrivateKey:
 		if sk == nil {
 			return nil, jwt.ErrInvalidKeyType
 		}
-		return mldsa65.Sign(sk, []byte(signingString), nil, false)
+		return mldsa65.Sign(sk, msg, nil, false)
 	default:
 		return nil, jwt.ErrInvalidKeyType
 	}
@@ -86,7 +88,8 @@ func (signingMethodMLDSA65) Verify(signingString string, sig []byte, key any) er
 	if len(sig) != mldsa.MLDSA65SignatureSize {
 		return jwt.ErrSignatureInvalid
 	}
-	if err := mldsa.Verify(pk, []byte(signingString), sig, nil); err != nil {
+	msg := unsafe.Slice(unsafe.StringData(signingString), len(signingString))
+	if err := mldsa.Verify(pk, msg, sig, nil); err != nil {
 		return jwt.ErrSignatureInvalid
 	}
 	return nil
