@@ -530,6 +530,7 @@ func (e *registerCapped) Error() string {
 func lodge(ctx context.Context, db orm.DB, a *schema.Application, client netip.Addr) (*schema.Application, error) {
 	stored := a
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		stored = a // a run again starts from nothing
 		have, err := store.ListApplicationsByClientId(ctx, tx, a.ClientId)
 		if err != nil {
 			return err
