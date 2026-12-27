@@ -70,10 +70,10 @@ const (
 // 0 or 1, because a human reads this off one screen and types it into another.
 // Its 32 symbols make the 5-bit mask below a UNIFORM draw — a modulo over a
 // non-power-of-two alphabet would bias the code and cost entropy — so 8
-// characters carry a full 40 bits. The live portal normalizes a typed code to
-// exactly this alphabet, uppercasing and stripping separators
-// (id pkgs/auth/src/client.ts normalizeUserCode), so the minted code is the
-// canonical form: uppercase, no dashes.
+// characters carry a full 40 bits. A row holds the code bare; every answer and
+// link spells it with a dash after the fourth symbol (spelledUserCode), so the
+// terminal, the address and the page show one form a person can compare, and a
+// look takes any spelling of it (bareUserCode).
 const (
 	userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	userCodeLen      = 8
@@ -337,7 +337,7 @@ func deviceHandler(db orm.DB) zip.Handler {
 		verify, complete := verificationURIs(app, iss, userCode)
 		return c.JSON(200, deviceResponse{
 			DeviceCode:              deviceCode,
-			UserCode:                userCode,
+			UserCode:                spelledUserCode(userCode),
 			VerificationUri:         verify,
 			VerificationUriComplete: complete,
 			ExpiresIn:               int(deviceCodeTTL.Seconds()),
@@ -594,7 +594,7 @@ func lookDevice(ctx context.Context, db orm.DB, user *schema.User, userCode stri
 	if deviceMisses.spent(who, now) {
 		return nil, nil
 	}
-	row, err := store.GetTokenByUserCode(ctx, db, userCode)
+	row, err := store.GetTokenByUserCode(ctx, db, bareUserCode(userCode))
 	if err == nil && pending(row) && row.Organization != "" {
 		if app, err := resolveTokenApp(ctx, db, row); err == nil && app != nil {
 			if (isAgent(row) && mayClaim(user, row)) || (isDevice(row) && mayApprove(user, row, app)) {
@@ -646,7 +646,7 @@ func pending(row *schema.Token) bool {
 // agent registration (agent.go) send a person to the same page, so they read it
 // here.
 func verificationURIs(app *schema.Application, iss, userCode string) (verify, complete string) {
-	origin := verificationOrigin(app, iss)
+	origin, userCode := verificationOrigin(app, iss), spelledUserCode(userCode)
 	verify = origin + PathDeviceVerify
 	// The complete form is a PATH segment on the issuer's own SPA, because that is
 	// the route the page is registered on (/login/oauth/device/:userCode). On the
@@ -832,6 +832,29 @@ func newUserCode(ctx context.Context, db orm.DB) (string, error) {
 		}
 	}
 	return "", errUserCodeExhausted
+}
+
+// spelledUserCode is a bare code as people read it: ABCD-EFGH (RFC 8628 §6.1).
+func spelledUserCode(code string) string {
+	const half = userCodeLen / 2
+	if len(code) != userCodeLen {
+		return code
+	}
+	return code[:half] + "-" + code[half:]
+}
+
+// bareUserCode is a code in any spelling a person or a page may send, as a row
+// holds it: uppercase, with spaces and punctuation dropped.
+func bareUserCode(typed string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		}
+		return -1
+	}, typed)
 }
 
 // randomUserCode draws userCodeLen symbols uniformly from userCodeAlphabet.
