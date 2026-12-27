@@ -129,16 +129,16 @@ func TestDevice_RequestShape(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store", resp.Header.Get("Cache-Control"))
 	}
 
-	// The user_code must be transcribable AND survive the portal's
-	// normalization (uppercase, separators stripped) unchanged — a code the
-	// portal rewrites is a code the lookup can never find.
-	if len(userCode) != userCodeLen {
-		t.Errorf("user_code %q: length %d, want %d", userCode, len(userCode), userCodeLen)
+	// The user_code must be transcribable, in the one spelling the terminal, the
+	// link and the page share: ABCD-EFGH.
+	bare := strings.Replace(userCode, "-", "", 1)
+	if len(bare) != userCodeLen || spelledUserCode(bare) != userCode {
+		t.Errorf("user_code %q is not spelled ABCD-EFGH", userCode)
 	}
-	if got := strings.ToUpper(strings.ReplaceAll(userCode, "-", "")); got != userCode {
-		t.Errorf("user_code %q is not already normalized (portal would send %q)", userCode, got)
+	if complete, _ := m["verification_uri_complete"].(string); !strings.HasSuffix(complete, userCode) {
+		t.Errorf("verification_uri_complete %q does not end in the code %q", complete, userCode)
 	}
-	for _, r := range userCode {
+	for _, r := range bare {
 		if !strings.ContainsRune(userCodeAlphabet, r) {
 			t.Errorf("user_code %q contains ambiguous symbol %q", userCode, r)
 		}
@@ -152,8 +152,8 @@ func TestDevice_RequestShape(t *testing.T) {
 	if row.User != "" {
 		t.Errorf("a fresh device authorization must be unapproved, got user %q", row.User)
 	}
-	if row.UserCode != userCode {
-		t.Errorf("row.UserCode = %q, want %q", row.UserCode, userCode)
+	if row.UserCode != bare {
+		t.Errorf("row.UserCode = %q, want %q", row.UserCode, bare)
 	}
 }
 
@@ -589,6 +589,22 @@ func TestAppGrants(t *testing.T) {
 	}
 	if appGrants(nil, deviceGrant) {
 		t.Fatal("a nil application must permit nothing")
+	}
+}
+
+// A code is found however it is spelled: with the dash the terminal shows, without
+// it, in lower case, or with a space.
+func TestDevice_AnySpellingIsTheSameCode(t *testing.T) {
+	for _, typed := range []string{"ABCD-EFGH", "ABCDEFGH", "abcd-efgh", " abcd efgh ", "ABCD–EFGH"} {
+		if got := bareUserCode(typed); got != "ABCDEFGH" {
+			t.Errorf("bareUserCode(%q) = %q", typed, got)
+		}
+	}
+	if got := spelledUserCode("ABCDEFGH"); got != "ABCD-EFGH" {
+		t.Errorf("spelledUserCode = %q", got)
+	}
+	if got := bareUserCode("-- "); got != "" {
+		t.Errorf("a code of only separators = %q, want nothing to look up", got)
 	}
 }
 

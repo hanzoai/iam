@@ -473,7 +473,7 @@ func agentIdentityHandler(db orm.DB) zip.Handler {
 			ClaimTokenExpires: expires.UTC().Format(time.RFC3339),
 			PostClaimScopes:   scopes,
 			Claim: agentCeremony{
-				UserCode:                userCode,
+				UserCode:                spelledUserCode(userCode),
 				VerificationUri:         verify,
 				VerificationUriComplete: complete,
 				ExpiresIn:               int(deviceCodeTTL.Seconds()),

@@ -322,8 +322,8 @@ func TestAgentRegistration_ValidatesItsInputAndAnswersTheProfileShape(t *testing
 	}
 	claim, _ := m["claim"].(map[string]any)
 	code := userCodeOf(m)
-	if len(code) != userCodeLen {
-		t.Errorf("user_code = %q", code)
+	if len(bareUserCode(code)) != userCodeLen || code != spelledUserCode(bareUserCode(code)) {
+		t.Errorf("user_code = %q, want ABCD-EFGH", code)
 	}
 	if claim["verification_uri"] != "https://hanzo.id"+PathDeviceVerify {
 		t.Errorf("verification_uri = %v", claim["verification_uri"])
@@ -427,7 +427,7 @@ func TestAgentRegistration_StoresTheClaimTokenHashed(t *testing.T) {
 	if !isAgent(row) || isDevice(row) || row.Name != agentRowPrefix+reg["registration_id"].(string) {
 		t.Errorf("the row is not marked as a registration: name %q", row.Name)
 	}
-	if row.LoginHint != testAgentHint || row.User != "" || row.UserCode != userCodeOf(reg) {
+	if row.LoginHint != testAgentHint || row.User != "" || spelledUserCode(row.UserCode) != userCodeOf(reg) {
 		t.Errorf("row = hint %q user %q code %q", row.LoginHint, row.User, row.UserCode)
 	}
 }
