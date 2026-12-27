@@ -24,7 +24,7 @@ import (
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"lux.network/crypto/pq/mldsa/mldsa65"
-	luxcrypto "lux.network/geth/crypto"
+	"lux.network/crypto/evm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/authz"
@@ -276,7 +276,7 @@ func mintAt(t *testing.T, app *zip.App, query string, hdr map[string]string) wc.
 // signer is a wallet: a fixed secp256k1 key and the address it recovers to.
 func signer(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
-	k, err := luxcrypto.HexToECDSA(key)
+	k, err := evm.HexToECDSA(key)
 	if err != nil {
 		t.Fatalf("key: %v", err)
 	}
@@ -293,7 +293,7 @@ func signWith(t *testing.T, k *ecdsa.PrivateKey, ch wc.LoginChallenge, chain wc.
 	if err != nil {
 		t.Fatalf("build message: %v", err)
 	}
-	sig, err := luxcrypto.Sign(wc.EIP191Digest(msg), k)
+	sig, err := evm.Sign(wc.EIP191Digest(msg), k)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}

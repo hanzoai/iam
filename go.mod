@@ -40,8 +40,7 @@ require (
 	hanzo.ai/authz v1.10.59
 	hanzo.ai/orm v0.6.58
 	hanzo.ai/outbound v1.0.1
-	lux.network/crypto v1.20.18
-	lux.network/geth v1.20.7
+	lux.network/crypto v1.20.19-0.20261227084607-c7391f20e4e2
 	zap-proto.io/fiber/v3 v3.4.2
 	zap-proto.io/go v1.9.10
 	zap-proto.io/http v0.3.14
@@ -115,6 +114,7 @@ require (
 	lux.network/accel v1.3.4 // indirect
 	lux.network/cache v1.3.7 // indirect
 	lux.network/container v0.2.7 // indirect
+	lux.network/geth v1.20.7 // indirect
 	lux.network/ids v1.3.6 // indirect
 	lux.network/log v1.6.5 // indirect
 	lux.network/math v1.5.6 // indirect

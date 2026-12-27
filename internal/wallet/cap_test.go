@@ -21,7 +21,7 @@ import (
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
-	luxcrypto "lux.network/geth/crypto"
+	"lux.network/crypto/evm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/testhttp"
@@ -295,11 +295,11 @@ func TestCapFromEnv(t *testing.T) {
 // signUp mints a wallet and signs up with it, with hdr on the verify POST.
 func signUp(t *testing.T, app *zip.App, a *schema.Application, hdr map[string]string) (*http.Response, map[string]any) {
 	t.Helper()
-	k, err := luxcrypto.GenerateKey()
+	k, err := evm.GenerateKey()
 	if err != nil {
 		t.Fatalf("key: %v", err)
 	}
-	address := strings.ToLower(luxcrypto.PubkeyToAddress(k.PublicKey).Hex())
+	address := strings.ToLower(evm.PubkeyToAddress(k.PublicKey).Hex())
 	msg, sig := signWith(t, k, mintFor(t, app, "evm"), wc.ChainEVM, address)
 	b, _ := json.Marshal(proved(t, app, a, body(a, wc.ChainEVM, address, msg, sig)))
 	req := httptest.NewRequest("POST", PathVerify, bytes.NewReader(b))

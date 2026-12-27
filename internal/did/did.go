@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"lux.network/geth/common"
+	"lux.network/crypto/evm"
 
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -90,7 +90,7 @@ var ErrPartial = errors.New("did: the registry needs " + EnvRPC + ", " + EnvRegi
 // *Registry is the configured-off state that every method tolerates.
 type Registry struct {
 	rpc      rpc
-	contract common.Address
+	contract evm.Address
 	chainID  *big.Int
 	key      *key
 
@@ -128,7 +128,7 @@ func FromEnv() (*Registry, error) {
 		return nil, ErrPartial
 	}
 
-	if !common.IsHexAddress(contract) {
+	if !evm.IsHexAddress(contract) {
 		return nil, fmt.Errorf("did: %s=%q is not a contract address", EnvRegistry, contract)
 	}
 	id, ok := new(big.Int).SetString(chain, 10)
@@ -149,7 +149,7 @@ func FromEnv() (*Registry, error) {
 	}
 	return &Registry{
 		rpc:      chainRPC,
-		contract: common.HexToAddress(contract),
+		contract: evm.HexToAddress(contract),
 		chainID:  id,
 		key:      k,
 	}, nil
@@ -237,12 +237,12 @@ func (r *Registry) Anchor(ctx context.Context, subject, issuer, chain, address s
 	if chain != evmChain {
 		return nil
 	}
-	if !common.IsHexAddress(address) {
+	if !evm.IsHexAddress(address) {
 		return fmt.Errorf("did: %q is not an evm address", address)
 	}
-	wallet := common.HexToAddress(address)
+	wallet := evm.HexToAddress(address)
 	var account [32]byte
-	copy(account[wordLen-common.AddressLength:], wallet[:])
+	copy(account[wordLen-evm.AddressLength:], wallet[:])
 	if err := r.write(ctx, &nonce, addVerificationMethod(id, verification{
 		id: hash32(id + "#" + chain + ":" + address),
 		// Recovery-method rather than a key type: IAM verified a personal_sign

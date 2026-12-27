@@ -10,7 +10,7 @@ import (
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
 	"hanzo.ai/orm"
-	luxcrypto "lux.network/geth/crypto"
+	"lux.network/crypto/evm"
 
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
@@ -120,11 +120,11 @@ func TestWalletSignupWithARealEmailLandsAfterVerification(t *testing.T) {
 		t.Fatalf("wallets = %+v, want one linked to %s", w, account)
 	}
 	// And the same address cannot be claimed by a second wallet.
-	other, err := luxcrypto.GenerateKey()
+	other, err := evm.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherAddr := strings.ToLower(luxcrypto.PubkeyToAddress(other.PublicKey).Hex())
+	otherAddr := strings.ToLower(evm.PubkeyToAddress(other.PublicKey).Hex())
 	ch = mintFor(t, app, "evm")
 	msg, sig = signWith(t, other, ch, wc.ChainEVM, otherAddr)
 	b = body(a, wc.ChainEVM, otherAddr, msg, sig)

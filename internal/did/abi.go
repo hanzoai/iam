@@ -6,8 +6,7 @@ package did
 import (
 	"math/big"
 
-	"lux.network/geth/common"
-	luxcrypto "lux.network/geth/crypto"
+	"lux.network/crypto/evm"
 )
 
 // Solidity call encoding for the four DIDRegistry methods this package uses.
@@ -42,12 +41,12 @@ const (
 )
 
 // selector is the four-byte function selector of a canonical signature.
-func selector(sig string) []byte { return luxcrypto.Keccak256([]byte(sig))[:4] }
+func selector(sig string) []byte { return evm.Keccak256([]byte(sig))[:4] }
 
 // createDIDFor encodes createDIDFor(identifier, controller). The identifier is
 // the method-specific-id — the registry concatenates "did:<method>:" onto it
 // itself, so the FULL DID must not be passed here.
-func createDIDFor(identifier string, controller common.Address) []byte {
+func createDIDFor(identifier string, controller evm.Address) []byte {
 	out := selector(sigCreateDIDFor)
 	// Head: two words — the offset to the string tail, then the address.
 	out = append(out, word(big.NewInt(2*wordLen))...)
@@ -98,7 +97,7 @@ func registryMethod() []byte { return selector(sigMethod) }
 type verification struct {
 	id          [32]byte
 	methodType  uint8
-	controller  common.Address
+	controller  evm.Address
 	publicKey   []byte
 	accountHash [32]byte
 }
@@ -157,9 +156,9 @@ func word(i *big.Int) []byte {
 }
 
 // addressWord left-pads a 20-byte address into one 32-byte ABI word.
-func addressWord(a common.Address) []byte {
+func addressWord(a evm.Address) []byte {
 	out := make([]byte, wordLen)
-	copy(out[wordLen-common.AddressLength:], a[:])
+	copy(out[wordLen-evm.AddressLength:], a[:])
 	return out
 }
 
@@ -167,6 +166,6 @@ func addressWord(a common.Address) []byte {
 // take.
 func hash32(s string) [32]byte {
 	var out [32]byte
-	copy(out[:], luxcrypto.Keccak256([]byte(s)))
+	copy(out[:], evm.Keccak256([]byte(s)))
 	return out
 }

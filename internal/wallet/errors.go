@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	wc "github.com/luxwallet/connect/go/walletconnect"
-	luxcrypto "lux.network/geth/crypto"
+	"lux.network/crypto/evm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
@@ -123,7 +123,7 @@ func EIP55(address string) string {
 			return s
 		}
 	}
-	hash := luxcrypto.Keccak256([]byte(lower))
+	hash := evm.Keccak256([]byte(lower))
 	var out [42]byte
 	out[0], out[1] = '0', 'x'
 	for i := 0; i < 40; i++ {

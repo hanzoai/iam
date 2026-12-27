@@ -17,9 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"lux.network/geth/common"
-	luxcrypto "lux.network/geth/crypto"
-	"lux.network/geth/rlp"
+	"lux.network/crypto/evm"
 
 	"hanzo.ai/iam/pkg/zapclient"
 )
@@ -120,7 +118,7 @@ func (r rpc) number(ctx context.Context, method string, params ...any) (*big.Int
 
 // view performs an eth_call against the registry and returns the raw return
 // data. It reads; it never spends and never needs the key.
-func (r rpc) view(ctx context.Context, to common.Address, data []byte) ([]byte, error) {
+func (r rpc) view(ctx context.Context, to evm.Address, data []byte) ([]byte, error) {
 	s, err := r.call(ctx, "eth_call", map[string]string{
 		"to": to.Hex(), "data": hexData(data),
 	}, "latest")
@@ -137,7 +135,7 @@ func (r rpc) view(ctx context.Context, to common.Address, data []byte) ([]byte, 
 // granted REGISTRAR_ROLE — fails here, cheaply and with the node's own revert
 // reason, instead of being mined into a failed transaction that costs gas and
 // says nothing.
-func (r rpc) send(ctx context.Context, k *key, chainID *big.Int, to common.Address, nonce uint64, data []byte) (string, error) {
+func (r rpc) send(ctx context.Context, k *key, chainID *big.Int, to evm.Address, nonce uint64, data []byte) (string, error) {
 	from := k.address.Hex()
 	gas, err := r.number(ctx, "eth_estimateGas", map[string]string{
 		"from": from, "to": to.Hex(), "data": hexData(data),
@@ -160,7 +158,7 @@ func (r rpc) send(ctx context.Context, k *key, chainID *big.Int, to common.Addre
 // for rather than "latest" so a second link that lands while the first is still
 // in the mempool does not reuse an index and get itself dropped as a
 // replacement.
-func (r rpc) nonceOf(ctx context.Context, from common.Address) (uint64, error) {
+func (r rpc) nonceOf(ctx context.Context, from evm.Address) (uint64, error) {
 	n, err := r.number(ctx, "eth_getTransactionCount", from.Hex(), "pending")
 	if err != nil {
 		return 0, err
@@ -173,7 +171,7 @@ func (r rpc) nonceOf(ctx context.Context, from common.Address) (uint64, error) {
 // this struct.
 type key struct {
 	priv    *ecdsa.PrivateKey
-	address common.Address
+	address evm.Address
 }
 
 // newKey parses hex private-key material — the bytes a KMS-synced secret volume
@@ -181,11 +179,11 @@ type key struct {
 // are tolerated because mounted material routinely carries both.
 func newKey(material string) (*key, error) {
 	h := strings.TrimPrefix(strings.TrimSpace(material), "0x")
-	priv, err := luxcrypto.HexToECDSA(h)
+	priv, err := evm.HexToECDSA(h)
 	if err != nil {
 		return nil, fmt.Errorf("controller key: %w", err)
 	}
-	return &key{priv: priv, address: luxcrypto.PubkeyToAddress(priv.PublicKey)}, nil
+	return &key{priv: priv, address: evm.PubkeyToAddress(priv.PublicKey)}, nil
 }
 
 // sign produces the raw RLP of a signed legacy EIP-155 transaction.
@@ -195,27 +193,27 @@ func newKey(material string) (*key, error) {
 // a DID write on one network cannot be rebroadcast on another that shares the
 // registry's address. Every value carried here is zero (these calls transfer
 // nothing) except the call data.
-func (k *key) sign(chainID *big.Int, nonce uint64, gasPrice *big.Int, gas uint64, to common.Address, data []byte) ([]byte, error) {
+func (k *key) sign(chainID *big.Int, nonce uint64, gasPrice *big.Int, gas uint64, to evm.Address, data []byte) ([]byte, error) {
 	if chainID == nil || chainID.Sign() <= 0 {
 		return nil, errors.New("chain id is required for a replay-protected transaction")
 	}
-	payload, err := rlp.EncodeToBytes([]any{
+	payload, err := evm.EncodeToBytes([]any{
 		nonce, gasPrice, gas, to, uint64(0), data, chainID, uint64(0), uint64(0),
 	})
 	if err != nil {
 		return nil, err
 	}
-	sig, err := luxcrypto.Sign(luxcrypto.Keccak256(payload), k.priv)
+	sig, err := evm.Sign(evm.Keccak256(payload), k.priv)
 	if err != nil {
 		return nil, err
 	}
-	// crypto.Sign answers [R || S || V] with V in {0,1}; EIP-155 carries it as
+	// evm.Sign answers [R || S || V] with V in {0,1}; EIP-155 carries it as
 	// v = V + chainID*2 + 35.
 	v := new(big.Int).Add(
 		new(big.Int).Mul(chainID, big.NewInt(2)),
 		big.NewInt(int64(sig[64])+35),
 	)
-	return rlp.EncodeToBytes([]any{
+	return evm.EncodeToBytes([]any{
 		nonce, gasPrice, gas, to, uint64(0), data,
 		v, new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:64]),
 	})

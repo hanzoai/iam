@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"lux.network/geth/common"
+	"lux.network/crypto/evm"
 )
 
 // A wrong encoding does not fail here — it fails on chain, as a revert with no
@@ -42,7 +42,7 @@ func TestSelectors(t *testing.T) {
 // concatenates "did:<method>:" itself, so passing the whole string would
 // register did:lux:did:lux:hanzo:z.
 func TestEncodeCreateDIDFor(t *testing.T) {
-	got := hex.EncodeToString(createDIDFor("hanzo:z", common.HexToAddress(controller)))
+	got := hex.EncodeToString(createDIDFor("hanzo:z", evm.HexToAddress(controller)))
 	want := join(
 		"b04a216f",
 		"0000000000000000000000000000000000000000000000000000000000000040", // offset to the identifier
@@ -75,7 +75,7 @@ func TestEncodeDIDExists(t *testing.T) {
 // TUPLE's start, not the call data's. Getting that wrong is the encoding
 // mistake that still produces well-formed call data.
 func TestEncodeAddVerificationMethod(t *testing.T) {
-	addr := common.HexToAddress(controller)
+	addr := evm.HexToAddress(controller)
 	var account [32]byte
 	copy(account[12:], addr[:])
 	got := hex.EncodeToString(addVerificationMethod("did:lux:hanzo:z", verification{

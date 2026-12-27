@@ -18,9 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"lux.network/geth/common"
-	luxcrypto "lux.network/geth/crypto"
-	"lux.network/geth/rlp"
+	"lux.network/crypto/evm"
 )
 
 // The anchor is exercised against a stub node rather than a chain: what has to
@@ -277,7 +275,7 @@ func TestAnchorCreatesTheDocumentThenTheWallet(t *testing.T) {
 		t.Fatalf("sent %d transactions, want 3 (create, service, verification method)", len(raws))
 	}
 	want := [][]byte{
-		createDIDFor("hanzo:z", common.HexToAddress(signerAddr)),
+		createDIDFor("hanzo:z", evm.HexToAddress(signerAddr)),
 		addService(fullDID, service{
 			id:          hash32(fullDID + "#iam"),
 			serviceType: serviceIssuer,
@@ -287,7 +285,7 @@ func TestAnchorCreatesTheDocumentThenTheWallet(t *testing.T) {
 		addVerificationMethod(fullDID, verification{
 			id:          hash32(fullDID + "#evm:" + walletAddr),
 			methodType:  methodEcdsaRecovery,
-			controller:  common.HexToAddress(walletAddr),
+			controller:  evm.HexToAddress(walletAddr),
 			accountHash: accountWord(walletAddr),
 		}),
 	}
@@ -330,7 +328,7 @@ func TestAnchorAddsToAnExistingDocument(t *testing.T) {
 	want := addVerificationMethod(fullDID, verification{
 		id:          hash32(fullDID + "#evm:" + walletAddr),
 		methodType:  methodEcdsaRecovery,
-		controller:  common.HexToAddress(walletAddr),
+		controller:  evm.HexToAddress(walletAddr),
 		accountHash: accountWord(walletAddr),
 	})
 	if hex.EncodeToString(got) != hex.EncodeToString(want) {
@@ -439,7 +437,7 @@ func TestSignRequiresAChainID(t *testing.T) {
 		t.Fatalf("newKey: %v", err)
 	}
 	for _, id := range []*big.Int{nil, big.NewInt(0)} {
-		if _, err := k.sign(id, 0, big.NewInt(1), 21000, common.HexToAddress(registryAt), nil); err == nil {
+		if _, err := k.sign(id, 0, big.NewInt(1), 21000, evm.HexToAddress(registryAt), nil); err == nil {
 			t.Fatalf("sign accepted chain id %v", id)
 		}
 	}
@@ -467,8 +465,8 @@ func (x tx) signer(t *testing.T) string {
 	t.Helper()
 	chain := new(big.Int).Div(new(big.Int).Sub(x.v, big.NewInt(35)), big.NewInt(2))
 	recovery := new(big.Int).Sub(x.v, new(big.Int).Add(new(big.Int).Mul(chain, big.NewInt(2)), big.NewInt(35)))
-	payload, err := rlp.EncodeToBytes([]any{
-		x.nonce, x.gasPrice, x.gas, common.HexToAddress(x.to), uint64(0), x.data,
+	payload, err := evm.EncodeToBytes([]any{
+		x.nonce, x.gasPrice, x.gas, evm.HexToAddress(x.to), uint64(0), x.data,
 		chain, uint64(0), uint64(0),
 	})
 	if err != nil {
@@ -478,14 +476,14 @@ func (x tx) signer(t *testing.T) string {
 	x.r.FillBytes(sig[:32])
 	x.s.FillBytes(sig[32:64])
 	sig[64] = byte(recovery.Uint64())
-	pub, err := luxcrypto.SigToPub(luxcrypto.Keccak256(payload), sig)
+	pub, err := evm.SigToPub(evm.Keccak256(payload), sig)
 	if err != nil {
 		t.Fatalf("recover signer: %v", err)
 	}
 	if chain.Int64() != chainID {
 		t.Fatalf("transaction carries chain id %s, want %d", chain, chainID)
 	}
-	return luxcrypto.PubkeyToAddress(*pub).Hex()
+	return evm.PubkeyToAddress(*pub).Hex()
 }
 
 // decodeTx reads a legacy transaction back out of its RLP. The package encodes
@@ -560,7 +558,7 @@ func rlpItem(t *testing.T, b []byte) (payload, rest []byte) {
 // carries it in.
 func accountWord(addr string) [32]byte {
 	var out [32]byte
-	a := common.HexToAddress(addr)
-	copy(out[wordLen-common.AddressLength:], a[:])
+	a := evm.HexToAddress(addr)
+	copy(out[wordLen-evm.AddressLength:], a[:])
 	return out
 }
