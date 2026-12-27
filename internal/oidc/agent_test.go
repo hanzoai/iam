@@ -331,8 +331,8 @@ func TestAgentRegistration_ValidatesItsInputAndAnswersTheProfileShape(t *testing
 	if claim["verification_uri_complete"] != "https://hanzo.id"+PathDeviceVerify+"/"+code {
 		t.Errorf("verification_uri_complete = %v", claim["verification_uri_complete"])
 	}
-	if claim["expires_in"] != float64(600) || claim["interval"] != float64(5) {
-		t.Errorf("expires_in/interval = %v/%v, want 600/5", claim["expires_in"], claim["interval"])
+	if claim["expires_in"] != float64(3600) || claim["interval"] != float64(5) {
+		t.Errorf("expires_in/interval = %v/%v, want 3600/5", claim["expires_in"], claim["interval"])
 	}
 
 	// An issuer that offers no agent registration says so for the type it would take.
@@ -450,7 +450,11 @@ func TestAgentClaim_PendingThenSlowDownThenExpired(t *testing.T) {
 	if resp, m := claimPoll(t, app, claimToken); m["error"] != "authorization_pending" {
 		t.Fatalf("after the interval: %d %v, want authorization_pending", resp.StatusCode, m)
 	}
-	*clock = clock.Add(deviceCodeTTL)
+	*clock = clock.Add(59 * time.Minute)
+	if resp, m := claimPoll(t, app, claimToken); m["error"] != "authorization_pending" {
+		t.Fatalf("before one hour: %d %v, want authorization_pending", resp.StatusCode, m)
+	}
+	*clock = clock.Add(time.Minute)
 	for i := range 2 {
 		if resp, m := claimPoll(t, app, claimToken); resp.StatusCode != 400 || m["error"] != "expired_token" {
 			t.Fatalf("expired poll %d: %d %v, want 400 expired_token", i, resp.StatusCode, m)

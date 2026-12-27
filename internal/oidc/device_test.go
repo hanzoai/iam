@@ -110,8 +110,8 @@ func TestDevice_RequestShape(t *testing.T) {
 	if deviceCode == "" || userCode == "" {
 		t.Fatalf("device_code/user_code must be non-empty: %v", m)
 	}
-	if m["expires_in"] != float64(600) {
-		t.Errorf("expires_in = %v, want 600", m["expires_in"])
+	if m["expires_in"] != float64(3600) {
+		t.Errorf("expires_in = %v, want 3600", m["expires_in"])
 	}
 	if m["interval"] != float64(5) {
 		t.Errorf("interval = %v, want 5", m["interval"])
@@ -411,11 +411,12 @@ func TestDevice_Expiry(t *testing.T) {
 
 	_, da := requestDevice(t, app, "hanzo-app", "openid")
 	deviceCode, userCode := da["device_code"].(string), da["user_code"].(string)
+	nowFuncSet(t, start.Add(time.Hour-time.Second))
 	if m := approveAs(t, app, "hanzo", "alice", userCode); m["status"] != "ok" {
-		t.Fatalf("approval failed: %v", m)
+		t.Fatalf("approval just before one hour failed: %v", m)
 	}
 
-	nowFuncSet(t, start.Add(deviceCodeTTL+time.Second))
+	nowFuncSet(t, start.Add(time.Hour+time.Second))
 	resp, m := pollDevice(t, app, "hanzo-app", deviceCode)
 	if resp.StatusCode != 400 || m["error"] != "expired_token" {
 		t.Fatalf("expired poll: %d %v, want 400 expired_token", resp.StatusCode, m)

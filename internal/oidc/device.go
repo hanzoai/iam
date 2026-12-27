@@ -53,11 +53,9 @@ import (
 const (
 	// deviceGrant is the RFC 8628 grant_type identifier.
 	deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
-	// deviceCodeTTL bounds a device_code/user_code pair: long enough for a human
-	// to open the link on a phone, sign in, and approve. It is deliberately NOT
-	// codeTTL (5 min) — an authorization code is redeemed by software in seconds,
-	// a device code waits on a person.
-	deviceCodeTTL = 10 * time.Minute
+	// A person has one hour to approve a device or agent claim. Authorization
+	// codes exchanged by software have a separate lifetime (codeTTL).
+	deviceCodeTTL = time.Hour
 	// devicePollInterval is the minimum seconds between token-endpoint polls
 	// (RFC 8628 §3.5 `interval`). A poll that finds the request still pending and
 	// comes sooner than deviceTooFast after the last one is told slow_down; the

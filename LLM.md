@@ -1112,7 +1112,7 @@ pinned scope beside the application's name, so a person approving a stranger's r
 see it is a stranger's. Wrong codes are counted per account (`deviceMisses`, 10 per 15 min,
 logged once): past it every answer is the one opaque refusal. That refusal also covers a
 code that is live but not the caller's tenant. `mayApprove`: a SuperAdmin crosses tenants
-only for `Platform` applications. TTL is 10 min. On the brand's own site the code rides the
+only for `Platform` applications. Device and agent approvals expire after one hour. On the brand's own site the code rides the
 URL FRAGMENT (`verification_uri_complete` = `<origin>/login/oauth/device#<code>`), which
 reaches no server, log, Referer or CDN analytics; the issuer's own SPA keeps the path form.
 `signinUrl` is validated on create and update (`schema.CheckSigninUrl`) and authorize
@@ -1127,7 +1127,7 @@ an `agent_auth` block; this is what puts one there, for an issuer configured to 
 
     POST /v1/iam/oauth/agent/identity   {"type":"service_auth","login_hint":"ada@acme.com"}
       → registration_id reg_…, claim_token clm_… (once; the row holds its SHA-256),
-        claim {user_code, verification_uri(_complete), expires_in 600, interval 5}
+        claim {user_code, verification_uri(_complete), expires_in 3600, interval 5}
     person: /login/oauth/device, signed in, types the code   (POST /v1/iam/login type=device)
     POST /v1/iam/oauth/token  grant_type=urn:workos:agent-auth:grant-type:claim  claim_token=…
       → authorization_pending | slow_down | access_denied | expired_token, then once:
