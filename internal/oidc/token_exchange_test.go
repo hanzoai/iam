@@ -282,7 +282,7 @@ func TestTokenExchange_lifetimeShortensTheToken(t *testing.T) {
 func TestTokenExchange_lifetimeCannotOutrunTheApplication(t *testing.T) {
 	t.Setenv("IAM_TOKEN_EXCHANGE_APPS", "hanzo-console")
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
+	clientApp := seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
 	seedUser(t, db, "alice", "alice@hanzo.ai", "correct horse")
 	subject := subjectTokenFor(t, app, "hanzo-console", "top-secret", "hanzo", "alice@hanzo.ai", "correct horse")
 
@@ -294,7 +294,7 @@ func TestTokenExchange_lifetimeCannotOutrunTheApplication(t *testing.T) {
 		if status != 200 {
 			t.Fatalf("lifetime=%q: status = %d; body=%v", asked, status, tok)
 		}
-		want := int(appTTL(&schema.Application{}).Seconds())
+		want := int(appTTL(clientApp).Seconds())
 		if got, _ := tok["expires_in"].(float64); int(got) != want {
 			t.Errorf("lifetime=%q: expires_in = %v, want the application's own %d", asked, tok["expires_in"], want)
 		}

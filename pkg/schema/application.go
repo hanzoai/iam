@@ -26,11 +26,18 @@ import (
 )
 
 // DefaultExpireInHours is the access-token lifetime an application that declares
-// none is issued. ONE value with ONE home: the token endpoint falls back to it
-// (oidc.appTTL), the bootstrap upsert seeds a new registration with it, and the
-// provision validator measures a declared refresh lifetime against it. Three
-// copies of "1" is how a refresh token comes to be born already expired.
-const DefaultExpireInHours = 1.0
+// none is issued (168 hours = 7 days = 1 full week). ONE value with ONE home:
+// the token endpoint falls back to it (oidc.appTTL), the bootstrap upsert seeds
+// a new registration with it, and the provision validator measures a declared
+// refresh lifetime against it.
+const DefaultExpireInHours = 168.0
+
+// DefaultRefreshExpireInHours is the refresh-token lifetime an application that
+// declares none is issued (720 hours = 30 days). ONE value with ONE home: the
+// token endpoint falls back to max(appTTL(app), DefaultRefreshExpireInHours)
+// (oidc.refreshTTL) and the bootstrap upsert seeds a new registration with it,
+// so interactive logins never inherit a dead-on-arrival refresh token.
+const DefaultRefreshExpireInHours = 720.0
 
 // SigninMethod is one enabled authentication method on an application
 // (e.g. Password, Verification code, WebAuthn, Face ID) with its display

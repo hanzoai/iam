@@ -266,15 +266,12 @@ type App struct {
 	// Same names as the wire and the stored model, so one value has one name from
 	// document to registration.
 	//
-	// RefreshExpireInHours is the ONLY way to say that a refresh token must
-	// OUTLIVE its access token, and saying nothing is not neutral: with it unset
-	// the token endpoint clamps the refresh lifetime to the ACCESS lifetime, so
-	// the refresh_token grant every interactive type derives expires at the same
-	// instant as the token it exists to renew. That is not a short session, it is
-	// a dead grant: an interactive client would re-authenticate every access-token
-	// lifetime, because the refresh_token exists to renew that token and expires
-	// with it. Undeclared (0) is OMITTED from the upsert so a converge preserves
-	// whatever the app already has.
+	// When omitted (0), the fields are OMITTED from the upsert so a converge
+	// preserves whatever the app already has, and new or unset apps default at
+	// runtime to schema.DefaultExpireInHours (168h / 7 days) for access tokens
+	// and max(appTTL, schema.DefaultRefreshExpireInHours) (720h / 30 days) for
+	// refresh tokens. When RefreshExpireInHours is explicitly declared it must
+	// still outlive the effective access lifetime.
 	ExpireInHours        float64 `yaml:"expireInHours"`
 	RefreshExpireInHours float64 `yaml:"refreshExpireInHours"`
 	// Shared / IsShared declares that this application serves EVERY organization.

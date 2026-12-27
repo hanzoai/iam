@@ -30,6 +30,23 @@ func TestUpsertApplication_tokenLifetimes(t *testing.T) {
 		return a
 	}
 
+	// Create with neither lifetime stated: must seed BOTH the 1-week default
+	// access lifetime (168h) and the 30-day default refresh lifetime (720h).
+	if st, m := post(t, app, path, svcToken,
+		`{"organization":"hanzo","name":"hanzo-default-ttl"}`); st != 200 || m["action"] != "created" {
+		t.Fatalf("create default: status=%d body=%v", st, m)
+	}
+	def, err := store.GetApplicationByName(context.Background(), db, "admin", "hanzo-default-ttl")
+	if err != nil || def == nil {
+		t.Fatalf("load hanzo-default-ttl: %v", err)
+	}
+	if def.ExpireInHours != schema.DefaultExpireInHours {
+		t.Fatalf("default expireInHours = %v, want %v", def.ExpireInHours, schema.DefaultExpireInHours)
+	}
+	if def.RefreshExpireInHours != schema.DefaultRefreshExpireInHours {
+		t.Fatalf("default refreshExpireInHours = %v, want %v", def.RefreshExpireInHours, schema.DefaultRefreshExpireInHours)
+	}
+
 	// Create with a declared refresh lifetime; the access lifetime is unstated
 	// and must fall back to the ONE default, not to zero.
 	if st, m := post(t, app, path, svcToken,

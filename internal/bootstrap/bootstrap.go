@@ -195,12 +195,11 @@ type registration struct {
 	// Nil means "not stated, leave it"; only an explicit true or false moves it.
 	IsShared *bool `json:"isShared"`
 	// ExpireInHours and RefreshExpireInHours are the application's token
-	// lifetimes. They are the ONLY declarative way to say that a refresh token
-	// must OUTLIVE its access token: with neither stated, oidc.refreshTTL clamps
-	// the refresh lifetime to the access lifetime, so the refresh_token grant the
-	// registration advertises expires at the same instant as the token it was
-	// meant to renew and can never be exercised. `hanzo-cli` sat in exactly that
-	// state — a browser re-login every hour, and a live refresh returning 401.
+	// lifetimes in hours. When omitted on creation, a new registration is seeded
+	// with schema.DefaultExpireInHours (168h / 7 days) and
+	// schema.DefaultRefreshExpireInHours (720h / 30 days) — and oidc.refreshTTL
+	// falls back to max(appTTL(app), 720h) when RefreshExpireInHours is unset,
+	// so interactive clients never inherit a dead-on-arrival refresh token.
 	//
 	// POINTERS, for the same reason as IsShared: a plain float would read as 0 on
 	// every reconcile that says nothing and reset a deliberate lifetime back to
@@ -376,7 +375,7 @@ func upsertApplication(db orm.DB) zip.TypedHandler[registration, reply] {
 			}
 			a.EnablePassword = true
 			a.ExpireInHours = ttl(in.ExpireInHours, schema.DefaultExpireInHours)
-			a.RefreshExpireInHours = ttl(in.RefreshExpireInHours, 0)
+			a.RefreshExpireInHours = ttl(in.RefreshExpireInHours, max(a.ExpireInHours, schema.DefaultRefreshExpireInHours))
 			// A new app is single-tenant unless it says otherwise — fail closed.
 			a.IsShared = in.IsShared != nil && *in.IsShared
 			// Same rule for code sign-in: a new app offers only the password until

@@ -950,3 +950,31 @@ func TestOpen_ProvedRefreshesAuthTime(t *testing.T) {
 		t.Fatalf("auth_time = %d, want now (was %d)", got.AuthTime, sc.AuthTime)
 	}
 }
+
+// Interactive SSO session cookies must persist for at least 1 full week (168h)
+// in both Max-Age and the signed cookie payload Expiry so browsers do not log
+// users out prematurely.
+func TestSessionCookie_PersistsAtLeastOneWeek(t *testing.T) {
+	const minSession = 7 * 24 * time.Hour
+	if sessionTTL < minSession {
+		t.Fatalf("sessionTTL = %v, want >= %v (1 week)", sessionTTL, minSession)
+	}
+
+	h := newHarness(t)
+	before := time.Now()
+	res := h.do(t, http.MethodPost, "/open?owner=hanzo&name=alice&app=cloud", "")
+	ck := cookieOf(res)
+	if ck == nil {
+		t.Fatal("Open did not emit a session cookie")
+	}
+	if wantMin := int(minSession / time.Second); ck.MaxAge < wantMin {
+		t.Fatalf("cookie MaxAge = %ds, want >= %ds (7 days)", ck.MaxAge, wantMin)
+	}
+	parsed, err := Verify(ck.Value, key())
+	if err != nil {
+		t.Fatalf("Verify emitted cookie: %v", err)
+	}
+	if minExp := before.Add(minSession - time.Minute).Unix(); parsed.Expiry < minExp {
+		t.Fatalf("signed payload Expiry = %d, want >= %d (7 days from now)", parsed.Expiry, minExp)
+	}
+}

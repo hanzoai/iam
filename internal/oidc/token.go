@@ -887,7 +887,8 @@ func resolveTokenApp(ctx context.Context, db orm.DB, tok *schema.Token) (*schema
 	return store.GetApplicationByName(ctx, db, tok.Owner, tok.Application)
 }
 
-// appTTL is the access-token lifetime for an app (ExpireInHours, default 1h).
+// appTTL is the access-token lifetime for an app (ExpireInHours, default
+// schema.DefaultExpireInHours = 168h / 7 days).
 func appTTL(app *schema.Application) time.Duration {
 	if app.ExpireInHours > 0 {
 		return time.Duration(app.ExpireInHours * float64(time.Hour))
@@ -895,13 +896,15 @@ func appTTL(app *schema.Application) time.Duration {
 	return time.Duration(schema.DefaultExpireInHours * float64(time.Hour))
 }
 
-// refreshTTL is the refresh-token lifetime (RefreshExpireInHours); when unset it
-// clamps to the access-token lifetime, matching v1.
+// refreshTTL is the refresh-token lifetime (RefreshExpireInHours); when unset
+// it falls back to max(appTTL(app), schema.DefaultRefreshExpireInHours) (30
+// days) so interactive sessions stay renewable instead of expiring with the
+// access token.
 func refreshTTL(app *schema.Application) time.Duration {
 	if app.RefreshExpireInHours > 0 {
 		return time.Duration(app.RefreshExpireInHours * float64(time.Hour))
 	}
-	return appTTL(app)
+	return max(appTTL(app), time.Duration(schema.DefaultRefreshExpireInHours*float64(time.Hour)))
 }
 
 // ErrNoSigningCert is an application registered with no resolvable signing cert.

@@ -429,8 +429,8 @@ orgs:
 // rule is total: an UNDECLARED access lifetime is the server's default, not zero.
 func TestDerive_RejectsARefreshThatDiesWithItsAccessToken(t *testing.T) {
 	for name, src := range map[string]string{
-		"equal to the default": `orgs: [{name: hanzo, apps: [{app: cli, type: cli, refreshExpireInHours: 1}]}]`,
-		"under the default":    `orgs: [{name: hanzo, apps: [{app: cli, type: cli, refreshExpireInHours: 0.5}]}]`,
+		"equal to the default": `orgs: [{name: hanzo, apps: [{app: cli, type: cli, refreshExpireInHours: 168}]}]`,
+		"under the default":    `orgs: [{name: hanzo, apps: [{app: cli, type: cli, refreshExpireInHours: 167}]}]`,
 		"equal to declared":    `orgs: [{name: hanzo, apps: [{app: cli, type: cli, expireInHours: 8, refreshExpireInHours: 8}]}]`,
 		"negative":             `orgs: [{name: hanzo, apps: [{app: cli, type: cli, refreshExpireInHours: -1}]}]`,
 	} {
