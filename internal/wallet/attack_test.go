@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/orm"
 )

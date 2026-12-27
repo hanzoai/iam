@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 
 	"hanzo.ai/orm"
 

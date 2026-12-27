@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/pkg/schema"

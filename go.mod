@@ -29,7 +29,6 @@ require (
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
 	github.com/hanzokv/go/v9 v9.22.0
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/luxwallet/connect/go v0.1.6
 	github.com/mr-tron/base58 v1.3.0
 	github.com/pquerna/otp v1.5.0
 	github.com/spf13/cobra v1.10.2
@@ -40,6 +39,7 @@ require (
 	hanzo.ai/authz v1.10.60-0.20261227084507-15fee48fc33c
 	hanzo.ai/orm v0.6.59-0.20261227073853-ff67232c2916
 	hanzo.ai/outbound v1.0.1
+	lux.network/connect/go v0.1.5
 	lux.network/crypto v1.20.19-0.20261227084607-c7391f20e4e2
 	zap-proto.io/fiber/v3 v3.4.2
 	zap-proto.io/go v1.9.10
@@ -69,7 +69,6 @@ require (
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/gorilla/rpc v1.2.1 // indirect
 	github.com/grandcat/zeroconf v1.0.0 // indirect
-	github.com/holiman/uint256 v1.3.2 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -98,8 +97,6 @@ require (
 	go.opentelemetry.io/otel/sdk/log v0.20.0 // indirect
 	go.opentelemetry.io/otel/trace v1.44.0 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
-	go.uber.org/mock v0.6.0 // indirect
-	golang.org/x/exp v0.0.0-20260529124908-c761662dc8c9 // indirect
 	golang.org/x/mod v0.37.0 // indirect
 	golang.org/x/net v0.56.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
@@ -111,15 +108,9 @@ require (
 	hanzo.ai/sqlcipher v0.1.2 // indirect
 	hanzo.ai/sqlite v0.5.12 // indirect
 	lux.network/accel v1.3.4 // indirect
-	lux.network/cache v1.3.7 // indirect
-	lux.network/container v0.2.7 // indirect
-	lux.network/geth v1.20.7 // indirect
-	lux.network/ids v1.3.6 // indirect
 	lux.network/log v1.6.5 // indirect
-	lux.network/math v1.5.6 // indirect
 	lux.network/mdns v0.2.2 // indirect
 	lux.network/metric v1.11.6-0.20261227102854-8b26db7e9205 // indirect
-	lux.network/mock v0.2.1 // indirect
 	lux.network/zap v1.2.15-0.20261227074439-9babd1952550 // indirect
 	modernc.org/libc v1.72.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect

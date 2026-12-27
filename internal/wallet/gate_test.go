@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	"lux.network/crypto/pq/mldsa/mldsa65"
 

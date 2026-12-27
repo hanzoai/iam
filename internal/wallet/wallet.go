@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package wallet is native multi-chain wallet sign-in for IAM (HIP-0111):
-// keyless CAIP-122 challenge/response over github.com/luxwallet/connect/go —
+// keyless CAIP-122 challenge/response over lux.network/connect/go —
 // the SAME VerifyProof the TypeScript SDK runs, so Go and TS verify identically.
 //
 //	GET  /v1/iam/web3/nonce   -> mint a single-use CAIP-122 challenge
@@ -34,7 +34,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 
 	"hanzo.ai/iam/internal/authz"
 	"hanzo.ai/iam/internal/did"

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"lux.network/crypto/evm"
 	"zap-proto.io/zip"
 

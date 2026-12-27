@@ -6,7 +6,7 @@ package wallet
 import (
 	"testing"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 )
 
 // Anchoring is optional, and "optional" has to mean the link path is

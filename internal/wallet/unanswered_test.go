@@ -9,7 +9,7 @@ import (
 
 	"zap-proto.io/zip"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 
 	"hanzo.ai/iam/internal/faultdb"
 	"hanzo.ai/iam/internal/testhttp"

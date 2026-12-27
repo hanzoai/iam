@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"hanzo.ai/orm"
 	ormdb "hanzo.ai/orm/db"
 	"lux.network/crypto/pq/mldsa/mldsa65"

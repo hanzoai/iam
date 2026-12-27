@@ -18,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"github.com/mr-tron/base58"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"

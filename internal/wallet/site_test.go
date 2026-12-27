@@ -9,7 +9,7 @@ import (
 
 	"hanzo.ai/iam/pkg/schema"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 )
 
 // page is the site a person signs in on, and callback the redirect URI its

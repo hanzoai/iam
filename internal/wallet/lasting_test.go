@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"

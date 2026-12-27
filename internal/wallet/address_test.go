@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	wc "github.com/luxwallet/connect/go/walletconnect"
+	wc "lux.network/connect/go/walletconnect"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/oidc"
