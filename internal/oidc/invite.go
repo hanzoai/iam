@@ -125,6 +125,7 @@ func inviteCode(inv *schema.Invitation, code string) bool {
 func redeem(ctx context.Context, db orm.DB, inv *schema.Invitation, app *schema.Application, f *signupForm) (bool, error) {
 	var spent bool
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		spent = false // a run again starts from nothing
 		fresh, err := orm.GetForUpdate[schema.Invitation](tx, inv.Key().Encode())
 		if err != nil {
 			return err
@@ -164,6 +165,7 @@ func join(ctx context.Context, db orm.DB, inv *schema.Invitation, f *signupForm,
 	userID := user.Owner + "/" + user.Name
 	var admitted bool
 	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		admitted = false // a run again starts from nothing
 		fresh, err := orm.GetForUpdate[schema.Invitation](tx, inv.Key().Encode())
 		if err != nil {
 			return err

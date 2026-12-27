@@ -232,6 +232,7 @@ func resolve(ctx context.Context, db orm.DB, in login, address string, now time.
 
 	if user == nil {
 		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+			user, bound = nil, nil // a run again starts from nothing
 			if in.Session != nil {
 				if err := store.Hold(ctx, tx, in.Session.Owner+"/"+in.Session.Name, in.Since); err != nil {
 					return err

@@ -121,6 +121,7 @@ func recordAttempt(ctx context.Context, db orm.DB, owner, name string, passwordO
 	var outOK, outLocked bool
 	var unread error
 	txErr := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		outOK, outLocked, unread = false, false, nil // a run again starts from nothing
 		fresh, err := orm.GetForUpdate[schema.User](tx, storageID)
 		if err != nil {
 			if errors.Is(err, orm.ErrNotFound) {

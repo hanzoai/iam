@@ -606,6 +606,7 @@ func spend(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, code 
 
 	var accepted bool
 	txErr := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		accepted = false // a run again starts from nothing
 		fresh, err := orm.GetForUpdate[schema.VerificationRecord](tx, storageID)
 		if err != nil {
 			return err
