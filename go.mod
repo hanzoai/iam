@@ -37,8 +37,8 @@ require (
 	golang.org/x/crypto v0.54.0
 	golang.org/x/sync v0.22.0
 	hanzo.ai/account v0.3.4
-	hanzo.ai/authz v1.10.59
-	hanzo.ai/orm v0.6.58
+	hanzo.ai/authz v1.10.60-0.20261227084507-15fee48fc33c
+	hanzo.ai/orm v0.6.59-0.20261227073853-ff67232c2916
 	hanzo.ai/outbound v1.0.1
 	lux.network/crypto v1.20.19-0.20261227084607-c7391f20e4e2
 	zap-proto.io/fiber/v3 v3.4.2
@@ -121,7 +121,7 @@ require (
 	lux.network/mdns v0.2.2 // indirect
 	lux.network/metric v1.11.5 // indirect
 	lux.network/mock v0.2.1 // indirect
-	lux.network/zap v1.2.13 // indirect
+	lux.network/zap v1.2.15-0.20261227074439-9babd1952550 // indirect
 	modernc.org/libc v1.72.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
