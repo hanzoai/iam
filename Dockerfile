@@ -37,8 +37,8 @@ RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath \
       -o /out/iam .
 
 # What the scratch stage copies in place of adduser and mkdir, which it lacks.
-RUN printf 'hanzo:x:1000:1000::/data:/sbin/nologin\n' > /etc/passwd.iam && \
-    printf 'hanzo:x:1000:\n' > /etc/group.iam && \
+RUN printf 'hanzo:x:65532:65532::/data:/sbin/nologin\n' > /etc/passwd.iam && \
+    printf 'hanzo:x:65532:\n' > /etc/group.iam && \
     mkdir -p /emptydata
 
 # THE MIGRATOR, kept as a named target and nothing else.
@@ -91,14 +91,14 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 # is what the image holds when nothing is mounted.
 COPY --from=build /etc/passwd.iam /etc/passwd
 COPY --from=build /etc/group.iam /etc/group
-COPY --from=build --chown=1000:1000 /emptydata /data
+COPY --from=build --chown=65532:65532 /emptydata /data
 
-COPY --from=build --chown=1000:1000 /out/iam /iam
+COPY --from=build --chown=65532:65532 /out/iam /iam
 # The credential-init ABI invokes /cloud secret token. It is the same native
 # IAM binary and SDK, with no second authentication implementation.
-COPY --from=build --chown=1000:1000 /out/iam /cloud
+COPY --from=build --chown=65532:65532 /out/iam /cloud
 
-USER 1000:1000
+USER 65532:65532
 WORKDIR /
 
 # Serves the IAM API over ZAP (:9653) + the HTTP edge (:8080). Bootstrap the
