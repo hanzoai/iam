@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package oidc serves the IAM OpenID Connect / OAuth2 surface on zip. The
-// handlers are RAW zip handlers (func(c *zip.Ctx) error), not typed generics,
+// majority of endpoints use raw zip handlers (func(c *zip.Ctx) error)
 // because the auth surface needs query params, form bodies, redirects, and
 // headers a JSON-in/JSON-out handler can't reach.
 //
@@ -16,6 +16,7 @@ package oidc
 import (
 	"net/http"
 
+	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 )
@@ -186,7 +187,9 @@ func Route(r *zip.Group, db orm.DB) {
 
 	// An organization's runner credential, minted by its administrator (runner.go),
 	// and exchanged at the token endpoint as an agent's assertion is.
-	r.Raw(http.MethodPost, PathRunnerCredential, runnerCredentialHandler(db))
+	bind, mint := httpx.REST[runnerCredentialOutput](runnerCredentialHandler(db))
+	runner := r.Group("", bind)
+	runner.Post(PathRunnerCredential, mint, zip.WithStatus(http.StatusOK), zip.WithSummary("Mint a runner credential for an organization"))
 
 	// The confidential-client "act on behalf of a user" primitive (the console +
 	// keyless-AI proxies mint their forwarded bearer here). Authenticates the

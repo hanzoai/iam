@@ -163,10 +163,10 @@ func Route(app *zip.App, db orm.DB) {
 	// group) and this needs the concrete type twice over: the sub-Routes below
 	// take *zip.App because zipdoc must resolve each op's path prefix statically,
 	// and the group needs its OWN Authorize hook.
-	authed := app.Group("").Authorize(authz.Authorize)
-	authed.Use(authz.Guard(db))
+	guarded := app.Group("", authz.Guard(db))
+	authed := guarded.Group("").Authorize(authz.Authorize)
 
-	// AUTHORIZATION of writes, on the SAME group, for the same reason. The
+	// Entity writes also require the nested authorization hook. The
 	// op-invoke hook authorizes every typed op on the DECODED input the handler
 	// binds — for REST and MCP alike, so the value authorized is the value
 	// written. Writes to the reserved admin/built-in owners (the signing-cert
@@ -242,5 +242,7 @@ func Route(app *zip.App, db orm.DB) {
 	// SSH user certificate issuance: POST /v1/iam/ssh/certificate (and alias
 	// POST /v1/iam/ssh/ca). On the guarded group so every request passes through
 	// authz.Guard; signs short-lived certificates for authenticated humans only.
-	sshca.Route(authed, db)
+	// The handler verifies the human and their own bearer. Issuance has no
+	// decoded CRUD entity target and retains its original authentication chain.
+	sshca.Route(guarded, db)
 }

@@ -7,13 +7,7 @@ import (
 )
 
 func init() {
-	zip.Describe("hanzo.ai/iam/internal/sshca GET /v1/iam/ssh/ca", zip.Doc{
-		Description: "Handles GET /v1/iam/ssh/ca, returning one OpenSSH\nauthorized_keys line per configured CA public key. Fails closed (503) when\nunconfigured.",
-	})
-	zip.Describe("hanzo.ai/iam/internal/sshca POST /v1/iam/ssh/ca", zip.Doc{
-		Description: "Handles POST /v1/iam/ssh/certificate and POST /v1/iam/ssh/ca.",
-	})
-	zip.Describe("hanzo.ai/iam/internal/sshca POST /v1/iam/ssh/certificate", zip.Doc{
-		Description: "Handles POST /v1/iam/ssh/certificate and POST /v1/iam/ssh/ca.",
-	})
+	zip.Describe("hanzo.ai/iam/internal/sshca GET /v1/iam/ssh/ca", zip.Doc{})
+	zip.Describe("hanzo.ai/iam/internal/sshca POST /v1/iam/ssh/ca", zip.Doc{})
+	zip.Describe("hanzo.ai/iam/internal/sshca POST /v1/iam/ssh/certificate", zip.Doc{})
 }

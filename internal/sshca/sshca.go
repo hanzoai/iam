@@ -118,11 +118,15 @@ func RoutePublic(app *zip.Group) {
 // RoutePublicWith registers GET /v1/iam/ssh/ca using an explicit Provider.
 func RoutePublicWith(app *zip.Group, provider Provider) {
 	h := NewHandler(nil, provider)
-	app.Raw(http.MethodGet, PathCA, h.ServePublicKeys)
+	bind, keys := httpx.REST[string](func(c *zip.Ctx, _ *struct{}) error {
+		return h.ServePublicKeys(c)
+	})
+	public := app.Group("", bind)
+	public.Get(PathCA, keys, zip.Produces("text/plain"), zip.WithStatus(http.StatusOK), zip.WithSummary("Get the SSH certificate authority public keys"))
 }
 
 // Route registers the authenticated certificate-issuance endpoints on the guarded
-// IAM group (`authed`), where authz.Guard has already verified the bearer token.
+// IAM group, where authz.Guard has already verified the bearer token.
 func Route(app *zip.Group, db orm.DB) {
 	RouteWith(app, db, DefaultProvider)
 }
@@ -131,8 +135,10 @@ func Route(app *zip.Group, db orm.DB) {
 // explicit Provider.
 func RouteWith(app *zip.Group, db orm.DB, provider Provider) {
 	h := NewHandler(db, provider)
-	app.Raw(http.MethodPost, PathCertificate, h.IssueCertificate)
-	app.Raw(http.MethodPost, PathCA, h.IssueCertificate)
+	bind, issue := httpx.REST[IssueResponse](h.issue)
+	g := app.Group("", bind)
+	g.Post(PathCertificate, issue, zip.WithStatus(http.StatusOK), zip.WithSummary("Issue a short-lived SSH user certificate"))
+	g.Post(PathCA, issue, zip.WithStatus(http.StatusOK), zip.WithSummary("Issue a short-lived SSH user certificate (CA alias)"))
 }
 
 // ServePublicKeys handles GET /v1/iam/ssh/ca, returning one OpenSSH
@@ -151,8 +157,24 @@ func (h *Handler) ServePublicKeys(c *zip.Ctx) error {
 	return c.String(http.StatusOK, auth.AuthorizedKeys())
 }
 
+// Delay decoding until the bearer has been checked. Only the original JSON
+// body may supply certificate fields, regardless of query parameters.
+type issueInput struct {
+	IssueRequest
+	body []byte
+}
+
+func (in *issueInput) Parse(_ string, body []byte) error {
+	in.body = body
+	return nil
+}
+
 // IssueCertificate handles POST /v1/iam/ssh/certificate and POST /v1/iam/ssh/ca.
 func (h *Handler) IssueCertificate(c *zip.Ctx) error {
+	return h.issue(c, &issueInput{body: c.Body()})
+}
+
+func (h *Handler) issue(c *zip.Ctx, in *issueInput) error {
 	p, ok := principal.From(c.Context())
 	if !ok {
 		return writeJSONError(c, http.StatusUnauthorized, "authentication required")
@@ -201,7 +223,7 @@ func (h *Handler) IssueCertificate(c *zip.Ctx) error {
 	}
 
 	var req IssueRequest
-	if err := json.Unmarshal(c.Body(), &req); err != nil {
+	if err := json.Unmarshal(in.body, &req); err != nil {
 		return writeJSONError(c, http.StatusBadRequest, "invalid json request body")
 	}
 

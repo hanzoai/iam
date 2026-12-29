@@ -98,10 +98,29 @@ func runnerApp(ctx context.Context, db orm.DB) (*schema.Application, error) {
 	return app, nil
 }
 
+type runnerCredentialInput struct {
+	Organization string `json:"organization"`
+	body         []byte
+}
+
+// Preserve the bearer check and size limit before JSON decoding. Query
+// parameters must never replace the organization supplied in the body.
+func (in *runnerCredentialInput) Parse(_ string, body []byte) error {
+	in.body = body
+	return nil
+}
+
+type runnerCredentialOutput struct {
+	Credential string `json:"credential"`
+	Expires    string `json:"expires"`
+	ID         string `json:"id"`
+	Subject    string `json:"subject"`
+}
+
 // runnerCredentialHandler mints the credential for the organization the body names, to
 // that organization's administrator presenting their own sign-in.
-func runnerCredentialHandler(db orm.DB) zip.Handler {
-	return func(c *zip.Ctx) error {
+func runnerCredentialHandler(db orm.DB) func(*zip.Ctx, *runnerCredentialInput) error {
+	return func(c *zip.Ctx, request *runnerCredentialInput) error {
 		setTokenCacheHeaders(c)
 		ctx, now := c.Context(), nowFunc()
 
@@ -123,10 +142,8 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			return tokenError(c, 403, "access_denied", "present the token of your own sign-in")
 		}
 
-		var in struct {
-			Organization string `json:"organization"`
-		}
-		if body := c.Body(); len(body) == 0 || len(body) > agentBodyLimit || json.Unmarshal(body, &in) != nil {
+		var in runnerCredentialInput
+		if body := request.body; len(body) == 0 || len(body) > agentBodyLimit || json.Unmarshal(body, &in) != nil {
 			return tokenError(c, 400, "invalid_request", "the body must be a JSON object naming an organization")
 		}
 		org := in.Organization
@@ -225,12 +242,7 @@ func runnerCredentialHandler(db orm.DB) zip.Handler {
 			action = schema.ActionServiceAccountCreate
 		}
 		recordRunner(c, db, action, caller.Owner+"/"+caller.Name, sa, regID, http.StatusOK)
-		return c.JSON(200, map[string]string{
-			"credential": assertion,
-			"expires":    until.UTC().Format(time.RFC3339),
-			"id":         regID,
-			"subject":    sa.Id,
-		})
+		return c.JSON(200, runnerCredentialOutput{Credential: assertion, Expires: until.UTC().Format(time.RFC3339), ID: regID, Subject: sa.Id})
 	}
 }
 

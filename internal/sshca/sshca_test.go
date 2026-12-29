@@ -191,6 +191,9 @@ func TestSSHCA_PublicKeysAndRotation(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET %s = %d (%s), want 200", sshca.PathCA, status, body)
 	}
+	if cache := hdr.Get("Cache-Control"); cache != "public, max-age=900" {
+		t.Errorf("unexpected discovery cache policy %q", cache)
+	}
 	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		t.Fatalf("Content-Type = %q, want text/plain", ct)
 	}
@@ -533,5 +536,107 @@ func seedApp(t *testing.T, db orm.DB, owner, name, secret string) {
 	a.SetId(owner + "/" + name)
 	if err := a.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed app: %v", err)
+	}
+}
+
+// A typed registry entry must not make HTTP credentials accessible through
+// in-process command dispatch (the same invoke path used by ZIP tools).
+func TestSSHCA_TypedHTTPOnly(t *testing.T) {
+	env := newTestEnv(t, true)
+	want := map[string][]string{
+		"GET " + sshca.PathCA:               {"text/plain"},
+		"POST " + sshca.PathCA:              {"public_key", "certificate", "ca_fingerprint"},
+		"POST " + sshca.PathCertificate:     {"public_key", "certificate", "ca_fingerprint"},
+		"POST " + oidc.PathRunnerCredential: {"organization", "credential", "subject"},
+	}
+	var spec struct {
+		Paths      map[string]map[string]json.RawMessage
+		Components struct {
+			Schemas map[string]json.RawMessage
+		}
+	}
+	doc, err := json.Marshal(env.app.OpenAPISpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(doc, &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range env.app.Commands() {
+		key := cmd.Method + " " + cmd.Path
+		fields, ok := want[key]
+		if !ok {
+			continue
+		}
+		delete(want, key)
+		if cmd.Summary == "" {
+			t.Errorf("%s missing summary", key)
+		}
+		raw := spec.Paths[cmd.Path][strings.ToLower(cmd.Method)]
+		for name, schema := range spec.Components.Schemas {
+			if bytes.Contains(raw, []byte("#/components/schemas/"+name+"\"")) {
+				raw = append(raw, schema...)
+			}
+		}
+		for _, field := range fields {
+			if !bytes.Contains(raw, []byte(`"`+field+`"`)) {
+				t.Errorf("%s missing %q in schema: %s", key, field, raw)
+			}
+		}
+		if _, err := zip.LocalInvoke(context.Background(), cmd, nil, []byte("{}")); err == nil || !strings.Contains(err.Error(), "HTTP request required") {
+			t.Errorf("%s direct invocation returned %v", key, err)
+		}
+	}
+	for key := range want {
+		t.Errorf("missing typed command %s", key)
+	}
+}
+
+func TestSSHCA_QueryCannotReplaceBody(t *testing.T) {
+	env := newTestEnv(t, true)
+	key, _ := genEd25519UserKey(t)
+	tok := env.humanToken(t, "hanzo-cli", "hanzo-cli", time.Now().Add(2*time.Hour))
+	for _, path := range []string{sshca.PathCA, sshca.PathCertificate} {
+		code, _, _ := env.do(t, http.MethodPost, path+"?public_key=invalid", tok, sshca.IssueRequest{PublicKey: key})
+		if code != http.StatusOK {
+			t.Errorf("%s: body key was not used, status %d", path, code)
+		}
+	}
+}
+
+// ZIP rejects faulty content codings before the HTTP handler sees any JSON.
+// Even a valid plaintext request must never be retried as an unencoded body.
+func TestSSHCA_TypedPostsRejectBadContentEncoding(t *testing.T) {
+	env := newTestEnv(t, true)
+	token := env.humanToken(t, "hanzo-cli", "hanzo-cli", time.Now().Add(2*time.Hour))
+	key, _ := genEd25519UserKey(t)
+	body, err := json.Marshal(sshca.IssueRequest{PublicKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, payload := range map[string]string{
+		sshca.PathCertificate:     string(body),
+		sshca.PathCA:              string(body),
+		oidc.PathRunnerCredential: `{"organization":"hanzo"}`,
+	} {
+		for coding, want := range map[string]int{"gzip": 400, "unsupported": 415} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+			req.Host = "hanzo.id"
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", coding)
+			resp, err := testhttp.Do(env.app, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != want || bytes.Contains(raw, []byte(token)) || bytes.Contains(raw, []byte(`"certificate"`)) || bytes.Contains(raw, []byte(`"credential"`)) {
+				t.Errorf("%s (%s): expected safe refusal %d, got %d", path, coding, want, resp.StatusCode)
+			}
+		}
 	}
 }

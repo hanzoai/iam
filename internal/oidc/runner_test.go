@@ -925,3 +925,39 @@ func TestRunnerExchange_EndsWhenTheMinterNoLongerOwns(t *testing.T) {
 		t.Errorf("the credential of an owner who still owns: %d %v", resp.StatusCode, m)
 	}
 }
+
+func TestRunnerMint_BodyOnlyAfterAuthentication(t *testing.T) {
+	app, db := newServer(t)
+	runnerApp := offerRunners(t, db)
+	seedApprover(t, db, "acme", "alice", testAgentHint, true, true)
+	grantRole(t, db, "acme/alice", "acme", store.RoleOwner)
+	alice, err := store.GetUserByName(tctx(), db, "acme", "alice")
+	if err != nil || alice == nil {
+		t.Fatal("missing synthetic user")
+	}
+	token := bearerOf(t, db, runnerApp, alice, nil)
+	for _, tc := range []struct {
+		bearer, body string
+		status       int
+	}{
+		{"", "{", 401},
+		{token, "{", 400},
+		{token, "{}", 400},
+		{token, `{"organization":"acme"}` + strings.Repeat(" ", agentBodyLimit), 400},
+	} {
+		req := httptest.NewRequest("POST", PathRunnerCredential+"?organization=acme", strings.NewReader(tc.body))
+		req.Host = "hanzo.id"
+		req.Header.Set("Content-Type", "application/json")
+		if tc.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		resp, raw := do(t, app, req)
+		m := decode(t, raw)
+		if resp.StatusCode != tc.status || m["error"] == nil || m["credential"] != nil || !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+			t.Errorf("expected no-store OAuth refusal %d, got %d", tc.status, resp.StatusCode)
+		}
+	}
+	if len(runnerAccounts(t, db)) != 0 {
+		t.Error("a refused request created a runner")
+	}
+}
