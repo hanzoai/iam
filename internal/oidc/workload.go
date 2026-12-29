@@ -455,6 +455,12 @@ func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[
 		// ParseWithClaims decodes the claims before it asks for a key, so `iss` is
 		// readable here and is the ONLY thing that chooses where the key comes from.
 		iss := normalizeIssuer(claims.Issuer)
+		// Factory proofs are consumed only by the release verifier. Even
+		// an issuer configured in IAM_CLUSTER_ISSUERS cannot exchange
+		// one for a Kubernetes application's general-purpose token.
+		if iss == factoryIssuer {
+			return nil, errUnconfiguredIssuer
+		}
 		k := set[iss]
 		if k == nil {
 			return nil, fmt.Errorf("%w: %q", errUnconfiguredIssuer, claims.Issuer)
