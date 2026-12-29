@@ -1,6 +1,6 @@
 module hanzo.ai/iam
 
-go 1.27.1
+go 1.27.5
 
 // This path carries two histories. Everything below v1.32.0 published the
 // Casdoor-derived tree (Beego/xorm, controllers/); v1.32.0 and above publish
