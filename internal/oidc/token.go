@@ -152,6 +152,11 @@ func setTokenCacheHeaders(c *zip.Ctx) {
 // assumption that a token which came back from the dead was copied — so a stolen
 // refresh token buys an attacker one use and costs them the session.
 //
+// Send lifetime, in seconds, for something shorter than your application's own
+// lifetimes. With a one-time code it ends the whole sign-in then, renewals
+// included. With a refresh token or client credentials it shortens the one access
+// token you get back. It never lengthens anything.
+//
 // Responses are never cached, by any hop.
 func tokenHandler(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
@@ -296,6 +301,7 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 			return err
 		}
 		fresh.CodeIsUsed, fresh.PublicGrant = true, !clientAuthed
+		fresh.EndsAt = endsAt(c, now)
 		r, err := issueTokens(ctx, tx, c, app, fresh, newFamilyID(fresh), now)
 		if err != nil {
 			return err
@@ -415,7 +421,7 @@ func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema
 	if err != nil {
 		return tokenResponse{}, err
 	}
-	return m.token(ctx, db, app, scope, resource, mark, ttl, now)
+	return m.token(ctx, db, app, scope, resource, mark, shorter(c, ttl), now)
 }
 
 // machine is what minting an application's own token reads from the store.
@@ -708,6 +714,7 @@ func passwordGrant(c *zip.Ctx, db orm.DB) error {
 		Organization: app.Organization,
 		User:         user.Owner + "/" + user.Name,
 		Scope:        forgeScoped(app, param(c, "scope")),
+		EndsAt:       endsAt(c, now),
 	}
 	var resp tokenResponse
 	since := sessions.Since(c.Fiber())
@@ -779,12 +786,17 @@ func readMintable(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Applic
 		id.Imp, ttl = true, lifetime(app)
 	}
 
-	return &mintable{signer: signer, id: id, ttl: ttl}, nil
+	return &mintable{signer: signer, id: id, ttl: shorter(c, ttl)}, nil
 }
 
 // issue signs the tokens onto row from what was read.
 func (g *mintable) issue(app *schema.Application, row *schema.Token, family string, now time.Time) (tokenResponse, error) {
 	signer, id, ttl := g.signer, g.id, g.ttl
+	renewable := refreshTTL(app)
+	if row.EndsAt != 0 {
+		left := time.Duration(row.EndsAt-now.Unix()) * time.Second
+		ttl, renewable = min(ttl, left), min(renewable, left)
+	}
 	// A device grant never carries reserved-org memberships (nor their groups).
 	if row.Device {
 		id.Orgs = unreserved(id.Orgs)
@@ -818,7 +830,7 @@ func (g *mintable) issue(app *schema.Application, row *schema.Token, family stri
 		row.RefreshTokenHash = hashToken(refresh)
 		row.RefreshFamily = family
 		row.RefreshConsumed = false
-		row.RefreshExpireIn = now.Add(refreshTTL(app)).Unix()
+		row.RefreshExpireIn = now.Add(renewable).Unix()
 		resp.RefreshToken = refresh
 	}
 	if hasScope(row.Scope, "openid") {

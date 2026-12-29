@@ -171,10 +171,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	// token lifetime is NOT a bound: it says how long the orchestrator's identity
 	// lasts, not how long a person's run does, and reading it cut every run to an
 	// hour (hanzo-cloud declares none, so it takes the one-hour default).
-	ttl := delegationTTL
-	if want := seconds(param(c, "lifetime")); want > 0 && want < ttl {
-		ttl = want
-	}
+	ttl := shorter(c, delegationTTL)
 	d.ttl = ttl
 	d.scope = scope
 

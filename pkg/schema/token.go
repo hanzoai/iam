@@ -215,6 +215,12 @@ type Token struct {
 	// rotation, like PublicGrant.
 	Device bool `json:"device,omitempty" url:"-"`
 
+	// EndsAt is when the grant itself ends (unix), for a sign-in that asked to be
+	// shorter than its application's lifetimes. No access or refresh token of the
+	// grant outlives it. Carried across rotation, so renewing never moves it; 0
+	// when the sign-in asked for no end.
+	EndsAt int64 `json:"endsAt,omitempty" url:"-"`
+
 	// Actor is the SuperAdmin ("owner/name") who opened this grant AS its User —
 	// impersonation, /v1/iam/impersonate — and Reason is why they said they did.
 	// Both empty on every grant a person established themselves. A grant with an

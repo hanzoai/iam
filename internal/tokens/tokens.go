@@ -196,14 +196,17 @@ func updateToken(db orm.DB) zip.TypedHandler[schema.Token, tokenMutation] {
 		// credential is resolved by is the server's, not the caller's: carry the
 		// stored values so an update can never set one — the two hashes a bearer or
 		// refresh resolves by, and the code an authorization-code redemption and a
-		// device approval resolve by.
+		// device approval resolve by. EndsAt is the length the person gave the sign-in,
+		// and an update that says nothing of it does not extend it.
 		storedAccessHash, storedRefreshHash := t.AccessTokenHash, t.RefreshTokenHash
 		storedCode, storedUserCode := t.Code, t.UserCode
+		storedEnd := t.EndsAt
 		model := t.Model
 		*t = *in
 		t.Model = model
 		t.AccessTokenHash, t.RefreshTokenHash = storedAccessHash, storedRefreshHash
 		t.Code, t.UserCode = storedCode, storedUserCode
+		t.EndsAt = storedEnd
 		if err := t.UpdateCtx(ctx); err != nil {
 			return nil, httpx.Fault(err)
 		}

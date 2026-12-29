@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -149,10 +150,7 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	// die no later than the process does, and the client is the only party that knows
 	// when that is. The clamp runs one way, so the request can shorten the token and
 	// nothing about it can lengthen the application's own lifetime.
-	ttl := appTTL(clientApp)
-	if want := seconds(param(c, "lifetime")); want > 0 && want < ttl {
-		ttl = want
-	}
+	ttl := shorter(c, appTTL(clientApp))
 	scope := forgeScoped(clientApp, param(c, "scope"))
 	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
 	if err != nil {
@@ -213,6 +211,23 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	})
 }
 
+// shorter is ttl, or the lifetime the request asks for when that is shorter.
+func shorter(c *zip.Ctx, ttl time.Duration) time.Duration {
+	if want := seconds(param(c, "lifetime")); want > 0 {
+		return min(ttl, want)
+	}
+	return ttl
+}
+
+// endsAt is when a sign-in given now ends (unix), when the request asks for a
+// lifetime; 0 when it asks for none.
+func endsAt(c *zip.Ctx, now time.Time) int64 {
+	if want := seconds(param(c, "lifetime")); want > 0 {
+		return now.Add(want).Unix()
+	}
+	return 0
+}
+
 // seconds reads a requested duration in whole seconds. Absent, unparseable or
 // non-positive all mean the caller asked for nothing, which leaves the
 // application's own lifetime standing rather than failing the exchange over a
@@ -222,5 +237,5 @@ func seconds(s string) time.Duration {
 	if err != nil || n <= 0 {
 		return 0
 	}
-	return time.Duration(n) * time.Second
+	return time.Duration(min(n, int(math.MaxInt64/time.Second))) * time.Second
 }
