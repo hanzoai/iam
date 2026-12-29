@@ -99,7 +99,7 @@ func runnerApp(ctx context.Context, db orm.DB) (*schema.Application, error) {
 }
 
 type runnerCredentialInput struct {
-	Organization string `json:"organization"`
+	Organization string `json:"organization" url:"-"`
 	body         []byte
 }
 

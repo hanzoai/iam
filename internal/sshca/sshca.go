@@ -73,10 +73,10 @@ var (
 // IssueRequest is the JSON request body accepted by POST /v1/iam/ssh/certificate
 // and POST /v1/iam/ssh/ca.
 type IssueRequest struct {
-	PublicKey     string `json:"public_key"`
-	TTL           string `json:"ttl,omitempty"`
-	Audience      string `json:"audience,omitempty"`
-	SourceAddress string `json:"source_address,omitempty"`
+	PublicKey     string `json:"public_key" url:"-"`
+	TTL           string `json:"ttl,omitempty" url:"-"`
+	Audience      string `json:"audience,omitempty" url:"-"`
+	SourceAddress string `json:"source_address,omitempty" url:"-"`
 }
 
 // IssueResponse is returned on successful user certificate issuance.
