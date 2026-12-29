@@ -57,11 +57,14 @@ debug-test: debug-tools ## Debug tests in PKG (default current package).
 # the OpenAPI document, the MCP tool list and every generated client and CLI. So
 # `test` runs zipdoc -check first: a doc comment edited without regenerating is a
 # red build, not a quietly stale artifact.
+# Go 1.27 export data requires a newer x/tools than the runtime graph.
+# Keep the generator's module selection separate from the server's.
+ZIPDOC = GOWORK=off $(GO) run -mod=readonly -modfile=tools/zipdoc.mod zap-proto.io/zip/cmd/zipdoc
 generate: ## Lift every typed handler's doc comment into its zipdoc_gen.go.
-	$(GO) generate -run zipdoc ./...
+	$(ZIPDOC) ./...
 
 test: ## Run the full suite — the gate. Everything must be green to ship.
-	@$(GO) run zap-proto.io/zip/cmd/zipdoc -check ./... || { echo "run: make generate"; exit 1; }
+	@$(ZIPDOC) -check ./... || { echo "run: make generate"; exit 1; }
 	$(GO) test ./... -race -count=1 -timeout 20m
 
 build: ## Build every package.
