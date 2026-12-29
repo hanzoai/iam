@@ -36,7 +36,7 @@ hand-rolling OAuth. Full SDK model: `~/work/hanzo/SDK-ARCHITECTURE.md`.
 - `make build` / `make vet` / `make generate`
 - `go run . serve --init-data init_data.json` (SQLite default; `--store sqlite|sql|datastore`)
 - `go run . compare --legacy postgres://…/iam` (needs `-tags migration`)
-- Image: `ghcr.io/hanzoai/iam` (pulled via `oci.hanzo.ai/hanzoai/iam`). Go 1.27.1 (`crypto/mldsa` native FIPS 204 ML-DSA-65 default; NIST ECDSA permanently disabled).
+- Factory publishes `oci.hanzo.ai/hanzoai/iam` for Linux AMD64 and ARM64. The module requires Go 1.27.5 and uses native `crypto/mldsa` with ML-DSA-65. NIST ECDSA is disabled.
 
 ## Embedding — a host GRAFTS the app, it does not adapt a handler
 
@@ -1324,6 +1324,27 @@ unlink) so a person who signs in that way on the brand's page can do so for a cl
 - The `aud` of a code-grant access token is the client's id, as for every application; the
   `resource` an authorize request carries rides the code and the refresh but is not applied to
   `aud`. Resource servers here trust issuer + signature (cloud does not gate on `aud`).
+
+## Factory release proofs
+
+`server.ConsumeFactoryRelease` verifies one ML-DSA-65 proof for a protected
+main push. It is a library call. It registers no route, issues no access token
+and grants no role. The ordinary workload exchange rejects the Factory issuer
+even when a cluster issuer configuration includes it.
+
+The caller supplies the operator's pinned public JWK, organization and project
+IDs, short repository name, and the reviewed commit of the reusable build
+workflow. Resolve the current main commit independently on the server and
+check the allowed operation, build recipe and target image before consumption.
+The proof must name that commit, the exact caller and reusable workflow,
+and the running job, attempt, task and runner. Its sole audience is
+`https://iam.hanzo.ai/factory/hanzoai/<repository>`. The lifetime is 60 seconds.
+
+Use the shared IAM database for every replica. Only one consumer can claim
+the signed task identity. Fail closed on a stale head, rejected proof, replay,
+storage failure or expiration during the claim. A retry after consumption
+needs a new task. Record the returned job identifiers for audit. Keep proofs
+out of logs, workflow steps and build arguments.
 
 ## Workload grant — the cluster already vouches for the pod
 

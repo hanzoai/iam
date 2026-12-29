@@ -15,7 +15,7 @@ jobs:
       contents: write
       packages: write
       id-token: write
-    uses: hanzoai/ci/.github/workflows/build.yml@v2
+    uses: hanzoai/ci/.github/workflows/build.yml@64be3ae4bf32638890db57e0f4279ab8378cc921
     with:
       mode: delegate
     secrets: inherit
