@@ -221,3 +221,29 @@ func TestUpdate_keepsTheStoredMinter(t *testing.T) {
 		}
 	}
 }
+
+// An update that says nothing of a sign-in's end, or names a later one, leaves the
+// end the person asked for.
+func TestUpdate_keepsTheStoredEnd(t *testing.T) {
+	db := openDB(t)
+	tok := orm.New[schema.Token](db)
+	tok.Owner, tok.Name, tok.User, tok.EndsAt = "acme", "brief", "acme/alice", 1_000
+	tok.SetId(tokenId("acme", "brief"))
+	if err := tok.CreateCtx(context.Background()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for _, chosen := range []int64{0, 9_000} {
+		if _, err := updateToken(db)(hanzoAdmin(), &schema.Token{
+			Owner: "acme", Name: "brief", User: "acme/alice", EndsAt: chosen, Scope: "openid",
+		}); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		stored, err := orm.Get[schema.Token](db, "acme/brief")
+		if err != nil {
+			t.Fatalf("load stored: %v", err)
+		}
+		if stored.EndsAt != 1_000 {
+			t.Fatalf("update with endsAt %d left %d stored, want 1000", chosen, stored.EndsAt)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
@@ -79,7 +80,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 	if tok.RefreshConsumed {
 		return replayed(c, db, tok.RefreshFamily)
 	}
-	if tok.RefreshExpireIn != 0 && now.Unix() > tok.RefreshExpireIn {
+	if spent(tok, now) {
 		return tokenError(c, 400, "invalid_grant", "refresh token expired")
 	}
 
@@ -117,7 +118,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		if cur.RefreshConsumed {
 			return errReplay
 		}
-		if cur.RefreshExpireIn != 0 && now.Unix() > cur.RefreshExpireIn {
+		if spent(cur, now) {
 			return errRefreshExpired
 		}
 		// An account that signs in with a wallet and holds no proven address is granted
@@ -145,6 +146,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 			// Carry establishment properties forward across rotation.
 			PublicGrant: cur.PublicGrant,
 			Device:      cur.Device,
+			EndsAt:      cur.EndsAt,
 		}
 		nu.Name = "rt-" + nameSeed[:24]
 		r, err := issueTokens(ctx, tx, c, app, nu, cur.RefreshFamily, now)
@@ -173,6 +175,13 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		return mintError(c, err)
 	}
 	return c.JSON(200, resp)
+}
+
+// spent reports whether a grant can no longer be renewed: its refresh token
+// expired, or the end the sign-in asked for has come.
+func spent(t *schema.Token, now time.Time) bool {
+	return t.RefreshExpireIn != 0 && now.Unix() > t.RefreshExpireIn ||
+		t.EndsAt != 0 && now.Unix() >= t.EndsAt
 }
 
 // errReplay is a rotation that found its presented token already consumed or revoked.

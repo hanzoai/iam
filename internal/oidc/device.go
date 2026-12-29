@@ -452,6 +452,7 @@ func deviceCodeGrant(c *zip.Ctx, db orm.DB) error {
 				return false, store.DeleteToken(ctx, tx, t)
 			}
 			t.CodeIsUsed, t.Device, verdict = true, true, "mint"
+			t.EndsAt = endsAt(c, now)
 			ready, err := readMintable(ctx, tx, c, app, t)
 			if IsUnanswered(err) {
 				return false, err

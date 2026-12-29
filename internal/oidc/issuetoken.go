@@ -580,13 +580,7 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 
 	// TTL = min(appTTL, 1h ceiling), one-way narrowable by ?lifetime — a caller may
 	// ask for LESS life and never more.
-	ttl := appTTL(userApp)
-	if ttl > asMaxTTL {
-		ttl = asMaxTTL
-	}
-	if want := seconds(param(c, "lifetime")); want > 0 && want < ttl {
-		ttl = want
-	}
+	ttl := shorter(c, min(appTTL(userApp), asMaxTTL))
 
 	natural := user.Owner + "/" + user.Name
 	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
