@@ -3,7 +3,7 @@
 
 // Package workload is the native IAM client for an audience-bound pod assertion.
 //
-// Internal token exchanges prefer Pure-PQ ZAP (zap+pq://, e.g. HANZO_IAM_ZAP_URL
+// Internal token exchanges prefer Pure-PQ ZAP (zap+pq://, e.g. IAM_ZAP_URL
 // or zap+pq://iam.zt:9653 when a Pure-PQ mTLS bundle is mounted) over plaintext
 // HTTP.
 package workload
@@ -26,10 +26,10 @@ import (
 const (
 	// EnvZAPURL is the preferred Pure-PQ ZAP endpoint for internal pod workload
 	// token exchanges (e.g. zap+pq://iam.zt:9653).
-	EnvZAPURL = "HANZO_IAM_ZAP_URL"
+	EnvZAPURL = "IAM_ZAP_URL"
 
 	// DefaultZAPURL is used by Pod when a Pure-PQ mTLS bundle is mounted and no
-	// explicit HANZO_IAM_ZAP_URL / HANZO_IAM_URL override is set.
+	// explicit IAM_ZAP_URL / IAM_URL override is set.
 	DefaultZAPURL = "zap+pq://iam.zt:9653"
 )
 
@@ -97,18 +97,18 @@ func exchangeWithTLS(ctx context.Context, issuer, assertion string, client *http
 // client secret is issued to the workload.
 //
 // Endpoint precedence:
-//  1. HANZO_IAM_ZAP_URL (Pure-PQ ZAP, e.g. zap+pq://iam.zt:9653)
-//  2. HANZO_IAM_URL (supports both zap+pq:// and https://)
+//  1. IAM_ZAP_URL (Pure-PQ ZAP, e.g. zap+pq://iam.zt:9653)
+//  2. IAM_URL (supports both zap+pq:// and https://)
 //  3. zap+pq://iam.zt:9653 when a Pure-PQ mTLS bundle is mounted
 //  4. https://hanzo.ai fallback
 func Pod(ctx context.Context) (*Token, error) {
-	file := os.Getenv("HANZO_SA_TOKEN")
+	file := os.Getenv("IAM_SA_TOKEN")
 	if file == "" {
 		file = "/var/run/secrets/hanzo/iam/token"
 	}
 	issuer := strings.TrimSpace(os.Getenv(EnvZAPURL))
 	if issuer == "" {
-		issuer = strings.TrimSpace(os.Getenv("HANZO_IAM_URL"))
+		issuer = strings.TrimSpace(os.Getenv("IAM_URL"))
 	}
 	if issuer == "" {
 		if zapclient.HasDefaultPQTLS() {

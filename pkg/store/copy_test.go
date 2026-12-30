@@ -119,13 +119,13 @@ func TestCopyMovesAndProvesTheStore(t *testing.T) {
 }
 
 // TestCopyToSQL runs the same round trip into a live hanzoai/sql when
-// IAM_SQL_ADDR names one (sql://host:port or host:port). It runs only
+// SQL_ADDR names one (sql://host:port or host:port). It runs only
 // against a server that holds no identity records, and leaves it holding none:
 // pointed at a real store by mistake, it refuses rather than copying over it.
 func TestCopyToSQL(t *testing.T) {
-	addr := os.Getenv("IAM_SQL_ADDR")
+	addr := os.Getenv("SQL_ADDR")
 	if addr == "" {
-		t.Skip("IAM_SQL_ADDR is not set")
+		t.Skip("SQL_ADDR is not set")
 	}
 	dst, err := Open("sql", "", addr)
 	if err != nil {
@@ -135,7 +135,7 @@ func TestCopyToSQL(t *testing.T) {
 	ctx := context.Background()
 	empty := memDB(t)
 	if d, err := Verify(ctx, empty, dst); err != nil || len(d) != 0 {
-		t.Fatalf("%s holds %d identity records (%v): point IAM_SQL_ADDR at an empty scratch server", addr, len(d), err)
+		t.Fatalf("%s holds %d identity records (%v): point SQL_ADDR at an empty scratch server", addr, len(d), err)
 	}
 	t.Cleanup(func() {
 		if _, err := Copy(ctx, empty, dst, true); err != nil {

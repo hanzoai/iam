@@ -136,10 +136,10 @@ func buildPurePQKVClientTLS(addr, serverName string, base *tls.Config) (*tls.Con
 		cfg = &tls.Config{}
 	}
 
-	certFile := firstNonEmptyEnv("KV_ZAP_TLS_CERT", "HANZO_ZAP_TLS_CERT")
-	keyFile := firstNonEmptyEnv("KV_ZAP_TLS_KEY", "HANZO_ZAP_TLS_KEY")
-	caFile := firstNonEmptyEnv("KV_ZAP_TLS_CA", "HANZO_ZAP_TLS_CA")
-	if dir := strings.TrimSpace(os.Getenv("HANZO_PQ_TLS_DIR")); dir != "" {
+	certFile := firstNonEmptyEnv("KV_ZAP_TLS_CERT", "ZAP_TLS_CERT")
+	keyFile := firstNonEmptyEnv("KV_ZAP_TLS_KEY", "ZAP_TLS_KEY")
+	caFile := firstNonEmptyEnv("KV_ZAP_TLS_CA", "ZAP_TLS_CA")
+	if dir := strings.TrimSpace(os.Getenv("PQ_TLS_DIR")); dir != "" {
 		if certFile == "" {
 			certFile = filepath.Join(dir, "tls.crt")
 		}
@@ -175,7 +175,7 @@ func buildPurePQKVClientTLS(addr, serverName string, base *tls.Config) (*tls.Con
 	}
 
 	if len(cfg.Certificates) == 0 || cfg.RootCAs == nil {
-		return nil, fmt.Errorf("%w: store: kv zap requires Pure-PQ mTLS cert, key, and CA (set KV_ZAP_TLS_{CERT,KEY,CA}, HANZO_ZAP_TLS_{CERT,KEY,CA}, or HANZO_PQ_TLS_DIR)",
+		return nil, fmt.Errorf("%w: store: kv zap requires Pure-PQ mTLS cert, key, and CA (set KV_ZAP_TLS_{CERT,KEY,CA}, ZAP_TLS_{CERT,KEY,CA}, or PQ_TLS_DIR)",
 			transport.ErrPurePQRequired)
 	}
 
@@ -191,7 +191,7 @@ func buildPurePQKVClientTLS(addr, serverName string, base *tls.Config) (*tls.Con
 	if cfg.ServerName == "" {
 		if serverName != "" {
 			cfg.ServerName = serverName
-		} else if envSN := firstNonEmptyEnv("KV_ZAP_TLS_SERVER_NAME", "HANZO_ZAP_TLS_SERVER_NAME"); envSN != "" {
+		} else if envSN := firstNonEmptyEnv("KV_ZAP_TLS_SERVER_NAME", "ZAP_TLS_SERVER_NAME"); envSN != "" {
 			cfg.ServerName = envSN
 		} else if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
 			cfg.ServerName = host

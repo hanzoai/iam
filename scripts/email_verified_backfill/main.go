@@ -23,14 +23,14 @@ import (
 
 func main() {
 	dry := flag.Bool("dry-run", true, "when true, only print candidates; no writes")
-	driver := flag.String("driver", envOr("IAM_DB_DRIVER", "postgres"), "orm driver")
-	dsn := flag.String("dsn", os.Getenv("IAM_DB_DSN"), "database DSN (required)")
+	driver := flag.String("driver", envOr("SQL_DRIVER", "postgres"), "orm driver")
+	dsn := flag.String("dsn", os.Getenv("SQL_DSN"), "database DSN (required)")
 	org := flag.String("org", "", "optional owner/org filter (recommended for first runs)")
 	only := flag.String("only", "", "optional comma-separated owner/name allowlist after dry-run review")
 	flag.Parse()
 
 	if *dsn == "" {
-		log.Fatal("IAM_DB_DSN (or -dsn) is required")
+		log.Fatal("SQL_DSN (or -dsn) is required")
 	}
 	db, err := store.Open(*driver, *dsn, "")
 	if err != nil {

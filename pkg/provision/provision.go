@@ -721,7 +721,7 @@ func (r *Reconciler) resolveTransport() (baseURL string, client *http.Client, er
 		zapTarget = strings.TrimSpace(r.BaseURL)
 	}
 	if zapTarget == "" && strings.TrimSpace(r.BaseURL) == "" && r.HTTP == nil {
-		if envZAP := strings.TrimSpace(os.Getenv("HANZO_IAM_ZAP_URL")); envZAP != "" {
+		if envZAP := strings.TrimSpace(os.Getenv("IAM_ZAP_URL")); envZAP != "" {
 			zapTarget = envZAP
 		}
 	}

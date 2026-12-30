@@ -14,7 +14,7 @@ import (
 )
 
 // sqlstore_test.go runs this package's whole suite against hanzoai/sql when
-// IAM_SQL_ADDR names a server: openTestDB gives each test its own table, dropped
+// SQL_ADDR names a server: openTestDB gives each test its own table, dropped
 // afterwards, so a run never meets another's records.
 
 var scratchSeq atomic.Int64

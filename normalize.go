@@ -56,7 +56,7 @@ func normalizeCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&storeBackend, "store", "sqlite", "storage backend: sqlite | sql | datastore")
 	f.StringVar(&dbPath, "db", "data/iam.db", "SQLite database path (store=sqlite)")
-	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("IAM_SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $IAM_SQL_ADDR)")
+	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $SQL_ADDR)")
 	// Opt IN to writing. A backfill that wrote by default would be one typo away
 	// from rewriting a production user table nobody meant to touch.
 	f.BoolVar(&apply, "apply", false, "write the changes (default: report only)")

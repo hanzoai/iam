@@ -124,10 +124,10 @@ func TestExchangeAndPodOverPurePQZAP(t *testing.T) {
 		_ = ln.Close()
 	})
 
-	t.Setenv("HANZO_PQ_TLS_DIR", dir)
-	t.Setenv("HANZO_ZAP_TLS_CA", "")
-	t.Setenv("HANZO_ZAP_TLS_CERT", "")
-	t.Setenv("HANZO_ZAP_TLS_KEY", "")
+	t.Setenv("PQ_TLS_DIR", dir)
+	t.Setenv("ZAP_TLS_CA", "")
+	t.Setenv("ZAP_TLS_CERT", "")
+	t.Setenv("ZAP_TLS_KEY", "")
 
 	tok, err := Exchange(context.Background(), "zap+pq://"+ln.Addr().String(), "pod.jwt.assertion\n", nil)
 	if err != nil {
@@ -137,18 +137,18 @@ func TestExchangeAndPodOverPurePQZAP(t *testing.T) {
 		t.Fatalf("unexpected token: %+v", tok)
 	}
 
-	// Verify Pod() prefers HANZO_IAM_ZAP_URL over HANZO_IAM_URL.
+	// Verify Pod() prefers IAM_ZAP_URL over IAM_URL.
 	saFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(saFile, []byte("pod.jwt.assertion\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HANZO_SA_TOKEN", saFile)
-	t.Setenv("HANZO_IAM_URL", "http://127.0.0.1:1")
+	t.Setenv("IAM_SA_TOKEN", saFile)
+	t.Setenv("IAM_URL", "http://127.0.0.1:1")
 	t.Setenv(EnvZAPURL, "zap+pq://"+ln.Addr().String())
 
 	podTok, err := Pod(context.Background())
 	if err != nil {
-		t.Fatalf("Pod() over HANZO_IAM_ZAP_URL: %v", err)
+		t.Fatalf("Pod() over IAM_ZAP_URL: %v", err)
 	}
 	if podTok.AccessToken != "pq.zap.token" {
 		t.Fatalf("pod token = %q, want pq.zap.token", podTok.AccessToken)
@@ -156,10 +156,10 @@ func TestExchangeAndPodOverPurePQZAP(t *testing.T) {
 }
 
 func TestExchangeZAPFailsClosedWithoutBundle(t *testing.T) {
-	t.Setenv("HANZO_PQ_TLS_DIR", t.TempDir()) // empty dir -> missing certs
-	t.Setenv("HANZO_ZAP_TLS_CA", "")
-	t.Setenv("HANZO_ZAP_TLS_CERT", "")
-	t.Setenv("HANZO_ZAP_TLS_KEY", "")
+	t.Setenv("PQ_TLS_DIR", t.TempDir()) // empty dir -> missing certs
+	t.Setenv("ZAP_TLS_CA", "")
+	t.Setenv("ZAP_TLS_CERT", "")
+	t.Setenv("ZAP_TLS_KEY", "")
 
 	_, err := ExchangeZAP(context.Background(), "127.0.0.1:9653", "assertion", nil)
 	if err == nil || !strings.Contains(err.Error(), "IAM workload ZAP exchange") {

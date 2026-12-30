@@ -78,7 +78,7 @@ func serveCmd() *cobra.Command {
 	f.StringVar(&dbPath, "db", "data/iam.db", "SQLite database path (store=sqlite)")
 	// Resolve the env at the CLI edge, not inside the store: store.Open stays a pure
 	// function of its inputs. Empty falls back to the orm per-backend localhost default.
-	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("IAM_SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $IAM_SQL_ADDR)")
+	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $SQL_ADDR)")
 	f.StringVar(&zapAddr, "zap", ":9653", "ZAP primary listen address")
 	f.StringVar(&httpAddr, "http", "http://:8080", "HTTP edge listen address")
 	// The third listener, said the same way as the other two. /healthz, /readyz
@@ -233,7 +233,7 @@ func compareCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&store, "store", "sqlite", "v2 storage backend: sqlite | sql | datastore")
 	f.StringVar(&dbPath, "db", "data/iam.db", "v2 SQLite database path (store=sqlite)")
-	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("IAM_SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $IAM_SQL_ADDR)")
+	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $SQL_ADDR)")
 	f.StringVar(&legacy, "legacy", "", "v1 the legacy surface DSN (postgres:// or mysql://)")
 	return cmd
 }

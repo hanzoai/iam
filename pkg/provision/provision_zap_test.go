@@ -126,10 +126,10 @@ func TestReconcilerPurePQZAPPreferredOverHTTP(t *testing.T) {
 		_ = ln.Close()
 	})
 
-	t.Setenv("HANZO_PQ_TLS_DIR", dir)
-	t.Setenv("HANZO_ZAP_TLS_CA", "")
-	t.Setenv("HANZO_ZAP_TLS_CERT", "")
-	t.Setenv("HANZO_ZAP_TLS_KEY", "")
+	t.Setenv("PQ_TLS_DIR", dir)
+	t.Setenv("ZAP_TLS_CA", "")
+	t.Setenv("ZAP_TLS_CERT", "")
+	t.Setenv("ZAP_TLS_KEY", "")
 
 	// BaseURL is unreachable; ZAPEndpoint must take precedence over Pure-PQ ZAP.
 	r := &Reconciler{

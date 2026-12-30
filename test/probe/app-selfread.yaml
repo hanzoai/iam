@@ -16,7 +16,7 @@ spec:
       command: ["sh","-c"]
       args:
         - |
-          B=http://iam.hanzo.svc.cluster.local
+          B=zap+pq://iam.zt:9653
           p(){ printf "%-52s -> HTTP %s\n" "$1" "$(curl -s --max-time 10 -o /tmp/b -w '%{http_code}' -u "$CID:$CSEC" "$B$1")"; head -c 90 /tmp/b; echo; }
           echo "== the two reads InitAuthConfig makes, as hanzo-cloud =="
           p "/v1/iam/get-application?id=admin%2Fhanzo-cloud"

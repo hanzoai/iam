@@ -10,7 +10,7 @@
 //     MLKEM1024 + FIPS 204 ML-DSA leaf/CA via zap-proto.io/go/transport)
 //     fail-closed.
 //   - zap+unix:// dials a local Unix domain socket (kernel IPC).
-//   - zap:// is refused when HANZO_ZAP_REQUIRE_PQ=true; otherwise upgrades to
+//   - zap:// is refused when ZAP_REQUIRE_PQ=true; otherwise upgrades to
 //     Pure-PQ mTLS whenever a canonical PQ bundle is present.
 package zapclient
 
@@ -176,7 +176,7 @@ func NewHTTPClient(rawEndpoint string, tlsOverride *tls.Config, timeout time.Dur
 func parseEndpoint(raw string) (network, dialAddr, basePath, serverName string, requirePQ bool, err error) {
 	s := strings.TrimSpace(raw)
 	low := strings.ToLower(s)
-	envRequirePQ := envBool("HANZO_ZAP_REQUIRE_PQ")
+	envRequirePQ := envBool("ZAP_REQUIRE_PQ")
 
 	switch {
 	case strings.HasPrefix(low, "zap+purepq://"):
@@ -238,7 +238,7 @@ func resolveClientPQTLS(override *tls.Config, serverName string, requirePQ bool)
 
 	caPath, certPath, keyPath, found := resolveBundlePaths()
 	if !found {
-		if requirePQ || envBool("HANZO_ZAP_REQUIRE_PQ") {
+		if requirePQ || envBool("ZAP_REQUIRE_PQ") {
 			return nil, fmt.Errorf("zapclient: Pure-PQ mTLS bundle missing: %w", transport.ErrPurePQRequired)
 		}
 		return nil, nil
@@ -257,7 +257,7 @@ func resolveClientPQTLS(override *tls.Config, serverName string, requirePQ bool)
 		return nil, fmt.Errorf("zapclient: load keypair (%s, %s): %w", certPath, keyPath, err)
 	}
 	if serverName == "" {
-		serverName = strings.TrimSpace(os.Getenv("HANZO_ZAP_TLS_SERVER_NAME"))
+		serverName = strings.TrimSpace(os.Getenv("ZAP_TLS_SERVER_NAME"))
 	}
 	if serverName == "" {
 		serverName = DefaultServerName
@@ -303,10 +303,10 @@ func validateClientCerts(cfg *tls.Config) error {
 }
 
 func resolveBundlePaths() (caPath, certPath, keyPath string, ok bool) {
-	caPath = strings.TrimSpace(os.Getenv("HANZO_ZAP_TLS_CA"))
-	certPath = strings.TrimSpace(os.Getenv("HANZO_ZAP_TLS_CERT"))
-	keyPath = strings.TrimSpace(os.Getenv("HANZO_ZAP_TLS_KEY"))
-	if dir := strings.TrimSpace(os.Getenv("HANZO_PQ_TLS_DIR")); dir != "" {
+	caPath = strings.TrimSpace(os.Getenv("ZAP_TLS_CA"))
+	certPath = strings.TrimSpace(os.Getenv("ZAP_TLS_CERT"))
+	keyPath = strings.TrimSpace(os.Getenv("ZAP_TLS_KEY"))
+	if dir := strings.TrimSpace(os.Getenv("PQ_TLS_DIR")); dir != "" {
 		if caPath == "" {
 			caPath = filepath.Join(dir, "ca.crt")
 		}

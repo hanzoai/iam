@@ -125,10 +125,10 @@ func TestFromEnvUsesPurePQZAPRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("HANZO_PQ_TLS_DIR", dir)
-	t.Setenv("HANZO_ZAP_TLS_CA", "")
-	t.Setenv("HANZO_ZAP_TLS_CERT", "")
-	t.Setenv("HANZO_ZAP_TLS_KEY", "")
+	t.Setenv("PQ_TLS_DIR", dir)
+	t.Setenv("ZAP_TLS_CA", "")
+	t.Setenv("ZAP_TLS_CERT", "")
+	t.Setenv("ZAP_TLS_KEY", "")
 	t.Setenv(EnvRPC, "http://127.0.0.1:1")
 	t.Setenv(EnvRPCZAP, "zap+pq://"+ln.Addr().String()+"/v1/bc/C/rpc")
 	t.Setenv(EnvRegistry, registryAt)
