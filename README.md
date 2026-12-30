@@ -2,7 +2,9 @@
 
 [![Open in Hanzo](https://hanzo.app/badges/open-in-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/iam&ref=main&action=open) [![Edit with Hanzo](https://hanzo.app/badges/edit-with-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/iam&ref=main&action=edit) [![Deploy with Hanzo](https://hanzo.app/badges/deploy-with-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/iam&ref=main&action=deploy)
 
-**Identity & access for the Hanzo cloud — OpenID Connect / OAuth2 with PKCE and post-quantum ML-DSA-65 (FIPS 204), standards only.**
+**Identity & access for the Hanzo cloud — OpenID Connect / OAuth2 with PKCE, Pure-PQ TLS 1.3 (`MLKEM1024` + `ML-DSA-65`), and native binary ZAP over the `.zt` Zero-Trust fabric.**
+
+[hanzo.ai/iam](https://hanzo.ai/iam) · [docs.hanzo.ai/docs/iam](https://docs.hanzo.ai/docs/iam) · [platform.hanzo.ai](https://platform.hanzo.ai)
 
 ![Go 1.27.1](https://img.shields.io/badge/Go-1.27.1-00ADD8) ![Standards](https://img.shields.io/badge/standards-OIDC%20%C2%B7%20OAuth2%20%C2%B7%20SCIM%202.0%20%C2%B7%20ML--DSA--65-informational) ![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
@@ -83,7 +85,7 @@ block. Never expose the unauthenticated DAP server publicly.
 | OIDC / OAuth2 | in-tree | Post-quantum **ML-DSA-65** (FIPS 204 via Go 1.27 `crypto/mldsa`) default; legacy RS256/RS512 strictly opt-in; NIST ECDSA permanently disabled |
 | Password verify | `internal/cred` | Algorithm resolved from the stored row — argon2id + bcrypt, verify-only, fail-closed |
 | Authorization | [`hanzoai/authz`](https://github.com/hanzoai/authz) | One canonical policy engine; SuperAdmin ⟺ `owner == "admin"` |
-| Inter-service | [`hanzoai/zap`](https://github.com/hanzoai/zap) | Binary RPC service↔service. HTTPS is the external edge only |
+| Inter-service | [`hanzoai/zap`](https://github.com/hanzoai/zap) | Native binary ZAP RPC (`zap+pq://iam.zt:9653`) over Pure-PQ mTLS 1.3 (`MLKEM1024` + `ML-DSA-65`, `/etc/hanzo/pki/ca.crt`). HTTPS is the external edge only |
 
 ## Endpoints — RFC / OIDC standard (no `/api/`, no vendor verbs)
 
@@ -130,8 +132,8 @@ Every handler and the drift tool are written once against `orm.DB`, never a
 driver. Pick the backend at boot with `--store`:
 
 - `sqlite` (default) — embedded, pure-Go, WAL.
-- `sql` — `hanzoai/sql` over ZAP.
-- `datastore` — `hanzoai/datastore` over ZAP.
+- `sql` — `hanzoai/sql` over Pure-PQ TLS 1.3 (`sql.zt:5432`, `sslmode=verify-full`, `sslrootcert=/etc/hanzo/pki/ca.crt`) or native binary ZAP (`zap+pq://sql.zt:9651`).
+- `datastore` — `hanzoai/datastore` over native Pure-PQ binary ZAP (`zap+pq://datastore.zt:9996`).
 
 ## Build, Test & Production Run
 
@@ -150,7 +152,7 @@ IAM_ISSUER=https://iam.example.com IAM_SIGNING_KEYS=/etc/iam/keys go run . serve
 IAM_ISSUER=https://iam.example.com IAM_SIGNING_KEYS=/etc/iam/keys go run . serve --store datastore --init-data /etc/iam/init_data.json
 
 # Read-only v1 → v2 drift report (needs a `-tags migration` build)
-go run . compare --legacy postgres://…/iam
+go run . compare --legacy "sql://sql.zt:5432/iam?sslmode=verify-full&sslrootcert=/etc/hanzo/pki/ca.crt"
 
 go run . version
 ```
@@ -192,6 +194,6 @@ Dual-licensed under [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE) at yo
 
 ## Hanzo — the Open AI Cloud
 
-Open source · every language · on-chain settlement. [hanzo.ai](https://hanzo.ai) · [docs.hanzo.ai](https://docs.hanzo.ai) · [Self-Hosting Guide](https://docs.hanzo.ai/docs/self-hosting)
+Open source · every language · on-chain settlement. [hanzo.ai/iam](https://hanzo.ai/iam) · [docs.hanzo.ai/docs/iam](https://docs.hanzo.ai/docs/iam) · [platform.hanzo.ai](https://platform.hanzo.ai) · [Self-Hosting Guide](https://docs.hanzo.ai/docs/self-hosting)
 
 **SDKs in every language** — [Python](https://github.com/hanzoai/python-sdk) (flagship) · [TypeScript](https://github.com/hanzoai/js-sdk) · [Go](https://github.com/hanzo-go/sdk) · [Rust](https://crates.io/crates/hanzo-client) · [C++](https://github.com/hanzo-cpp/sdk) · [Swift](https://github.com/hanzo-swift/sdk) · [Kotlin](https://github.com/hanzo-kt/sdk) · [umbrella](https://github.com/hanzoai/sdk)
