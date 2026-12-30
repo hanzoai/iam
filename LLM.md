@@ -1196,54 +1196,39 @@ profile's 6 digits: the page normalizes to that alphabet, and 0/1 do not survive
 
 ## Runner credential — an organization's CI runners sign in to the Factory as its `<org>-runner`
 
-An agent registration (above) that an organization's administrator files for the service
-account `<org>-runner` instead of a person approving it (`internal/oidc/runner.go`). The
-same `ag-` row, the same identity_assertion (7 days, `client_id` = the Factory's
-application), the same exchange; the token it yields is the one the Factory accepts a
-runner on.
+The identity of ONE CI job's runner (`internal/oidc/runner.go`). The host that embeds IAM asks
+for it as it starts the runner, for the org the job bills to; it lives as long as the job may
+run (at most 6 hours) and is written down nowhere: no person mints one, no secret store holds
+one, none is renewed, and no HTTP route issues one.
 
-    POST /v1/iam/service-accounts/runner  {"organization":"acme"}   Bearer <the administrator's own>
-      → {credential, expires, id, subject}      the credential is shown once; subject is the
-                                                account's UUID, the `sub` of its tokens
+    mint.Runner(ctx, db, "acme", host, 3*time.Hour) → credential      (pkg/mint, in process)
     POST /v1/iam/oauth/token  grant_type=jwt-bearer  assertion=<credential>
       → access_token (10 minutes, scope `runner`); the request's scope and resource are not read
 
-**Who mints**: the org's OWNER (`ownsOrg`: `policy.Principal.OwnerOf`, asked of the account's
-org-wide membership row and of nothing the account says about itself), with their OWN sign-in
-(`bearerAccount`: no `act`, no impersonation, not a machine, and never a runner's token). The
-Factory pairs the runner account's subject with a forge organization by name, so whoever mints
-decides whose jobs the org's runners receive; an org administrator is staff there, not its
-owner, and an `IsAdmin` account holds nothing here without an owner row. An owner whose account
-lives in a brand's directory and who holds the org by membership mints, as the one whose account
-lives in the org does; a plain member and an administrator do not, nor does a grant scoped to
-one workspace or project (only the org-wide row counts: `store.MembershipIn` with no workspace
-and no project). The org may be a tenant or one the platform runs under its own name (`hanzo`,
-`lux`, `zoo`: its own owner mints, and its runner is billed to it); the reserved orgs
-(`IsReservedOrg`) and the brands' directories (`IsDirectory`) are refused, and so is a
-SuperAdmin minting for any org. The account is `serviceaccounts.Enroll`ed, or found if
-`<org>-runner` is already a service account. A mint again writes a new registration, points
-the account's Tag at it (the one `agentAccount` honours) and deletes the rows before it: one
-credential is live. The registration records its minter (`Token.Minter`, `owner/name`), and
-EVERY exchange asks again whether that account still owns the org (`runnerMinterOwns`, the same
-predicate, and live: not banned, deleted or a machine): if not, 400 `invalid_grant`, nothing
-signed, and the refusal is audited as `runner-token` with status 403, User the minter. A
-registration that names no minter (filed before it was recorded) exchanges for nothing and is
-minted again. Audited as service-account create (first) or update; every served exchange is
-audited as `runner-token` under the org (User the account, Response the registration,
-ClientIp, status 200). Deleting the account ends the credential.
+**Whose it is**: the host decides that a job is an org's, as it decides who a user is before
+`mint.For`. IAM asks what holds of the org whoever asks: it exists, it is a tenant or an org the
+platform runs under its own name (never a reserved org or a brand's directory), and its account
+`<org>-runner` is a service account in good standing. Every org has that account the same way: it
+is filed when the org's first job starts. The credential is an agent assertion with `client_id`
+the Factory's application and an `organization`; its `sub` is an id of its own, so jobs side by
+side hold credentials apart. EVERY exchange asks the org and the account again: a forbidden or
+deleted account, one that voided what it was issued, or a deleted org exchanges for nothing (400
+`invalid_grant`). **Forbidding `<org>-runner` turns an org's runners off**; a deleted account is
+filed again by the next job. Served exchanges are audited as `runner-token` under the org (User
+the account, Response the credential's id, ClientIp, status 200).
 
 **The token**: signed under the application's own key (`SignRunner`). `azp` and `aud` =
 `IAM_RUNNER_CLIENT`, `owner` = the org, `scope` = `runner`, no `act`, and no `type`: the
 Factory reads `type: program` as an application's, so the account's class is cleared. `sub`
 is the account's own stable UUID (`User.Id`, the one subject every other principal here has,
 which the Factory's `OWNERS` pins; `runnerSubject` gives an account filed before it had one a
-UUID, once, at the mint and at the exchange; agents' and persons' subjects are as they were),
+UUID, once, at the exchange; agents' and persons' subjects are as they were),
 `name` and `preferred_username` are `<org>-runner`,
 there is no `email`, `orgs` is the one org with role `admin`, and
-`hanzo_runner` = `{for: <org>, kind: "org", id: <registration id>}`. Only `SignRunner` writes
-the marker. The exchange refuses any account that is not `<org>-runner` of a tenant, so an
+`hanzo_runner` = `{for: <org>, kind: "org", id: <the credential's id>}`. Only `SignRunner` writes
+the marker. A credential without an `organization` exchanges for nothing, so an
 agent's registration never yields it. When `IAM_RUNNER_CLIENT` is also `IAM_AGENT_CLIENT` no
-runner credential is minted (503) and agents exchange as agents.
+runner credential is signed and agents exchange as agents.
 
 **The admin role is the token's word and nowhere else.** The account stays a plain member
 (`IsAdmin` false), and IAM resolves authority from the account, never from `orgs`. IAM's bearer
@@ -1260,12 +1245,12 @@ no membership in IAM. A reader on an earlier authz reads it as an administrator 
 
     IAM_RUNNER_CLIENT   hanzo-git    the application runner credentials are issued through
 
-Unset, nothing is minted (503). The application must be admin-owned, declare the jwt-bearer
+The application must be admin-owned, declare the jwt-bearer
 grant, and serve a tenant; withdrawing the grant ends every exchange. It is on neither
 `IAM_TOKEN_EXCHANGE_APPS` nor `IAM_ADMIN_TOKEN_EXCHANGE_APPS` (both read the environment only,
 with no default list and no seed naming a client). The Factory (v1.28.7 and later) needs, for
 each org, `[iam] CLIENTS` `<client>@<org>` (the token's `owner` is the org), `ORGS`
-`<org>:<its forge org>` and `OWNERS` `<org>:<its forge org>:<the mint's subject>` (the UUID);
+`<org>:<its forge org>` and `OWNERS` `<org>:<its forge org>:<the account's UUID>` (the UUID);
 it makes and links no account for an organization's runner.
 
 ## Dynamic client registration — how an MCP client gets a client_id (RFC 7591)

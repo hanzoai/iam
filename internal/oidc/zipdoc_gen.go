@@ -204,7 +204,6 @@ func init() {
 			"Response.code": "Code is a STABLE machine-readable reason, where the human `msg` is\ndeliberately generic. `msg` is prose for a person and several distinct causes\nlegitimately share one sentence; a caller that must BRANCH on the cause — or\ntell its own user which of them happened — cannot parse prose. Optional, so\nevery existing envelope is byte-identical and no SDK changes.",
 		},
 	})
-	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/service-accounts/runner", zip.Doc{})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/signin", zip.Doc{
 		Description: "Completes a sign-in: it exchanges the one-time code your\napplication was handed at the end of the login flow for a live session, and\nreturns the signed-in account.\n\nThe code works once. This is the call that turns a finished login into\nsomething your application can act on.",
 	})

@@ -4,7 +4,6 @@
 package oidc
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -728,12 +727,16 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 400, "invalid_grant", "the assertion is invalid or expired")
 	}
-	app, runner, err := assertionApp(ctx, db, iss, assertedClient(raw))
+	asserted := assertedClaims(raw)
+	app, runner, err := assertionApp(ctx, db, iss, asserted.ClientId)
 	if err != nil {
 		return tokenUnread(c, "client", err)
 	}
 	if app == nil {
 		return tokenError(c, 400, "invalid_grant", "the registration is unknown")
+	}
+	if runner {
+		return runnerGrant(c, db, app, asserted, iss, now)
 	}
 	row, err := agentRegistrationRow(ctx, db, app, claims.Subject)
 	if err != nil {
@@ -746,32 +749,14 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenUnread(c, "account", err)
 	}
-	if sa == nil || (runner && !isRunnerAccount(sa)) {
+	if sa == nil {
 		return tokenError(c, 400, "invalid_grant", "the agent's service account no longer exists")
 	}
-	scope := row.Scope
-	var access string
-	var ttl time.Duration
-	if runner {
-		scope = runnerScope
-		var owns bool
-		if owns, err = runnerMinterOwns(ctx, db, row, sa.Owner); err != nil {
-			return tokenUnread(c, "membership", err)
-		}
-		if !owns {
-			recordRunner(c, db, schema.ActionRunnerToken, cmp.Or(row.Minter, sa.Owner+"/"+sa.Name), sa, claims.Subject, http.StatusForbidden)
-			return tokenError(c, 400, "invalid_grant", "the credential is no longer valid")
-		}
-		access, ttl, err = runnerAccess(ctx, db, app, sa, claims.Subject, iss, originOf(c), now)
-		if err == nil {
-			recordRunner(c, db, schema.ActionRunnerToken, sa.Owner+"/"+sa.Name, sa, claims.Subject, http.StatusOK)
-		}
-	} else {
-		var signer *Signer
-		if signer, err = signerFor(ctx, db, app, iss, originOf(c)); err == nil {
-			access, ttl, err = agentAccess(ctx, db, signer, app, sa, row.Issued(), scope, now)
-		}
+	signer, err := signerFor(ctx, db, app, iss, originOf(c))
+	if err != nil {
+		return mintError(c, err)
 	}
+	access, ttl, err := agentAccess(ctx, db, signer, app, sa, row.Issued(), row.Scope, now)
 	if err != nil {
 		return mintError(c, err)
 	}
@@ -779,16 +764,17 @@ func agentAssertionGrant(c *zip.Ctx, db orm.DB) error {
 		AccessToken: access,
 		TokenType:   "Bearer",
 		ExpiresIn:   int(ttl.Seconds()),
-		Scope:       scope,
+		Scope:       row.Scope,
 	})
 }
 
-// assertedClient is the application a verified assertion names (`client_id`). It reads
-// the payload verifyAgentAssertion has already verified.
-func assertedClient(raw string) string {
+// assertedClaims is what a verified assertion says of itself: the application it names and,
+// for a runner's, the organization. It reads the payload verifyAgentAssertion has already
+// verified.
+func assertedClaims(raw string) *agentAssertionClaims {
 	claims := &agentAssertionClaims{}
 	_, _, _ = jwt.NewParser().ParseUnverified(raw, claims)
-	return claims.ClientId
+	return claims
 }
 
 // assertionApp is the application an assertion is exchanged through: the agent
@@ -852,6 +838,8 @@ func verifyAgentAssertion(ctx context.Context, db orm.DB, raw, iss string) (*Cla
 type agentAssertionClaims struct {
 	jwt.RegisteredClaims
 	ClientId string `json:"client_id"`
+	// Organization is the org a runner credential is for (runner.go); an agent's names none.
+	Organization string `json:"organization,omitempty"`
 }
 
 // agentAssertionFor signs the identity_assertion for registration regID under iss

@@ -67,3 +67,15 @@ func For(ctx context.Context, db orm.DB, subject, app, audience, host, path stri
 	}
 	return oidc.MintUserToken(ctx, db, clientApp, user, since, audience, host, path)
 }
+
+// Runner issues the credential one CI job's runner signs in with, for the organization
+// the job bills to: good for life, exchanged at the token endpoint of the issuer host
+// resolves to, and held by nothing once the job is over. The host has decided the job is
+// that organization's; an organization that has turned its runner account off gets none
+// ([ErrNoRunner]).
+func Runner(ctx context.Context, db orm.DB, org, host string, life time.Duration) (string, error) {
+	return oidc.RunnerAssertion(ctx, db, org, host, life)
+}
+
+// ErrNoRunner is an organization that may hold no runner.
+var ErrNoRunner = oidc.ErrNoRunner

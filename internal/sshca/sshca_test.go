@@ -544,10 +544,9 @@ func seedApp(t *testing.T, db orm.DB, owner, name, secret string) {
 func TestSSHCA_TypedHTTPOnly(t *testing.T) {
 	env := newTestEnv(t, true)
 	want := map[string][]string{
-		"GET " + sshca.PathCA:               {"text/plain"},
-		"POST " + sshca.PathCA:              {"public_key", "certificate", "ca_fingerprint"},
-		"POST " + sshca.PathCertificate:     {"public_key", "certificate", "ca_fingerprint"},
-		"POST " + oidc.PathRunnerCredential: {"organization", "credential", "subject"},
+		"GET " + sshca.PathCA:           {"text/plain"},
+		"POST " + sshca.PathCA:          {"public_key", "certificate", "ca_fingerprint"},
+		"POST " + sshca.PathCertificate: {"public_key", "certificate", "ca_fingerprint"},
 	}
 	var spec struct {
 		Paths      map[string]map[string]json.RawMessage
@@ -615,9 +614,8 @@ func TestSSHCA_TypedPostsRejectBadContentEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, payload := range map[string]string{
-		sshca.PathCertificate:     string(body),
-		sshca.PathCA:              string(body),
-		oidc.PathRunnerCredential: `{"organization":"hanzo"}`,
+		sshca.PathCertificate: string(body),
+		sshca.PathCA:          string(body),
 	} {
 		for coding, want := range map[string]int{"gzip": 400, "unsupported": 415} {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))

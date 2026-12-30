@@ -15,11 +15,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"hanzo.ai/orm"
 
+	iammint "hanzo.ai/iam/pkg/mint"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -38,24 +39,28 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 		t.Fatalf("seed the Factory's application: %v", err)
 	}
 
-	// orgb/bob, an administrator and the owner of orgb, mints the credential at the mounted route.
-	if _, err := store.EnsureMembership(context.Background(), h.db, "orgb/bob", "orgb", store.RoleOwner); err != nil {
+	// The host signs the credential of one of orgb's jobs.
+	if held, err := store.GetOrganizationByName(context.Background(), h.db, "orgb"); err != nil {
 		t.Fatal(err)
+	} else if held == nil {
+		org := orm.New[schema.Organization](h.db)
+		org.Owner, org.Name = "admin", "orgb"
+		org.SetId("admin/orgb")
+		if err := org.CreateCtx(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	status, body := h.write(t, h.token(t, "orgb/bob"), "POST", "/v1/iam/service-accounts/runner", `{"organization":"orgb"}`, "")
-	var minted struct {
-		Credential, Subject string
-	}
-	if json.Unmarshal([]byte(body), &minted) != nil || status != 200 || minted.Credential == "" || uuid.Validate(minted.Subject) != nil {
-		t.Fatalf("mint: %d %.200s", status, body)
+	credential, err := iammint.Runner(context.Background(), h.db, "orgb", "hanzo.id", time.Hour)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// The broker's exchange.
-	form := url.Values{"grant_type": {jwtBearerGrant}, "assertion": {minted.Credential}, "resource": {"hanzo-git"}, "scope": {"runner"}}
+	form := url.Values{"grant_type": {jwtBearerGrant}, "assertion": {credential}, "resource": {"hanzo-git"}, "scope": {"runner"}}
 	req := httptest.NewRequest("POST", "/v1/iam/oauth/token", strings.NewReader(form.Encode()))
 	req.Host = "hanzo.id"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	status, body = h.do(t, req)
+	status, body := h.do(t, req)
 	var tok struct {
 		AccessToken string `json:"access_token"`
 	}
@@ -65,14 +70,13 @@ func TestRunnerToken_ActsAtNoIAMRoute(t *testing.T) {
 	runner := tok.AccessToken
 
 	// Every route an administrator of orgb reaches refuses it: the Guard answers 401
-	// before any handler reads who it is, and the mint answers 401 to it too.
+	// before any handler reads who it is.
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/v1/iam/users?owner=orgb", ""},
 		{"POST", "/v1/iam/service-accounts", `{"organization":"orgb","name":"mole"}`},
 		{"POST", "/v1/iam/service-accounts/orgb-runner/keys", `{"organization":"orgb"}`},
 		{"DELETE", "/v1/iam/service-accounts/orgb-runner", `{"organization":"orgb"}`},
 		{"POST", "/v1/iam/memberships", `{"user":"orgb/bob","org":"orgb","role":"admin"}`},
-		{"POST", "/v1/iam/service-accounts/runner", `{"organization":"orgb"}`},
 	} {
 		if status, body := h.write(t, runner, c.method, c.path, c.body, ""); status != 401 {
 			t.Errorf("the runner's token at %s %s: %d %.120s, want 401", c.method, c.path, status, body)
