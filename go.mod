@@ -41,6 +41,7 @@ require (
 	hanzo.ai/outbound v1.0.1
 	lux.network/connect/go v0.1.5
 	lux.network/crypto v1.20.19-0.20261227084607-c7391f20e4e2
+	lux.network/zap v1.2.15-0.20261227074439-9babd1952550
 	zap-proto.io/fiber/v3 v3.4.2
 	zap-proto.io/go v1.9.10
 	zap-proto.io/http v0.3.14
@@ -111,7 +112,6 @@ require (
 	lux.network/log v1.6.5 // indirect
 	lux.network/mdns v0.2.2 // indirect
 	lux.network/metric v1.11.6-0.20261227102854-8b26db7e9205 // indirect
-	lux.network/zap v1.2.15-0.20261227074439-9babd1952550 // indirect
 	modernc.org/libc v1.72.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
