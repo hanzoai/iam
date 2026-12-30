@@ -171,3 +171,29 @@ func TestLifetime_DeviceAndProgram(t *testing.T) {
 		t.Fatalf("a program's token: %d, %ds, want 200 and 120: %v", resp.StatusCode, life(tok), tok)
 	}
 }
+
+// A token exchanged for one from a shortened sign-in ends no later than it.
+func TestLifetime_SurvivesExchange(t *testing.T) {
+	t.Setenv("IAM_TOKEN_EXCHANGE_APPS", "hanzo-console")
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
+	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
+	after := at(t, time.Now().Truncate(time.Second))
+	end := nowFunc().Add(600 * time.Second)
+
+	subject, _ := enter(t, app, "pub", "600")["access_token"].(string)
+	after(100 * time.Second)
+	status, tok := exchange(t, app, "hanzo-console", "top-secret", url.Values{"subject_token": {subject}})
+	if status != 200 || life(tok) != 500 {
+		t.Fatalf("exchange: %d, %ds, want 200 and 500: %v", status, life(tok), tok)
+	}
+	access, _ := tok["access_token"].(string)
+	claims, err := verifyToken(tctx(), db, access)
+	if err != nil {
+		t.Fatalf("exchanged token does not verify: %v", err)
+	}
+	if claims.ExpiresAt.After(end) {
+		t.Errorf("exchanged token ends %v, after the sign-in's %v", claims.ExpiresAt, end)
+	}
+}

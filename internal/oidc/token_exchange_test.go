@@ -284,6 +284,8 @@ func TestTokenExchange_lifetimeCannotOutrunTheApplication(t *testing.T) {
 	app, db := newServer(t)
 	clientApp := seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
 	seedUser(t, db, "alice", "alice@hanzo.ai", "correct horse")
+	// One whole second, so the subject token has its full lifetime left.
+	at(t, time.Now().Truncate(time.Second))
 	subject := subjectTokenFor(t, app, "hanzo-console", "top-secret", "hanzo", "alice@hanzo.ai", "correct horse")
 
 	for _, asked := range []string{"86400", "0", "-1", "forever", ""} {

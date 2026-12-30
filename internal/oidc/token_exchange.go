@@ -151,15 +151,19 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 	// when that is. The clamp runs one way, so the request can shorten the token and
 	// nothing about it can lengthen the application's own lifetime.
 	ttl := shorter(c, appTTL(clientApp))
+	// Nor does it outlive the token it was exchanged for, so a sign-in asked to
+	// end sooner still ends then.
+	if claims.ExpiresAt != nil {
+		ttl = min(ttl, claims.ExpiresAt.Sub(now))
+	}
 	scope := forgeScoped(clientApp, param(c, "scope"))
 	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
 	if err != nil {
 		return tokenUnavailable(c)
 	}
 	// An impersonated subject_token stays impersonated: the operator rides forward
-	// in `act` beside `imp`, and the new token dies no later than the one it was
-	// exchanged for. An exchange is never how an impersonation sheds its mark or
-	// its clock.
+	// in `act` beside `imp`. An exchange is never how an impersonation sheds its
+	// mark or its clock.
 	actor := ""
 	if claims.Imp {
 		if actor, err = Operator(ctx, db, claims); IsUnanswered(err) {
@@ -171,9 +175,6 @@ func tokenExchangeGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		id.Act, id.Imp = claims.Act, true
 		ttl = min(ttl, impersonationTTL)
-		if claims.ExpiresAt != nil {
-			ttl = min(ttl, claims.ExpiresAt.Sub(now))
-		}
 	}
 	access, err := signer.SignUserToken(id, owner, aud, clientApp.ClientId, scope, ttl, now)
 	if err != nil {
