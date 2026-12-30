@@ -25,6 +25,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	policy "hanzo.ai/authz"
+	fr "hanzo.ai/ci/factoryrelease"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -125,6 +126,10 @@ var forbiddenSigningEvents = []string{
 // issuer sets, and the repository/workflow claims GitHub adds to an Actions ID
 // token.
 type assertionClaims struct {
+	verifiedAlgorithm   string                // assigned by verifyAssertion only
+	Factory             *fr.ProjectionBinding `json:"hanzo_factory_workload,omitempty"`
+	FactoryPush         *fr.PushCandidate     `json:"hanzo_factory_push,omitempty"`
+	FactoryChecksSource *fr.ChecksSnapshot    `json:"hanzo_factory_checks_source,omitempty"`
 	jwt.RegisteredClaims
 	RepositoryOwner   string `json:"repository_owner"`
 	RepositoryOwnerID string `json:"repository_owner_id"`
@@ -249,9 +254,7 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	// under some other org would otherwise let a zoo account mint that org's
 	// token. The jwt-bearer check is what keeps the REGISTRATION honest: an account
 	// configured to speak reaches only an app that agreed to be spoken for.
-	if app == nil || app.Organization != org ||
-		!appGrants(app, grantTypeAssertion) || !appGrants(app, "client_credentials") ||
-		publicTokenEndpointForbidden(app) {
+	if !declaredWorkload(app, org) {
 		return tokenError(c, 403, "unauthorized_client", clientID+" is not a declared workload application")
 	}
 
@@ -260,6 +263,11 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	scope, err := machineScope(app, param(c, "scope"))
 	if err != nil {
 		return tokenError(c, 400, "invalid_scope", err.Error())
+	}
+	// The private exchange binds these scopes to an authenticated peer and
+	// an atomic challenge. An ordinary assertion grant supplies neither.
+	if privateReleaseScope(scope) {
+		return tokenError(c, 403, "unauthorized_client", "dedicated workload grant refused")
 	}
 	ttl, ttlStatus, ttlCode, ttlErr := resolveWorkloadTTL(app, matchedRepo, claims, requestedLifetime(c), now)
 	if ttlErr != nil {
@@ -276,6 +284,17 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	m, err := readMachine(ctx, db, c, app, iss)
 	if err != nil {
 		return mintError(c, err)
+	}
+	if protectedRelease(app, scope) {
+		if m.signer.alg != algMLDSA65 || !releaseWorkload(app, scope, resourceOf(c), iss, claims, set[claims.Issuer], m.releaseMember) {
+			return tokenError(c, 403, "unauthorized_client", "dedicated workload grant refused")
+		}
+		// Never extend an expiring assertion or let a nonpositive lifetime
+		// select the ordinary application default in machine.token.
+		ttl = min(ttl, signingMaxTTL, claims.ExpiresAt.Time.Sub(now).Truncate(time.Second))
+		if ttl <= 0 {
+			return tokenError(c, 400, "invalid_grant", "workload assertion expired")
+		}
 	}
 	// Single-use jti replay protection for signing / high-assurance mappings
 	// (and any mapping that opts into require_single_use). Runs atomically right
@@ -313,6 +332,12 @@ func workloadGrant(c *zip.Ctx, db orm.DB) error {
 	// where the acting client stands there.
 	auditMint(ctx, db, c, schema.ActionWorkloadToken, claims.Subject, org+"/"+app.Name)
 	return c.JSON(200, resp)
+}
+
+func declaredWorkload(app *schema.Application, org string) bool {
+	return app != nil && app.Organization == org &&
+		appGrants(app, grantTypeAssertion) && appGrants(app, "client_credentials") &&
+		!publicTokenEndpointForbidden(app)
 }
 
 // serviceAccount splits a Kubernetes subject into the namespace and the account
@@ -447,6 +472,17 @@ func classifyAssertionError(err error, claims *assertionClaims, alg, kid string)
 // the key source, so an issuer nobody configured has no keys and therefore no
 // verification path at all — there is nothing to relax.
 func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[string]*cluster) (*assertionClaims, error) {
+	claims, err := verifyAssertionWith(assertion, audiences, ghAudiences, set, clusterAlgs, (*cluster).key)
+	// A private, operation-bound projection is never a generic RFC 7523 grant.
+	if err == nil && (claims.Factory != nil || claims.FactoryPush != nil || claims.FactoryChecksSource != nil) {
+		return nil, errUnconfiguredIssuer
+	}
+	return claims, err
+}
+
+// verifyAssertionWith keeps signature, expiry, issuer and audience checks in
+// one place. Private exchanges supply only their pinned public key lookup.
+func verifyAssertionWith(assertion string, audiences, ghAudiences []string, set map[string]*cluster, methods []string, lookup func(*cluster, string) (any, error)) (*assertionClaims, error) {
 	claims := &assertionClaims{}
 	var seenAlg, seenKid string
 	key := func(t *jwt.Token) (any, error) {
@@ -468,7 +504,7 @@ func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[
 		if seenKid == "" {
 			return nil, errMissingKid
 		}
-		pub, err := k.key(seenKid)
+		pub, err := lookup(k, seenKid)
 		if err != nil {
 			if errors.Is(err, errNoKey) {
 				return nil, err
@@ -478,7 +514,7 @@ func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[
 		return pub, nil
 	}
 	if _, err := jwt.ParseWithClaims(assertion, claims, key,
-		jwt.WithValidMethods(clusterAlgs),
+		jwt.WithValidMethods(methods),
 		jwt.WithTimeFunc(nowFunc),
 		jwt.WithLeeway(assertionLeeway),
 		jwt.WithExpirationRequired(),
@@ -502,6 +538,7 @@ func verifyAssertion(assertion string, audiences, ghAudiences []string, set map[
 			err:               jwt.ErrTokenInvalidAudience,
 		}
 	}
+	claims.verifiedAlgorithm = seenAlg
 	return claims, nil
 }
 
@@ -524,10 +561,11 @@ func assertionAudiences(iss string) []string {
 // cluster is one trusted Kubernetes issuer: where its key set is published, what
 // it takes to read it, and the keys read so far.
 type cluster struct {
-	iss    string
-	uri    string
-	bearer string // path to the token that reads the key set; "" where it is public
-	client *http.Client
+	exactIssuer bool // canonical, unambiguous entry for protected operations
+	iss         string
+	uri         string
+	bearer      string // path to the token that reads the key set; "" where it is public
+	client      *http.Client
 
 	mu     sync.Mutex
 	keys   map[string]any
@@ -738,6 +776,7 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 	}
 	set := make(map[string]*cluster, len(doc))
 	for iss, cfg := range doc {
+		exact := iss == normalizeIssuer(iss) && set[normalizeIssuer(iss)] == nil
 		iss = normalizeIssuer(iss)
 		if iss == "" || cfg.JWKS == "" {
 			return nil, fmt.Errorf("%s: entry %q states no jwks_uri", envClusters, iss)
@@ -746,7 +785,7 @@ func buildClusters(raw string) (map[string]*cluster, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: entry %q: %w", envClusters, iss, err)
 		}
-		set[iss] = &cluster{iss: iss, uri: cfg.JWKS, bearer: cfg.Bearer, client: client}
+		set[iss] = &cluster{exactIssuer: exact, iss: iss, uri: cfg.JWKS, bearer: cfg.Bearer, client: client}
 	}
 	return set, nil
 }

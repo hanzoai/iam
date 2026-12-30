@@ -39,13 +39,12 @@ func TestJWKS_PublishesRSAPublicKey(t *testing.T) {
 	app, db := newServer(t)
 	seedRSACert(t, db, "cert-hanzo")
 
+	started := time.Now()
 	resp, body := do(t, app, formReqNoBody("GET", PathJWKS))
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	if cc := resp.Header.Get("Cache-Control"); cc != "public, max-age=60" {
-		t.Errorf("Cache-Control = %q", cc)
-	}
+	checkPlatformLifetime(t, resp.Header.Get("Cache-Control"), started, 59)
 	if resp.Header.Get("ETag") == "" {
 		t.Error("JWKS must carry a strong ETag")
 	}

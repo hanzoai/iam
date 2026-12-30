@@ -36,6 +36,16 @@ import (
 	"hanzo.ai/iam/pkg/store"
 )
 
+// FactoryExchangeConfig is an opt-in, dedicated private listener. Ordinary
+// IAM applications do not install any exchange operation on their router.
+type FactoryExchangeConfig = oidc.FactoryExchangeConfig
+
+// WithFactoryExchange runs the two listeners under the same IAM lifecycle.
+// Keep db open until this returns. A nil configuration starts only serve.
+func WithFactoryExchange(ctx context.Context, db orm.DB, cfg *FactoryExchangeConfig, serve func(context.Context) error) error {
+	return oidc.WithFactoryExchange(ctx, db, cfg, serve)
+}
+
 // Route registers the entire IAM surface (OIDC discovery/JWKS, get-app-login,
 // auth/methods, token, login, and the v2 entity CRUD) onto app, backed by db.
 // This is the one call a host binary makes to embed iam.

@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	policy "hanzo.ai/authz"
+	fr "hanzo.ai/ci/factoryrelease"
 
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -40,10 +41,12 @@ import (
 // struct serves both token shapes without leaking empty claims.
 type Claims struct {
 	jwt.RegisteredClaims
-	Scope        string `json:"scope,omitempty"`
-	Owner        string `json:"owner,omitempty"`
-	Organization string `json:"organization,omitempty"`
-	Email        string `json:"email,omitempty"`
+	FactoryPush         *fr.PushCandidate  `json:"hanzo_factory_push,omitempty"`
+	FactoryChecksSource *fr.ChecksSnapshot `json:"hanzo_factory_checks_source,omitempty"`
+	Scope               string             `json:"scope,omitempty"`
+	Owner               string             `json:"owner,omitempty"`
+	Organization        string             `json:"organization,omitempty"`
+	Email               string             `json:"email,omitempty"`
 	// EmailVerified is the OIDC email_verified claim, stated whenever email is:
 	// a relying party that admits only proven addresses (the forge among them) reads
 	// an absent claim as unproven. It is User.EmailVerified, which only a verifying
@@ -237,11 +240,16 @@ type Actor struct {
 // construction; the (method, key, kid, alg) tuple is fixed to the Cert it was
 // built from so a token can never be signed under a key/alg mismatch.
 type Signer struct {
-	method jwt.SigningMethod
-	key    any    // *mldsa.PrivateKey | *mldsa65.PrivateKey | *rsa.PrivateKey
-	kid    string // JWKS key id — the Cert name
-	alg    string // JOSE alg — "MLDSA65" | "RS256" | "RS512"
-	issuer string
+	// Populated on a private copy only after the authenticated Factory
+	// exchange owns the winning challenge. Other grants cannot sign it.
+	factoryScope        string
+	factoryPush         *fr.PushCandidate
+	factoryChecksSource *fr.ChecksSnapshot
+	method              jwt.SigningMethod
+	key                 any    // *mldsa.PrivateKey | *mldsa65.PrivateKey | *rsa.PrivateKey
+	kid                 string // JWKS key id — the Cert name
+	alg                 string // JOSE alg — "MLDSA65" | "RS256" | "RS512"
+	issuer              string
 	// trail records a token carrying SuperAdmin authority (superadmin_trail.go).
 	// A Signer without one refuses to sign such a token.
 	trail func(Claims) error
@@ -423,6 +431,8 @@ func (s *Signer) Sign(app *schema.Application, id Identity, scope, resource stri
 	if err != nil {
 		return "", err
 	}
+	claims.FactoryPush = s.factoryPush
+	claims.FactoryChecksSource = s.factoryChecksSource
 	return s.signClaims(claims)
 }
 
@@ -544,6 +554,19 @@ var errReservedScope = errors.New("jwt: read:admin and write:admin are signed on
 // the mint's own check, so no path that carries a scope from elsewhere — a
 // refresh, an exchange, an agent's assertion — signs one for anybody else.
 func (s *Signer) reserves(c Claims) bool {
+	if c.Scope == checksSourceScope || c.FactoryChecksSource != nil || s.factoryChecksSource != nil {
+		return c.Scope != checksSourceScope || s.factoryScope != checksSourceScope || c.FactoryPush != nil ||
+			c.FactoryChecksSource == nil || s.factoryChecksSource == nil || *s.factoryChecksSource != *c.FactoryChecksSource ||
+			!validChecksSource(*c.FactoryChecksSource) || c.Subject != "hanzo/hanzo-cloud" || c.Owner != "hanzo" ||
+			c.Organization != "hanzo" || len(c.Audience) != 1 || c.Audience[0] != "hanzo-git"
+	}
+	if c.Scope == pushScope || c.FactoryPush != nil {
+		return c.Scope != pushScope || s.factoryScope != pushScope || c.FactoryPush == nil || !c.FactoryPush.Valid() ||
+			c.Subject != "hanzo/hanzo-cloud" || c.Owner != "hanzo" || len(c.Audience) != 1 || c.Audience[0] != "hanzo-git"
+	}
+	if privateReleaseScope(c.Scope) {
+		return s.factoryScope != c.Scope
+	}
 	p := s.platform
 	held := p != nil && p.ClientId != "" && c.Azp == p.ClientId && (c.Type == "" || c.Subject == p.GetId())
 	if held {

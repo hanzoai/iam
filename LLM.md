@@ -1312,24 +1312,31 @@ unlink) so a person who signs in that way on the brand's page can do so for a cl
 
 ## Factory release proofs
 
-`server.ConsumeFactoryRelease` verifies one ML-DSA-65 proof for a protected
+`server.ConsumeFactoryReleaseOnce` verifies one ML-DSA-65 proof for a protected
 main push. It is a library call. It registers no route, issues no access token
 and grants no role. The ordinary workload exchange rejects the Factory issuer
 even when a cluster issuer configuration includes it.
 
-The caller supplies the operator's pinned public JWK, organization and project
-IDs, short repository name, and the reviewed commit of the reusable build
-workflow. Resolve the current main commit independently on the server and
-check the allowed operation, build recipe and target image before consumption.
+The operator must grant `factory:publish` to one native IAM service account
+UUID in `hanzo` for the exact Factory owner ID, repository ID and image
+`oci.hanzo.ai/hanzoai/<repository>`. Membership in another organization,
+runner scope and platform roles confer no publish authority. Pin the public
+JWK, CI repository ID, reusable commit, both workflow blob IDs, required
+architectures and SHA-256 of the exact raw `hanzo.yml` bytes. Independently
+resolve protected main at `https://factory.hanzo.ai/hanzoai/<repository>`
+and check the permitted operation, recipe and image before consumption.
 The proof must name that commit, the exact caller and reusable workflow,
 and the running job, attempt, task and runner. Its sole audience is
 `https://iam.hanzo.ai/factory/hanzoai/<repository>`. The lifetime is 60 seconds.
 
-Use the shared IAM database for every replica. Only one consumer can claim
-the signed task identity. Fail closed on a stale head, rejected proof, replay,
-storage failure or expiration during the claim. A retry after consumption
-needs a new task. Record the returned job identifiers for audit. Keep proofs
-out of logs, workflow steps and build arguments.
+Before enabling native releases, apply `server.FactoryReleaseReplayDDL` to
+the shared build database. Use the same store on every replica. Pass
+`server.FactoryReleaseSQLStore{Tx: tx}` and insert the matching build in that
+transaction. Only a confirmed commit permits dispatch. Rollback discards both
+rows. On an unknown outcome, recover by the original job tuple. Never replay
+submission, use the ORM verifier as a fallback, or reclaim a spent task when
+its proof expires. The native path uses one parameterized insert and never
+stores the raw proof. Keep proofs out of logs, workflow steps and build arguments.
 
 ## Workload grant — the cluster already vouches for the pod
 

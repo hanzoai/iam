@@ -30,6 +30,9 @@ var forgeAreas = map[string]bool{
 
 // isForgeScope reports whether s is spelled in the forge's vocabulary.
 func isForgeScope(s string) bool {
+	if releaseScope(s) {
+		return true
+	}
 	if s == "all" || s == "public-only" {
 		return true
 	}
@@ -101,7 +104,7 @@ func forgeScoped(app *schema.Application, scope string) string {
 // machineScope resolves the OAuth scope for a machine grant (client_credentials
 // or jwt-bearer workload) against the application's declared Scopes.
 //
-// When an application declares no Scopes, legacy forgeScoped behavior applies
+// When an application declares no Scopes, only legacy scopes retain forgeScoped behavior
 // so existing unrestricted service identities continue unchanged.
 // When an application declares Scopes, what it may be granted of them (grantable)
 // is its hard ceiling:
@@ -112,6 +115,11 @@ func forgeScoped(app *schema.Application, scope string) string {
 func machineScope(app *schema.Application, asked string) (string, error) {
 	held, declares := grantable(app)
 	if !declares {
+		for _, s := range strings.Fields(asked) {
+			if releaseScope(s) {
+				return "", errors.New("release scope must be declared by this application")
+			}
+		}
 		return forgeScoped(app, asked), nil
 	}
 	fields := strings.Fields(asked)
@@ -123,4 +131,15 @@ func machineScope(app *schema.Application, asked string) (string, error) {
 		return "", errors.New("requested scope is not permitted for this application")
 	}
 	return strings.Join(out, " "), nil
+}
+
+// releaseScope reserves exact Factory operations and the OCI pull namespace.
+// An undeclared machine must fail the grant outright, since stripping its
+// only scope can otherwise produce an unscoped application credential.
+func releaseScope(s string) bool {
+	switch s {
+	case "factory:publish", "oci:pull":
+		return true
+	}
+	return privateFactoryOperation(s) || strings.HasPrefix(s, "oci:pull:")
 }

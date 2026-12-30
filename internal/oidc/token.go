@@ -385,6 +385,9 @@ func clientCredentialsGrant(c *zip.Ctx, db orm.DB) error {
 	if err != nil {
 		return tokenError(c, 400, "invalid_scope", err.Error())
 	}
+	if protectedRelease(app, scope) {
+		return tokenError(c, 400, "invalid_scope", "a dedicated workload proof is required")
+	}
 	resp, err := machineToken(ctx, db, c, app, iss, scope, resourceOf(c), "cc", now)
 	if err != nil {
 		return mintError(c, err)
@@ -420,14 +423,19 @@ func machineTokenWithTTL(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema
 
 // machine is what minting an application's own token reads from the store.
 type machine struct {
-	signer *Signer
-	orgs   []schema.OrgRef
+	releaseMember bool
+	signer        *Signer
+	orgs          []schema.OrgRef
 }
 
 // readMachine makes those reads and writes nothing, so a caller that spends
 // something can make them first.
 func readMachine(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer string) (*machine, error) {
-	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
+	return readMachineAt(ctx, db, app, issuer, originOf(c))
+}
+
+func readMachineAt(ctx context.Context, db orm.DB, app *schema.Application, issuer string, at origin) (*machine, error) {
+	signer, err := signerFor(ctx, db, app, issuer, at)
 	if err != nil {
 		return nil, err
 	}
@@ -445,11 +453,11 @@ func readMachine(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Applica
 	// is: the token endpoint is the only place that knows there was no person
 	// present. Said in the token, a consumer reads a fact; left unsaid, it guesses —
 	// and the guess available to it reports every shared app's machine as a person.
-	orgs, err := granted(ctx, db, app.GetId())
+	orgs, releaseMember, err := granted(ctx, db, app.GetId())
 	if err != nil {
 		return nil, err
 	}
-	return &machine{signer: signer, orgs: orgs}, nil
+	return &machine{signer: signer, orgs: orgs, releaseMember: releaseMember}, nil
 }
 
 // token signs and records the application's token.
@@ -495,18 +503,19 @@ func (m *machine) token(ctx context.Context, db orm.DB, app *schema.Application,
 // granted is the tenancy a machine holds: its explicit membership rows, less any
 // reserved system org. A public mint never carries one of those, for the reason
 // publicTokenEndpointForbidden refuses an application that serves one.
-func granted(ctx context.Context, db orm.DB, sub string) ([]schema.OrgRef, error) {
+func granted(ctx context.Context, db orm.DB, sub string) ([]schema.OrgRef, bool, error) {
 	rows, err := store.MembershipsByUser(ctx, db, sub)
 	if err != nil {
-		return nil, Unanswered("memberships", err)
+		return nil, false, Unanswered("memberships", err)
 	}
+	releaseMember := releaseMembership(sub, rows)
 	kept := rows[:0]
 	for _, m := range rows {
 		if m != nil && !policy.IsReservedOrg(m.Org) {
 			kept = append(kept, m)
 		}
 	}
-	return schema.OrgRefsFromMemberships(kept), nil
+	return schema.OrgRefsFromMemberships(kept), releaseMember, nil
 }
 
 // resourceOf is the resource server a token is FOR (RFC 8707) as this endpoint

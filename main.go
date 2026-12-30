@@ -22,6 +22,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -92,6 +93,10 @@ func serveCmd() *cobra.Command {
 }
 
 func serve(ctx context.Context, storeBackend, dbPath, sqlAddr, zapAddr, httpAddr, opsAddr, initData string) error {
+	return serveWithFactory(ctx, storeBackend, dbPath, sqlAddr, zapAddr, httpAddr, opsAddr, initData, nil)
+}
+
+func serveWithFactory(ctx context.Context, storeBackend, dbPath, sqlAddr, zapAddr, httpAddr, opsAddr, initData string, cfg *server.FactoryExchangeConfig) error {
 	db, err := openStore(storeBackend, dbPath, sqlAddr)
 	if err != nil {
 		return err
@@ -196,18 +201,26 @@ func serve(ctx context.Context, storeBackend, dbPath, sqlAddr, zapAddr, httpAddr
 	// surface, so it is disabled outright — one fewer surface to defend.
 	app := zip.New(zip.Config{AppName: "iam", MCP: zip.MCPConfig{Disabled: true}, OpsAddr: opsAddr, ReadBufferSize: server.ReadBufferSize})
 	routes.Route(app, db)
-	app.OnShutdown(func(context.Context) error { return db.Close() })
-
-	// Translate ctx cancellation (SIGINT/SIGTERM) into a graceful shutdown.
-	go func() {
-		<-ctx.Done()
-		_ = app.Shutdown()
-	}()
-
-	if err := app.Listen(zapAddr, httpAddr); err != nil {
-		return fmt.Errorf("serve: %w", err)
-	}
-	return nil
+	// The deferred db.Close above runs after both listeners have drained.
+	return server.WithFactoryExchange(ctx, db, cfg, func(ctx context.Context) error {
+		host, err := zip.Serve(app, zapAddr, httpAddr)
+		if err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+		// Wait returns on the first transport exit. Close all transports
+		// and wait for their shutdown hooks before releasing the store.
+		closed := make(chan error, 1)
+		shutdown := func() { closed <- host.Close() }
+		stop := context.AfterFunc(ctx, shutdown)
+		err = host.Wait()
+		if stop() {
+			shutdown()
+		}
+		if err = errors.Join(err, <-closed); err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+		return nil
+	})
 }
 
 func compareCmd() *cobra.Command {

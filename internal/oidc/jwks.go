@@ -41,7 +41,7 @@ var signingAlgs = map[string]bool{
 // is mounted on, so the aliases of one document cannot disagree about which keys exist.
 type jwksSource struct {
 	db  orm.DB
-	set keySet
+	set platformKeySet
 }
 
 // serve publishes the public keys that verify the tokens issued here — the
@@ -52,28 +52,29 @@ type jwksSource struct {
 // rotation never leaves a live token unverifiable. Nothing private is ever
 // published.
 func (s *jwksSource) serve(c *zip.Ctx) error {
-	body, etag, err := s.set.current(func() ([]byte, string, error) { return publish(c.Context(), s.db) })
+	doc, err := s.set.current(c.Context(), func(ctx context.Context) ([]byte, string, error) { return publish(ctx, s.db) })
 	if err != nil {
+		c.SetHeader("Cache-Control", "no-store")
 		return keysUnread(c, err)
 	}
-	c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(jwksTTL/time.Second)))
-	c.SetHeader("ETag", etag)
-	if c.Header("If-None-Match") == etag {
+	remaining := jwksTTL - time.Since(doc.at)
+	if remaining <= 0 {
+		c.SetHeader("Cache-Control", "no-store")
+		return keysUnread(c, errStoreUnavailable)
+	}
+	c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(remaining/time.Second))+", must-revalidate")
+	c.SetHeader("ETag", doc.etag)
+	if c.Header("If-None-Match") == doc.etag {
 		return c.NoContent(304)
 	}
 	c.SetHeader("Content-Type", "application/json")
-	return c.Bytes(200, body)
+	return c.Bytes(200, doc.body)
 }
 
-// jwksTTL is how long a published key set stands before it is read again. It is the
-// same number the response advertises, so the server keeps what it asks callers to
-// keep rather than telling them to cache and re-deriving on every request itself.
-//
-// Staleness is already the contract: keys appear here before they sign and stay after
-// they stop, so a key that arrives up to a TTL late is a key nothing has signed with.
+// jwksTTL bounds the platform document from the start of a successful read.
 const jwksTTL = 60 * time.Second
 
-// keySet is the published key set, held between reads.
+// keySet is the separate tenant key set, held between reads.
 //
 // Verifying a token requires these keys, so a relying party fetches them, and reading
 // the store on every fetch puts the store's latency in front of EVERY authenticated
@@ -157,6 +158,10 @@ func publish(ctx context.Context, db orm.DB) ([]byte, string, error) {
 		keys = append(keys, jwk)
 	}
 
+	return encodePlatformDocument(keys)
+}
+
+func encodePlatformDocument(keys []any) ([]byte, string, error) {
 	body, err := json.Marshal(map[string]any{"keys": keys})
 	if err != nil {
 		return nil, "", err

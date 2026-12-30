@@ -211,3 +211,38 @@ func TestMachineScope_DefaultsToDeclaredScopesWhenOmittedAndRefusesEscape(t *tes
 		t.Fatalf("client_credentials unheld scope = %d %v, want 400 invalid_scope", resp.StatusCode, ccErr)
 	}
 }
+
+func TestReleaseScopesRequireAnExplicitDeclaration(t *testing.T) {
+	for _, scope := range []string{"oci:pull", "oci:pull:hanzo-inc/cloud", "git_factory_release_source", "platform_factory_release_submit", "platform_factory_release_status", checksClaimScope, checksReportScope, "factory:publish"} {
+		for _, a := range []*schema.Application{{}, {Scopes: []*schema.ScopeItem{nil, {Name: " "}}}, {Scopes: []*schema.ScopeItem{{Name: "all"}}}} {
+			if got, err := machineScope(a, scope); err == nil || got != "" {
+				t.Errorf("undeclared %s accepted", scope)
+			}
+			if got := forgeScoped(a, "openid "+scope); got != "openid" {
+				t.Errorf("unexpected scope %q", got)
+			}
+		}
+		a := &schema.Application{Scopes: []*schema.ScopeItem{{Name: scope}}}
+		if got, err := machineScope(a, scope); err != nil || got != scope {
+			t.Errorf("declared %s refused", scope)
+		}
+	}
+	if got, err := machineScope(&schema.Application{}, "unrelated"); err != nil || got != "unrelated" {
+		t.Fatal("changed legacy behavior")
+	}
+}
+
+func TestReleaseScopeUnconfiguredMachineRefused(t *testing.T) {
+	c := newCluster(t, "cluster-key-1")
+	c.trust(t, map[string]string{"hanzo:pkg": "hanzo"})
+	app, db := newServer(t)
+	seedApp(t, db, appOpts{clientID: "hanzo-pkg", secret: "x", grants: []string{"client_credentials", grantTypeAssertion}})
+	resp, tok := postToken(t, app, url.Values{"grant_type": {"client_credentials"}, "client_id": {"hanzo-pkg"}, "client_secret": {"x"}, "scope": {"openid platform_factory_release_submit"}})
+	if resp.StatusCode != 400 || tok["error"] != "invalid_scope" || tok["access_token"] != nil {
+		t.Errorf("unexpected client_credentials status %d", resp.StatusCode)
+	}
+	status, tok := present(t, app, c.assertion(t, "cluster-key-1", "system:serviceaccount:hanzo:pkg", audience(), time.Hour), url.Values{"scope": {"oci:pull:hanzo-inc/cloud"}})
+	if status != 400 || tok["error"] != "invalid_scope" || tok["access_token"] != nil {
+		t.Errorf("unexpected workload status %d", status)
+	}
+}

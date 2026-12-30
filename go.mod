@@ -37,6 +37,7 @@ require (
 	golang.org/x/sync v0.22.0
 	hanzo.ai/account v0.3.4
 	hanzo.ai/authz v1.10.60-0.20261227084507-15fee48fc33c
+	hanzo.ai/ci/factoryrelease v0.0.0-20261230061021-52a6b7300b79
 	hanzo.ai/orm v0.6.59-0.20261227073853-ff67232c2916
 	hanzo.ai/outbound v1.0.1
 	lux.network/connect/go v0.1.5
