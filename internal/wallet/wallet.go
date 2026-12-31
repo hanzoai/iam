@@ -300,6 +300,20 @@ func check(db orm.DB, limit Cap) zip.Handler {
 				return verifyFail(c, err)
 			}
 		}
+		// A signature given to an organization's own page signs its holder in to that
+		// organization's application, and opens no session at IAM: the page passed the
+		// signature on, and would be the one holding the session. What is still owed is
+		// given at IAM's page and not to that one.
+		ours := oidc.PlatformPage(trim(c.Host()), app, c.Header("Origin"))
+		if !ours {
+			owes, err := oidc.Owes(ctx, db, user, userOrg)
+			if err != nil {
+				return verifyFail(c, err)
+			}
+			if owes {
+				return httpx.ErrCode(c, "this account finishes signing in on the sign-in page", oidc.CodeLoginRequired)
+			}
+		}
 		gated, err := oidc.Gate(c, db, user, userOrg, "")
 		if err != nil {
 			return verifyFail(c, err)
@@ -330,8 +344,10 @@ func check(db orm.DB, limit Cap) zip.Handler {
 		// it a bare wallet sign-in returned a user id and no session, and the portal
 		// sent the person to a page whose bootstrap found nobody signed in and
 		// bounced them back to the credential form.
-		if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, app.Name, true); errors.Is(err, store.ErrVoided) {
-			return verifyFail(c, err)
+		if ours {
+			if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, app.Name, true); errors.Is(err, store.ErrVoided) {
+				return verifyFail(c, err)
+			}
 		}
 
 		// A NEW binding — and only a new one — is anchored. Signing in with a

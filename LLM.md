@@ -1673,6 +1673,27 @@ Identity is the address the VERIFIER recovered, canonicalized (EVM lowercased;
 base58/bech32/SS58 trimmed only, because they are case-sensitive), never the one
 the client claimed.
 
+**Whose page signed.** A signature for the platform's page (`oidc.PlatformPage`: the
+issuer's own, a sign-in origin of its, or one of a Platform application's) opens a
+session at IAM, as any sign-in does. One for another application's page signs its
+holder in to that application: a code and no session, because that page passes the
+signature on and would hold the session. An account that still owes a second factor or
+a new password is sent to IAM's page to give it (`oidc.Owes`).
+
+**What opens a session at the issuer.** A session there is the person everywhere, so each
+is opened on something no other application holds:
+
+| Opener | What it asks |
+|---|---|
+| `/login` (`oidc.grant`: password, emailed code, passkey, sign-up, and what a parked sign-in still owed) | the person's own credential; a passkey is bound to the issuer's origin |
+| the return from Google, GitHub, Apple (`federationMint`) | the provider's answer, in the browser that began (`__Host-hanzo_fed`) |
+| a wallet (`internal/wallet` `check`) | a signature for the platform's page |
+| `/signin` | a Platform application's code, on its full proof (`codeProof`) |
+| `/accounts` (`sessions.Switch`), onboarding (`sessions.Rekey`) | a session the browser already holds; nothing new is opened |
+
+An organization's page that asks for a password or a mailed code is asking for the
+credential itself, and no check here can tell where it was typed.
+
 **Linking to an account you already hold** is the branch where the verify POST
 carries a bearer AND is same-site. That is the only branch with ambient
 authority, so a cross-site caller is treated as anonymous — a forged POST must

@@ -66,6 +66,16 @@ func Gate(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, ve
 	return gateWithLogin(c, db, user, org, verificationType, nil)
 }
 
+// Owes reports whether Gate would hold user: a second factor is due, one has to be
+// enrolled, or the password has to change.
+func Owes(ctx context.Context, db orm.DB, user *schema.User, org *schema.Organization) (bool, error) {
+	if factor.Enabled(user) || factor.Mandatory(org, user) || user.NeedUpdatePassword {
+		return true, nil
+	}
+	missing, err := factor.RequiredFactors(ctx, db, org, user)
+	return len(missing) > 0, Unanswered("factors", err)
+}
+
 func gateWithLogin(c *zip.Ctx, db orm.DB, user *schema.User, org *schema.Organization, verificationType string, form *loginForm) (bool, error) {
 	ctx := c.Context()
 	now := nowFunc()
