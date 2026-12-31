@@ -121,6 +121,9 @@ func TestARefreshUnderWayEndsWithTheChange(t *testing.T) {
 	}
 }
 
+// signinProof is what conf shows for a code signinCode minted.
+var signinProof = url.Values{"client_id": {"conf"}, "redirect_uri": {testRedirect}, "code_verifier": {"verifier-abcdefghijklmnopqrstuvwxyz-0123456789"}}
+
 // signinCode is a code for alice from a password sign-in.
 func signinCode(t *testing.T, app *zip.App) string {
 	t.Helper()
@@ -140,8 +143,8 @@ func TestTwoSigninsWithOneCode(t *testing.T) {
 	before, _ := aliceHolds(t, s.db)
 
 	arrived, release := db.Hold("oidc.signinHandler", 2)
-	a := send(app, formReqNoBody("POST", PathSignin+"?code="+code))
-	b := send(app, formReqNoBody("POST", PathSignin+"?code="+code))
+	a := send(app, formReq("POST", PathSignin+"?code="+code, signinProof))
+	b := send(app, formReq("POST", PathSignin+"?code="+code, signinProof))
 	<-arrived
 	<-arrived
 	release()
@@ -175,14 +178,14 @@ func TestSigninNotAnswered(t *testing.T) {
 		{"sessions", fmt.Errorf("%w: secret text", orm.ErrUnconfirmed), 504},
 	} {
 		db.FailWrite(f.kind, f.err)
-		resp, body := do(t, app, fromPage(formReqNoBody("POST", PathSignin+"?code="+code)))
+		resp, body := do(t, app, fromPage(formReq("POST", PathSignin+"?code="+code, signinProof)))
 		db.FailWrite(f.kind, nil)
 		retry := resp.Header.Get("Retry-After")
 		if resp.StatusCode != f.status || (retry != "") != (f.status == 503) || strings.Contains(string(body), "secret text") {
 			t.Errorf("%s %v: %d Retry-After=%q %s", f.kind, f.err, resp.StatusCode, retry, body)
 		}
 	}
-	if _, body := do(t, app, fromPage(formReqNoBody("POST", PathSignin+"?code="+code))); decode(t, body)["status"] != "ok" {
+	if _, body := do(t, app, fromPage(formReq("POST", PathSignin+"?code="+code, signinProof))); decode(t, body)["status"] != "ok" {
 		t.Errorf("the code was spent: %s", body)
 	}
 }

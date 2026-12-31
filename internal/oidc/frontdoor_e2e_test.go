@@ -36,7 +36,7 @@ func sessionCookieFor(t *testing.T, app *zip.App) string {
 // post<Account>('iam/signin') resolves the signed-in user in one call.
 func TestSignin_CodeExchangeSetsSessionAndReturnsAccount(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, platform: true})
 	seedRichUser(t, db)
 
 	code, _, _ := loginForCode(t, app, map[string]string{
@@ -47,7 +47,7 @@ func TestSignin_CodeExchangeSetsSessionAndReturnsAccount(t *testing.T) {
 		t.Fatal("login (type=code) minted no code")
 	}
 
-	resp, body := do(t, app, formReqNoBody("POST", PathSignin+"?code="+code))
+	resp, body := do(t, app, formReq("POST", PathSignin+"?code="+code, url.Values{"client_id": {"conf"}, "client_secret": {"s3cret"}}))
 	env := decode(t, body)
 	if resp.StatusCode != 200 || env["status"] != "ok" {
 		t.Fatalf("signin status=%d body=%s", resp.StatusCode, body)
@@ -78,17 +78,17 @@ func TestSignin_CodeExchangeSetsSessionAndReturnsAccount(t *testing.T) {
 // The code is single-use: a replay after redemption is refused (no second session).
 func TestSignin_ReplayedCodeRejected(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, platform: true})
 	seedRichUser(t, db)
 
 	code, _, _ := loginForCode(t, app, map[string]string{
 		"organization": "hanzo", "application": "conf", "clientId": "conf",
 		"username": "alice", "password": "pw",
 	})
-	if _, body := do(t, app, formReqNoBody("POST", PathSignin+"?code="+code)); decode(t, body)["status"] != "ok" {
+	if _, body := do(t, app, formReq("POST", PathSignin+"?code="+code, url.Values{"client_id": {"conf"}, "client_secret": {"s3cret"}})); decode(t, body)["status"] != "ok" {
 		t.Fatalf("first signin should succeed: %s", body)
 	}
-	_, body := do(t, app, formReqNoBody("POST", PathSignin+"?code="+code))
+	_, body := do(t, app, formReq("POST", PathSignin+"?code="+code, url.Values{"client_id": {"conf"}, "client_secret": {"s3cret"}}))
 	if decode(t, body)["status"] != "error" {
 		t.Fatalf("replayed code must be refused, got: %s", body)
 	}

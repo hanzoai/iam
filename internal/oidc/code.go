@@ -10,6 +10,8 @@ import (
 	"errors"
 	"time"
 
+	policy "hanzo.ai/authz"
+
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -83,6 +85,66 @@ func MintCode(app *schema.Application, userID, scope, challenge, method, resourc
 		CodeExpireIn:        now.Add(codeTTL).Unix(),
 		Resource:            resource,
 	}, nil
+}
+
+// codeProof is what whoever redeems an authorization code shows for it.
+type codeProof struct{ client, secret, redirect, verifier string }
+
+// The refusals of a proof that is not the code's, beside RedeemCode's own.
+var (
+	errCodeClient    = errors.New("client mismatch")
+	errCodeSecret    = errors.New("client authentication failed")
+	errCodeRedirect  = errors.New("redirect_uri mismatch")
+	errCodeChallenge = errors.New("PKCE is required for public clients")
+)
+
+// of checks the proof against tok, a code of app's, and answers whether the client
+// authenticated with its secret. It is the one check of a code, whatever the code is
+// exchanged for: tokens at the token endpoint, a session at signin.
+func (p codeProof) of(app *schema.Application, tok *schema.Token, now time.Time) (authed bool, err error) {
+	// The presented client must be the code's client.
+	if p.client != "" && subtle.ConstantTimeCompare([]byte(p.client), []byte(app.ClientId)) != 1 {
+		return false, errCodeClient
+	}
+	// Client authentication. A client that PRESENTS a secret must present the right
+	// one (constant-time). A BROWSER client presents none — it cannot hold one — and
+	// the code's PKCE binding is what authenticates it: RedeemCode below verifies the
+	// verifier against the challenge, the code is single-use, and it was delivered to
+	// a registered redirect_uri.
+	//
+	// LEGACY PARITY — same bounded relaxation this file already documents for
+	// passwordGrant. Registration is not per-flow here: `hanzo-chat` and `hanzo-cloud`
+	// keep a secret for their BACKEND paths (chat's passport OpenID, cloud's
+	// client_credentials machine auth) while their SPA is a public PKCE client. The
+	// clean-room rewrite required the secret unconditionally, so every @hanzo/iam
+	// login — hanzo.chat, cloud.hanzo.ai — signed in at hanzo.id, returned to
+	// /auth/callback and died on `401 invalid_client`. Deleting those secrets is NOT
+	// the fix (it breaks client_credentials, which requires a registered secret).
+	//
+	// A code with NO PKCE challenge, or an application serving a reserved org,
+	// always requires the secret when one is registered: never relax client
+	// authentication on reserved-org applications.
+	authed = app.ClientSecret != "" && (p.secret != "" || tok.CodeChallenge == "" || policy.IsReservedOrg(app.Organization))
+	if authed && !app.Proves(p.secret) {
+		return false, errCodeSecret
+	}
+	// redirect_uri binding (RFC 6749 §4.1.3): if the code carries one, the request
+	// must present the same one.
+	if tok.RedirectUri != "" {
+		if p.redirect == "" || subtle.ConstantTimeCompare([]byte(p.redirect), []byte(tok.RedirectUri)) != 1 {
+			return false, errCodeRedirect
+		}
+	}
+	// Core guard: replay / expiry / client / PKCE.
+	if err := RedeemCode(tok, app.Name, p.verifier, now); err != nil {
+		return false, err
+	}
+	// A public client MUST have used PKCE — never let a no-secret grant through
+	// without a challenge (downgrade / code injection defense).
+	if app.ClientSecret == "" && tok.CodeChallenge == "" {
+		return false, errCodeChallenge
+	}
+	return authed, nil
 }
 
 // RedeemCode validates an authorization_code exchange against the stored token

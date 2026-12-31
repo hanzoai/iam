@@ -6,7 +6,6 @@ package oidc
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -227,47 +226,14 @@ func authorizationCodeGrant(c *zip.Ctx, db orm.DB) error {
 		defer impersonationTrail(c, tok, app).answered(ctx, db, c)
 	}
 
-	// The presented client must be the code's client.
-	if clientID != "" && subtle.ConstantTimeCompare([]byte(clientID), []byte(app.ClientId)) != 1 {
-		return tokenError(c, 400, "invalid_grant", "client mismatch")
-	}
-	// Client authentication. A client that PRESENTS a secret must present the right
-	// one (constant-time). A BROWSER client presents none — it cannot hold one — and
-	// the code's PKCE binding is what authenticates it: RedeemCode below verifies the
-	// verifier against the challenge, the code is single-use, and it was delivered to
-	// a registered redirect_uri.
-	//
-	// LEGACY PARITY — same bounded relaxation this file already documents for
-	// passwordGrant. Registration is not per-flow here: `hanzo-chat` and `hanzo-cloud`
-	// keep a secret for their BACKEND paths (chat's passport OpenID, cloud's
-	// client_credentials machine auth) while their SPA is a public PKCE client. The
-	// clean-room rewrite required the secret unconditionally, so every @hanzo/iam
-	// login — hanzo.chat, cloud.hanzo.ai — signed in at hanzo.id, returned to
-	// /auth/callback and died on `401 invalid_client`. Deleting those secrets is NOT
-	// the fix (it breaks client_credentials, which requires a registered secret).
-	//
-	// A code with NO PKCE challenge, or an application serving a reserved org,
-	// always requires the secret when one is registered: never relax client
-	// authentication on reserved-org applications.
-	clientAuthed := app.ClientSecret != "" && (clientSecret != "" || tok.CodeChallenge == "" || policy.IsReservedOrg(app.Organization))
-	if clientAuthed && !app.Proves(clientSecret) {
-		return tokenErrorClient(c, "client authentication failed")
-	}
-	// redirect_uri binding (RFC 6749 §4.1.3): if the code carries one, the token
-	// request must present the same one.
-	if tok.RedirectUri != "" {
-		if redirectURI == "" || subtle.ConstantTimeCompare([]byte(redirectURI), []byte(tok.RedirectUri)) != 1 {
-			return tokenError(c, 400, "invalid_grant", "redirect_uri mismatch")
-		}
-	}
-	// Core guard: replay / expiry / client / PKCE.
-	if err := RedeemCode(tok, app.Name, verifier, now); err != nil {
+	clientAuthed, err := codeProof{client: clientID, secret: clientSecret, redirect: redirectURI, verifier: verifier}.of(app, tok, now)
+	switch {
+	case errors.Is(err, errCodeSecret):
+		return tokenErrorClient(c, err.Error())
+	case errors.Is(err, errCodeClient), errors.Is(err, errCodeRedirect), errors.Is(err, errCodeChallenge):
+		return tokenError(c, 400, "invalid_grant", err.Error())
+	case err != nil:
 		return redeemErrToResponse(c, err)
-	}
-	// A public client MUST have used PKCE — never let a no-secret grant through
-	// without a challenge (downgrade / code injection defense).
-	if app.ClientSecret == "" && tok.CodeChallenge == "" {
-		return tokenError(c, 400, "invalid_grant", "PKCE is required for public clients")
 	}
 
 	// One-shot, atomically in one transaction: lock and re-read the code row,

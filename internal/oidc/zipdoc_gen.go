@@ -205,7 +205,7 @@ func init() {
 		},
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/signin", zip.Doc{
-		Description: "Completes a sign-in: it exchanges the one-time code your\napplication was handed at the end of the login flow for a live session, and\nreturns the signed-in account.\n\nThe code works once. This is the call that turns a finished login into\nsomething your application can act on.",
+		Description: "Completes a sign-in: it exchanges the one-time code your\napplication was handed at the end of the login flow for a live session, and\nreturns the signed-in account.\n\nThe code works once, and only for one of the platform's own applications. Send what\nthe token endpoint takes with it: client_id, redirect_uri, and code_verifier or\nclient_secret. Any other application exchanges its code at the token endpoint.",
 	})
 	zip.Describe("hanzo.ai/iam/internal/oidc POST /v1/iam/signup", zip.Doc{
 		Description: "Creates an account from the sign-up form and applies the\napplication's own sign-up rules — whether self-service registration is open at\nall, and which fields it requires.\n\nThe password is hashed before it is stored and is never returned.",

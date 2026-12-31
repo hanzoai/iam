@@ -31,7 +31,7 @@ func twoBrowsers(t *testing.T) browsers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.ClientSecret, a.RefreshExpireInHours = "", 24
+	a.ClientSecret, a.RefreshExpireInHours, a.Platform = "", 24, true
 	a.GrantTypes = []string{"authorization_code", "refresh_token"}
 	if err := a.UpdateCtx(context.Background()); err != nil {
 		t.Fatal(err)

@@ -652,7 +652,10 @@ reserved org. Reason non-empty (recorded up to 512 bytes).
   the Guard on every request, by UserInfo, the account reads, introspection
   (`active:false` once it fails) and an exchange.
 - `/v1/iam/signin` refuses an impersonation code without spending it: a session at
-  the issuer would outlive the token and carry no mark. `PlatformBearer` already
+  the issuer would outlive the token and carry no mark. It opens a session for a code of
+  the platform's own applications alone (`schema.Application.Platform`), on the proof the
+  token endpoint takes (`codeProof`), and spends any other code it refuses: a session here
+  is the person everywhere, and an organization's application is handed its users' codes. `PlatformBearer` already
   refuses any token with `act`.
 - An RFC 8693 exchange of an `imp` subject_token carries `act`/`imp` forward and
   dies no later than its subject.

@@ -17,6 +17,7 @@ import (
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/pkce"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -550,14 +551,23 @@ func mintTestSessionCookie(t *testing.T, db orm.DB, owner, name, appName string)
 	t.Helper()
 	// Use a temporary fiber app just to mint a real signed session cookie.
 	tmpApp := newApp(t, db)
-	codeRow, err := MintCode(&schema.Application{Owner: "admin", Name: appName}, owner+"/"+name, "openid", "", "", "", time.Now())
+	// Only one of the platform's own applications opens a session with a code.
+	a, err := orm.Get[schema.Application](db, "admin/"+appName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Platform = true
+	if err := a.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	codeRow, err := MintCode(a, owner+"/"+name, "openid", pkce.Challenge(signinVerifier), "S256", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PersistToken(context.Background(), db, codeRow); err != nil {
 		t.Fatal(err)
 	}
-	resp, _ := do(t, tmpApp, jsonReq("POST", PathSignin, map[string]string{"code": codeRow.Code}))
+	resp, _ := do(t, tmpApp, jsonReq("POST", PathSignin, map[string]string{"code": codeRow.Code, "client_id": a.ClientId, "code_verifier": signinVerifier}))
 	for _, ck := range resp.Cookies() {
 		if ck.Name == sessions.CookieName && ck.Value != "" {
 			return ck.Name + "=" + ck.Value
