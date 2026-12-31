@@ -93,6 +93,53 @@ func servesOrg(app *schema.Application, org string) bool {
 	return app == nil || org == app.Organization || app.ServesAnyOrg()
 }
 
+// errNotPermitted refuses a person an application does not serve.
+var errNotPermitted = errors.New("the user is not permitted to sign in to this application")
+
+// confined reports whether app may be granted anything for a principal of org: one of a
+// reserved org only through an application that serves that same org.
+func confined(app *schema.Application, org string) bool {
+	return !policy.IsReservedOrg(org) || app != nil && org == app.Organization
+}
+
+// mayMint holds a code for userID through app, sent where p says, to the rules it is
+// minted under, and answers the PKCE method it is bound to. Both mints ask it: MintFor,
+// and a federated sign-in's, which writes its link with the code (federationMint).
+func mayMint(ctx context.Context, db orm.DB, app *schema.Application, userID string, p Mint) (string, error) {
+	org, _, _ := strings.Cut(userID, "/")
+	if !confined(app, org) {
+		return "", errNotPermitted
+	}
+	if app == nil {
+		return "", errors.New("the application does not exist")
+	}
+	if org != app.Organization && !app.ServesAnyOrg() {
+		return "", errNotPermitted
+	}
+	if p.RedirectUri != "" && !app.IsRedirectUriValid(p.RedirectUri) {
+		return "", errors.New("invalid redirect_uri")
+	}
+	method := normalizeChallengeMethod(p.CodeChallenge, p.CodeChallengeMethod)
+	if p.CodeChallenge != "" && method != "S256" {
+		return "", errors.New("only S256 PKCE is supported")
+	}
+	if app.ClientSecret == "" && p.CodeChallenge == "" {
+		return "", errPKCERequired
+	}
+
+	// BETA SITE GATE. The redirect has been validated above (and at authorize.go
+	// before the request ever reached a login), so the host here is one the client
+	// registered, not one it chose. A code to a beta site is refused BEFORE it is
+	// minted or persisted unless the person is staff or the matching flag is on.
+	// This is the ONE mint path, so prompt=none and interactive login share it.
+	if key := betaKeyForRedirect(p.RedirectUri); key != "" {
+		if err := betaAdmit(ctx, db, app, key, userID); err != nil {
+			return "", err
+		}
+	}
+	return method, nil
+}
+
 // ErrUnrecorded is a sign-in code that could not be written. Nobody holds it, so
 // the sign-in may be tried again whether or not the row was made.
 var ErrUnrecorded = errors.New("sign-in is temporarily unavailable; try again")
@@ -132,8 +179,8 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	// It lived in login.go, which meant it held for a typed password and for
 	// nothing else. Here it holds for every endpoint, including the ones not
 	// written yet.
-	if policy.IsReservedOrg(org) && (app == nil || org != app.Organization) {
-		return "", errors.New("the user is not permitted to sign in to this application")
+	if !confined(app, org) {
+		return "", errNotPermitted
 	}
 	// A wallet-only account with no proven address is granted nothing, whichever
 	// door asked: the wallet door that signs it in takes the address in the same
@@ -151,32 +198,9 @@ func MintFor(ctx context.Context, db orm.DB, app *schema.Application, userID str
 	if p.Type != "code" {
 		return userID, nil
 	}
-	if app == nil {
-		return "", errors.New("the application does not exist")
-	}
-	if org != app.Organization && !app.ServesAnyOrg() {
-		return "", errors.New("the user is not permitted to sign in to this application")
-	}
-	if p.RedirectUri != "" && !app.IsRedirectUriValid(p.RedirectUri) {
-		return "", errors.New("invalid redirect_uri")
-	}
-	method := normalizeChallengeMethod(p.CodeChallenge, p.CodeChallengeMethod)
-	if p.CodeChallenge != "" && method != "S256" {
-		return "", errors.New("only S256 PKCE is supported")
-	}
-	if app.ClientSecret == "" && p.CodeChallenge == "" {
-		return "", errors.New("PKCE is required for public clients")
-	}
-
-	// BETA SITE GATE. The redirect has been validated above (and at authorize.go
-	// before the request ever reached a login), so the host here is one the client
-	// registered, not one it chose. A code to a beta site is refused BEFORE it is
-	// minted or persisted unless the person is staff or the matching flag is on.
-	// This is the ONE mint path, so prompt=none and interactive login share it.
-	if key := betaKeyForRedirect(p.RedirectUri); key != "" {
-		if err := betaAdmit(ctx, db, app, key, userID); err != nil {
-			return "", err
-		}
+	method, err := mayMint(ctx, db, app, userID, p)
+	if err != nil {
+		return "", err
 	}
 
 	code, err := MintCode(app, userID, p.Scope, p.CodeChallenge, method, p.Resource, nowFunc())

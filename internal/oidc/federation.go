@@ -554,9 +554,9 @@ type fedResumeParams struct {
 	Link *fedLink `json:"link,omitempty"`
 }
 
-// errPKCERequired is the one distinguished mint error a caller maps to an OAuth
+// errPKCERequired is the mint error a caller maps to an OAuth
 // invalid_request; every other mint failure is an opaque server_error.
-var errPKCERequired = errors.New("federation: PKCE is required for public clients")
+var errPKCERequired = errors.New("PKCE is required for public clients")
 
 // federationMint mints iam's own authorization code — the SAME artifact a
 // password login mints — bound to the pinned app-leg PKCE, redirect_uri and nonce,
@@ -566,13 +566,15 @@ var errPKCERequired = errors.New("federation: PKCE is required for public client
 // written with the code, so it is written only for a sign-in that completes.
 func federationMint(c *zip.Ctx, db orm.DB, app *schema.Application, user *schema.User, p fedResumeParams, now time.Time) (string, error) {
 	ctx := c.Context()
-	// A public client must have carried a PKCE challenge, re-asserted at the mint so
-	// a minted code is never redeemable without proof.
-	if app.ClientSecret == "" && p.CodeChallenge == "" {
-		return "", errPKCERequired
-	}
 	userID := user.Owner + "/" + user.Name
-	codeRow, err := MintCode(app, userID, p.Scope, p.CodeChallenge, p.CodeChallengeMethod, p.Resource, now)
+	// How somebody proved who they are changes nothing about where they may be sent:
+	// the application's organization, the address and the site behind it, PKCE.
+	method, err := mayMint(ctx, db, app, userID, Mint{
+		RedirectUri: p.RedirectUri, CodeChallenge: p.CodeChallenge, CodeChallengeMethod: p.CodeChallengeMethod})
+	if err != nil {
+		return "", err
+	}
+	codeRow, err := MintCode(app, userID, p.Scope, p.CodeChallenge, method, p.Resource, now)
 	if err != nil {
 		return "", err
 	}
@@ -704,6 +706,9 @@ func fedMintErrorRedirect(c *zip.Ctx, st *schema.FederationState, err error) err
 	if errors.Is(err, errVoided) {
 		return fedErrorRedirect(c, st, "access_denied", "the account ended its sign-ins; sign in again")
 	}
+	if errors.Is(err, errBetaDenied) || errors.Is(err, errNotPermitted) {
+		return fedErrorRedirect(c, st, "access_denied", err.Error())
+	}
 	return fedResolveErrorRedirect(c, st, err)
 }
 
@@ -717,6 +722,8 @@ func fedResumeError(c *zip.Ctx, err error) error {
 		return httpx.Err(c, msgAddressHeld)
 	case errors.Is(err, errVoided):
 		return signedOut(c)
+	case errors.Is(err, errBetaDenied), errors.Is(err, errNotPermitted):
+		return httpx.ErrCode(c, err.Error(), CodeAccessDenied)
 	}
 	return httpx.Err(c, "internal error")
 }
