@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kv "github.com/hanzokv/go/v9"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -164,6 +165,84 @@ func TestHotCache_ApplicationAndProviderL1L2AndInvalidation(t *testing.T) {
 	p3, err := GetProvider(ctx, db, "admin", "provider-google")
 	if err != nil || p3 == nil || p3.ClientId != "google-client-2" {
 		t.Fatalf("post-invalidation provider = %+v, err=%v", p3, err)
+	}
+}
+
+func TestNormalizeKVURL(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		want      string
+		wantErr   bool
+		parseV922 bool
+	}{
+		{
+			name: "pure pq zap passed untouched",
+			in:   "zap+pq://127.0.0.1:9182/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
+			want: "zap+pq://127.0.0.1:9182/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
+		},
+		{
+			name: "zap+purepq passed untouched",
+			in:   "  zap+purepq://127.0.0.1:9182/2  ",
+			want: "zap+purepq://127.0.0.1:9182/2",
+		},
+		{
+			name: "zap passed untouched",
+			in:   "zap://127.0.0.1:9182",
+			want: "zap://127.0.0.1:9182",
+		},
+		{
+			name:      "kv passed untouched",
+			in:        "kv://:secret@127.0.0.1:6379/1",
+			want:      "kv://:secret@127.0.0.1:6379/1",
+			parseV922: true,
+		},
+		{
+			name:      "kvs passed untouched",
+			in:        "kvs://kv.internal:6379/0",
+			want:      "kvs://kv.internal:6379/0",
+			parseV922: true,
+		},
+		{
+			name:      "legacy valkey mapped to kv",
+			in:        "valkey://:secret@kv.internal:6379/1",
+			want:      "kv://:secret@kv.internal:6379/1",
+			parseV922: true,
+		},
+		{
+			name:      "legacy valkeys mapped to kvs",
+			in:        "valkeys://kv.internal:6379/2",
+			want:      "kvs://kv.internal:6379/2",
+			parseV922: true,
+		},
+		{
+			name:    "empty rejected",
+			in:      "   ",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeKVURL(tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("normalizeKVURL(%q) = %q, want error", tc.in, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeKVURL(%q) unexpected error: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Fatalf("normalizeKVURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if tc.parseV922 {
+				if _, err := kv.ParseURL(got); err != nil {
+					t.Fatalf("kv.ParseURL(%q) failed: %v", got, err)
+				}
+			}
+		})
 	}
 }
 

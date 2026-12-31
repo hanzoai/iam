@@ -59,19 +59,46 @@ func NewHanzoKV(client kv.UniversalClient, prefix string) *HanzoKV {
 	}
 }
 
+// normalizeKVURL validates rawURL and maps legacy valkey:// / valkeys://
+// schemes to kv:// / kvs:// while passing Pure-PQ binary ZAP schemes
+// (zap+pq://, zap+purepq://, zap://) and native kv://, kvs://, unix:// URLs
+// untouched.
+func normalizeKVURL(rawURL string) (string, error) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return "", fmt.Errorf("store: empty KV URL")
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return "", fmt.Errorf("store: invalid KV URL: %w", err)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "zap+pq", "zap+purepq", "zap", "kv", "kvs", "unix":
+		return u, nil
+	case "valkey":
+		parsed.Scheme = "kv"
+		return parsed.String(), nil
+	case "valkeys":
+		parsed.Scheme = "kvs"
+		return parsed.String(), nil
+	default:
+		return u, nil
+	}
+}
+
 // OpenKV connects to a Hanzo KV endpoint.
 //
 // Pure-PQ mTLS 1.3 binary ZAP endpoints (zap+pq://, zap+purepq://, default port
 // 9653) are preferred for in-cluster traffic. Plaintext zap:// and non-Pure-PQ
-// zap+tls:// endpoints are refused fail-closed. Legacy RESP endpoints (kv://,
-// kvs://, valkey://, redis://, rediss://) remain supported for fallback.
+// zap+tls:// endpoints are refused fail-closed. RESP endpoints (kv://, kvs://,
+// unix://, and legacy valkey:// / valkeys://) remain supported for fallback.
 func OpenKV(ctx context.Context, rawURL string) (*HanzoKV, error) {
-	u := strings.TrimSpace(rawURL)
-	if u == "" {
-		return nil, fmt.Errorf("store: empty KV URL")
+	normalized, err := normalizeKVURL(rawURL)
+	if err != nil {
+		return nil, err
 	}
-	if isZAPKVScheme(u) {
-		zc, err := openZAPKV(ctx, u, nil)
+	if isZAPKVScheme(normalized) {
+		zc, err := openZAPKV(ctx, normalized, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -81,17 +108,7 @@ func OpenKV(ctx context.Context, rawURL string) (*HanzoKV, error) {
 			timeout: 50 * time.Millisecond,
 		}, nil
 	}
-	parsed, err := url.Parse(u)
-	if err != nil {
-		return nil, fmt.Errorf("store: invalid KV URL: %w", err)
-	}
-	switch parsed.Scheme {
-	case "kv", "valkey":
-		parsed.Scheme = "redis"
-	case "kvs", "valkeys":
-		parsed.Scheme = "rediss"
-	}
-	opts, err := kv.ParseURL(parsed.String())
+	opts, err := kv.ParseURL(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("store: parse KV URL: %w", err)
 	}

@@ -470,8 +470,9 @@ func DeliveryConfigured() bool { return otp.DeliveryConfigured() }
 // discovery documents, and JWKS keysets.
 type KV = store.KV
 
-// OpenKV connects to a Hanzo KV / Valkey / Redis endpoint (kv://, redis://,
-// valkey://) and returns a fail-open KV adapter for [EnableCache] / [UseKV].
+// OpenKV connects to a Hanzo KV endpoint (zap+pq://, zap+purepq://, zap://,
+// kv://, kvs://, valkey://) and returns a fail-open KV adapter for
+// [EnableCache] / [UseKV].
 func OpenKV(ctx context.Context, rawURL string) (*store.HanzoKV, error) {
 	return store.OpenKV(ctx, rawURL)
 }
