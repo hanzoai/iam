@@ -1589,6 +1589,13 @@ column (`Add`/`Remove`/`Prefer`/`Save`).
 factor the account HOLDS. `factor.Enabled` is that column, so a preferred type nobody
 enrolled reported "MFA is on" and then left the gate nothing to ask for.
 
+A code is minted for one purpose (`VerificationRecord.Purpose`) and spends for no other: the general
+code; `app:<client id>`, a sign-in to one application that is not the platform's; `join`; and `reset`,
+asked for with `method=forget` on `POST /v1/iam/verification-codes`, which sets a new password, signs
+nobody in, and whose mail says so. `PUT /v1/iam/password` takes a reset code or a general one. The
+hosted `/forget` page has to send `method=forget` before this is deployed, or a reset begun from such
+an application's sign-in page is refused.
+
 The enrolment surface (internal/mfa) and the login gate
 (internal/oidc/mfa_gate.go) are the two callers, and neither owns a second copy of
 any of it: one `proveFactor` verifies a challenge answer for both the password and the

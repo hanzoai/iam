@@ -303,7 +303,7 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 					return errVoided
 				}
 				if in.Code != "" {
-					ok, err := otp.Consume(ctx, tx, user, in.Username, in.Code, nowFunc())
+					ok, err := setsPassword(ctx, tx, user, in, otp.ConsumeFor)
 					if err != nil {
 						return err
 					}
@@ -391,9 +391,24 @@ func verifyCodeSubject(ctx context.Context, db orm.DB, in passwordBody) (*schema
 		}
 		return nil, err
 	}
-	ok, err := otp.Verify(ctx, db, user, in.Username, in.Code, nowFunc())
+	ok, err := setsPassword(ctx, db, user, &in, otp.VerifyFor)
 	if err != nil || !ok {
 		return nil, err
 	}
 	return user, nil
+}
+
+// setsPassword asks check, which looks at the codes of one purpose (otp.VerifyFor,
+// otp.ConsumeFor), whether the code in presents may set user's password: one that was
+// asked for to do that, or a general one, which signs its reader in anywhere as it is.
+// One asked for through an application that is not the platform's signs in there and
+// may not (CodePurpose).
+func setsPassword(ctx context.Context, db orm.DB, user *schema.User, in *passwordBody,
+	check func(context.Context, orm.DB, string, *schema.User, string, string, time.Time) (bool, error)) (bool, error) {
+	for _, purpose := range []string{otp.PurposeReset, otp.PurposeCode} {
+		if ok, err := check(ctx, db, purpose, user, in.Username, in.Code, nowFunc()); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
 }

@@ -31,16 +31,21 @@ import (
 
 // PathVerificationCodes (canonical.go) is the native OTP-send endpoint.
 
+// methodForget is v1's name for a code asked for to set a new password. Such a code does
+// that and nothing else, whichever application's page asked (otp.IssueReset).
+const methodForget = "forget"
+
 // sendVerificationCode validates the request and asks otp to get a code to the
 // person. The request fields are read via fiber's FormValue — the escape hatch zip
 // exposes for form bodies (multipart or urlencoded) — since the typed JSON Bind does
-// not apply here. v1 also accepts countryCode/method/checkUser/captchaType; iam ignores
-// them (the captcha/forget/MFA flows those drive are not ported), and CAPTCHA
-// verification is likewise not enforced — iam models no captcha provider — so the code
-// is issued once the destination and application validate.
+// not apply here. v1 also accepts countryCode/checkUser/captchaType; iam ignores them
+// (the captcha/MFA flows those drive are not ported), and CAPTCHA verification is
+// likewise not enforced — iam models no captcha provider — so the code is issued once
+// the destination and application validate.
 //
 // The code signs in to the application it was asked for through; one of the platform's
-// own applications' signs in to any.
+// own applications' signs in to any. With `method=forget` it sets a new password
+// (PUT /v1/iam/password) and signs nobody in.
 //
 // An email is the designed sign-in mail, a link beside the code and from the
 // application's org as its reader knows it (otp.IssueLink), when the request's
@@ -132,7 +137,12 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 			return httpx.Err(c, "unsupported verification type: "+typ)
 		}
 
-		if err := otp.IssueLink(ctx, db, CodePurpose(app), org, dest, fc.IP(), user, nowFunc(), uri); err != nil {
+		if fc.FormValue("method") == methodForget {
+			err = otp.IssueReset(ctx, db, org, dest, fc.IP(), user, nowFunc())
+		} else {
+			err = otp.IssueLink(ctx, db, CodePurpose(app), org, dest, fc.IP(), user, nowFunc(), uri)
+		}
+		if err != nil {
 			// Report the real outcome. Answering ok because the code was minted would be
 			// the same lie one layer down: the send is what the caller asked for.
 			if errors.Is(err, otp.ErrNoDelivery) || errors.Is(err, otp.ErrTooSoon) {

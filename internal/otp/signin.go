@@ -126,6 +126,22 @@ func verification(org *schema.Organization, to, code string) (Message, error) {
 	return m, nil
 }
 
+// reset draws m, the code that sets a new password, as the same page.
+func reset(org *schema.Organization, m Message, code string) (Message, error) {
+	d := mail{Code: code, Minutes: int(TTL.Minutes()), Preheader: "Your code to set a new password is " + code + "."}
+	d.brand(org)
+	d.Headline = "Set a new password"
+	if d.Brand != "" {
+		d.Headline = "Set a new " + d.Brand + " password"
+	}
+	html, err := d.draw()
+	if err != nil {
+		return Message{}, err
+	}
+	m.Subject, m.HTML = d.Headline, html
+	return m, nil
+}
+
 // site is the org's WebsiteUrl as an origin the mail may link to and load its mark
 // from: https, a host, no credentials; its path is dropped. Anything else is nil,
 // and the mail then carries no mark and no footer link.

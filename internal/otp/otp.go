@@ -313,7 +313,28 @@ const (
 	// not one of the platform's, which its client id completes: it signs its reader in
 	// there, and is no general code. The page that asked may be its owner's.
 	PurposeApp = "app:"
+	// PurposeReset sets a new password on the account it was sent to, and signs nobody
+	// in.
+	PurposeReset = "reset"
 )
+
+// IssueReset sends user the code that sets a new password on their account and does
+// nothing else (PurposeReset), as the mail of org. It says so: a person asked for a code
+// by a page that means to sign them in is not to read this one out to it.
+func IssueReset(ctx context.Context, db orm.DB, org *schema.Organization, dest, remoteAddr string, user *schema.User, now time.Time) error {
+	return issue(ctx, db, PurposeReset, org.Name, dest, remoteAddr, user, now, func(channel, to, code string) (Message, error) {
+		m := Message{Org: org.Name, Channel: channel, To: to,
+			Body: fmt.Sprintf("Your code to set a new password is %s. It expires in %d minutes. "+
+				"Enter it only where you asked to reset your password. "+
+				"If you did not, ignore this message and do not share it with anyone.",
+				code, int(TTL.Minutes()))}
+		m.Neutral = m.Body
+		if channel != Email {
+			return m, nil
+		}
+		return reset(org, m, code)
+	})
+}
 
 // IssueJoin sends user a code, to the address on their own account, that proves
 // the address for joining the org named joining — and for nothing else
@@ -390,7 +411,7 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	if err != nil {
 		return err
 	}
-	if purpose != PurposeJoin {
+	if purpose != PurposeJoin && m.Neutral == "" {
 		m.Neutral = message(org, rec.Type, rec.Receiver, code).Body
 	}
 	if err := sender.Send(ctx, m); err != nil {

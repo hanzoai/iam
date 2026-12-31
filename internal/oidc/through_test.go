@@ -213,6 +213,36 @@ func (x *relay) reset(t *testing.T, code string) map[string]any {
 	return decode(t, body)
 }
 
+// A code asked for to set a password does that, whichever application's page asked, and
+// signs nobody in. Its mail says so, which is what a person it is asked from can go by.
+func TestCode_AskedForToSetAPasswordOnlyDoesThat(t *testing.T) {
+	for _, client := range append([]string{"acme-console"}, theirs...) {
+		x := throughAcme(t)
+		if st, m := sendCode(t, x.app, map[string]string{"dest": "alice@acme.example", "type": "email", "applicationId": id(client), "method": "forget"}); st != 200 || m["status"] != "ok" {
+			t.Fatalf("send: %d %v", st, m)
+		}
+		mail := x.sent.sent[len(x.sent.sent)-1]
+		if !strings.Contains(mail.Body, "set a new password") || !strings.Contains(mail.Subject, "password") {
+			t.Errorf("the mail does not say what it is for: %q, %q", mail.Subject, mail.Body)
+		}
+		code := x.sent.newest(t)
+		for _, at := range append([]string{"acme-console"}, theirs...) {
+			if a := x.post(t, at, map[string]string{"code": code}, ""); a.ok() || a.session() {
+				t.Errorf("asked for through %s, it signed in to %s", client, at)
+			}
+		}
+		if m := x.reset(t, code); m["status"] != "ok" {
+			t.Errorf("asked for through %s, it does not set a password: %v", client, m)
+		}
+		if a := x.post(t, client, map[string]string{"password": invitePassword}, ""); !a.ok() {
+			t.Errorf("the new password: %v", a.env)
+		}
+		if m := x.reset(t, code); m["status"] == "ok" {
+			t.Error("the code was spent twice")
+		}
+	}
+}
+
 // Sign-up through such an application, both ways there are: with a password (POST
 // /v1/iam/signup), and by code alone.
 func TestSignup_ThroughSomebodyElsesApplicationOpensNoSession(t *testing.T) {
