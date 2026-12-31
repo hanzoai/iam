@@ -1,17 +1,34 @@
+# syntax=docker/dockerfile:1
 # Hanzo IAM — identity service (zip + orm).
 # Multi-stage Go build → scratch, for both architectures. Pure-Go (CGO_ENABLED=0);
 # hanzoai/sqlite uses the modernc engine so no cgo/musl toolchain is needed.
 
 FROM --platform=$BUILDPLATFORM ghcr.io/hanzoai/mirror/golang:1.27.1-bookworm@sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b AS build
-ENV GOTOOLCHAIN=auto
+ENV GOTOOLCHAIN=auto \
+    GOPRIVATE=github.com/hanzokv/* \
+    GONOSUMDB=github.com/hanzokv/*
 WORKDIR /src
 
 # Cache the module graph before copying the source. Every module iam requires,
 # hanzoai/orm and hanzoai/sqlite included, is public: the module proxy serves it
-# and the checksum database records it, measured across the whole graph. So this
-# needs no credential, and go.sum stays authoritative for every dependency.
+# and the checksum database records it, measured across the whole graph. Factory
+# resolves github.com/hanzokv/go directly from hanzoai/kv-go when a forge token
+# secret is mounted.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=secret,id=GIT_AUTH_TOKEN \
+    --mount=type=secret,id=package_token \
+    FORGE_TOK=""; \
+    if [ -s /run/secrets/GIT_AUTH_TOKEN ]; then FORGE_TOK=$(cat /run/secrets/GIT_AUTH_TOKEN); \
+    elif [ -s /run/secrets/package_token ]; then FORGE_TOK=$(cat /run/secrets/package_token); fi; \
+    if [ -n "$FORGE_TOK" ]; then \
+      export GIT_CONFIG_COUNT=2 \
+             GIT_CONFIG_KEY_0="url.https://x:${FORGE_TOK}@git.hanzo.ai/hanzoai/kv-go.git.insteadOf" \
+             GIT_CONFIG_VALUE_0="https://github.com/hanzokv/go.git" \
+             GIT_CONFIG_KEY_1="url.https://x:${FORGE_TOK}@git.hanzo.ai/hanzoai/kv-go.insteadOf" \
+             GIT_CONFIG_VALUE_1="https://github.com/hanzokv/go"; \
+    fi; \
+    go mod download
 
 COPY . .
 
