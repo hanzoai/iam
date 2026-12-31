@@ -65,6 +65,11 @@ type LoginChallenge struct {
 	// Enroll marks a ceremony that proves a factor the account already holds BEFORE
 	// another may be added. Finishing it opens enrollment and never a session.
 	Enroll bool `json:"enroll,omitempty"`
+	// Purpose is what the sign-in it holds is for, as a one-time code's is
+	// (VerificationRecord.Purpose): "" for any, or the one application not of the
+	// platform's it began through, which it finishes through and whose codes it is
+	// answered with.
+	Purpose string `json:"purpose,omitempty"`
 	// Proved is when the person it is for was proven (Unix seconds); what it
 	// resumes is refused to an account that voided its sign-ins since.
 	Proved int64 `json:"proved"`

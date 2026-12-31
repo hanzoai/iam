@@ -348,6 +348,8 @@ func check(db orm.DB, limit Cap) zip.Handler {
 			if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, app.Name, true); errors.Is(err, store.ErrVoided) {
 				return verifyFail(c, err)
 			}
+		} else if err := store.RecordSignin(ctx, db, user.Owner, user.Name); err != nil {
+			log.Printf("wallet: sign-in not stamped: %v", err)
 		}
 
 		// A NEW binding — and only a new one — is anchored. Signing in with a

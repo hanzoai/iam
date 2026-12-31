@@ -19,7 +19,7 @@ import (
 
 func TestAccept_cookieJoinsFromTheIssuersOwnPagesOnly(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 	seedOrg(t, db, "acme")
 	seedInvite(t, db, schema.Invitation{Owner: "acme", Name: "link", Code: "LINKCODE22", Quota: 5, State: "Active"})

@@ -207,7 +207,7 @@ func appendEmailOption(user *schema.User, org *schema.Organization, allow []*sch
 // enrollment rather than to a session.
 func holdFor(c *zip.Ctx, db orm.DB, user *schema.User, proven string, allow []*schema.MfaProps, enroll bool, now time.Time) error {
 	id, err := fileChallenge(c.Context(), db, schema.LoginChallenge{
-		Kind: KindMfa, Subject: user.Owner + "/" + user.Name, Payload: proven, Offered: offeredTypes(allow), Enroll: enroll,
+		Kind: KindMfa, Subject: user.Owner + "/" + user.Name, Payload: proven, Offered: offeredTypes(allow), Enroll: enroll, Purpose: purposeOf(c),
 	}, challengeTTL, now)
 	if err != nil {
 		return err
@@ -457,7 +457,7 @@ func deliverOver(c *zip.Ctx, db orm.DB, user *schema.User, allow []*schema.MfaPr
 	dest := factor.Destination(user, target)
 	// Asked again inside the resend interval, the code already out is the code to
 	// enter: that factor stays on offer, and it is the one that was sent.
-	if err := otp.Issue(c.Context(), db, user.Owner, dest, c.Fiber().IP(), user, now); err == nil || errors.Is(err, otp.ErrTooSoon) {
+	if err := otp.IssueFor(c.Context(), db, purposeOf(c), user.Owner, dest, c.Fiber().IP(), user, now); err == nil || errors.Is(err, otp.ErrTooSoon) {
 		for _, p := range out {
 			if p.MfaType == target {
 				p.Sent = true
@@ -676,6 +676,7 @@ func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 	if err != nil {
 		return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
 	}
+	c.Fiber().Locals(purposeKey, ch.Purpose) // its next code is for what its first was
 	offered := make(map[string]bool, len(ch.Offered))
 	for _, t := range ch.Offered {
 		offered[t] = true
@@ -688,7 +689,7 @@ func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 	}
 	// A new code is charged to the sign-in; the one already out is not.
 	if target := deliveredOver(user, allow, over); target != "" {
-		if _, retry := otp.Outstanding(ctx, db, user.Owner, factor.Destination(user, target), now); retry <= 0 {
+		if _, retry := otp.Outstanding(ctx, db, ch.Purpose, user.Owner, factor.Destination(user, target), now); retry <= 0 {
 			if _, err := countSend(ctx, db, id, now); err != nil {
 				return httpx.Err(c, err.Error())
 			}
@@ -708,6 +709,11 @@ func resendMfa(c *zip.Ctx, db orm.DB, id string, over string) error {
 // through the same loginGrant every other path uses, so a second factor over a
 // device approval reaches approveDevice, not a token.
 func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
+	if same, err := finishesWhereItBegan(c.Context(), db, id, f); err != nil {
+		return httpx.Write(c, answerUnread("client", err))
+	} else if !same {
+		return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+	}
 	ch, user, err := answerHeld(c, db, id, KindMfa, f.MfaType, f.Passcode, f.RecoveryCode)
 	if err != nil || user == nil {
 		return err
@@ -716,7 +722,9 @@ func finishMfa(c *zip.Ctx, db orm.DB, id string, f loginForm) error {
 		return err
 	}
 
-	if f.EnableMfaRemember {
+	// A browser remembered is asked for no second factor at any application, so one
+	// that signed in through somebody else's is not.
+	if f.EnableMfaRemember && ch.Purpose == "" {
 		if err := remember(c, db, user); err != nil {
 			return httpx.Err(c, err.Error())
 		}
@@ -776,7 +784,7 @@ func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.L
 			// the request. Letting the caller name it would turn the second factor inside
 			// out: an attacker holding a first factor could have the code sent to an
 			// address they control and answer their own challenge.
-			ok, err := otp.Consume(ctx, db, user, factor.Destination(user, mfaType), passcode, nowFunc())
+			ok, err := otp.ConsumeFor(ctx, db, ch.Purpose, user, factor.Destination(user, mfaType), passcode, nowFunc())
 			if err != nil {
 				return err
 			}

@@ -93,7 +93,7 @@ func logout(t *testing.T, app *zip.App, cookie, accept, query string) *http.Resp
 // and an attacker who copied it never runs the browser's expiry.
 func TestLogout_EndsTheSession(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	stolen := signIn(t, app, "conf")
@@ -119,7 +119,7 @@ func TestLogout_EndsTheSession(t *testing.T) {
 // success — revocation is idempotent and must never error.
 func TestLogout_IdempotentAndAnonymousSafe(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	requireSignedOut(t, logout(t, app, "", "", ""), "")
@@ -134,7 +134,7 @@ func TestLogout_IdempotentAndAnonymousSafe(t *testing.T) {
 // One person's logout must not sign out another's session.
 func TestLogout_DoesNotTouchAnotherSession(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	keep := signIn(t, app, "conf")
@@ -154,7 +154,7 @@ func TestLogout_DoesNotTouchAnotherSession(t *testing.T) {
 // is the authority, and the refresh must stop minting the moment the human leaves.
 func TestLogout_RevokesRefreshToken(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 	seedRichUser(t, db)
 
 	code, _, _ := loginForCode(t, app, loginParams("conf", "openid offline_access"))
@@ -208,7 +208,7 @@ func requireBearerDead(t *testing.T, app *zip.App, access string) {
 // revoke call before it navigates.
 func TestLogout_WithoutHintRevokesTheSessionApplicationsTokens(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 	seedRichUser(t, db)
 
 	code, _, _ := loginForCode(t, app, loginParams("conf", "openid offline_access"))
@@ -260,7 +260,7 @@ func TestLogout_HintAloneDoesNotRevoke(t *testing.T) {
 // for HTML.
 func TestLogout_NavigationAndAPI(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	for name, accept := range map[string]string{
@@ -308,7 +308,7 @@ func TestLogout_NavigationAndAPI(t *testing.T) {
 // with an UNREGISTERED post_logout_redirect_uri still lands on our own page.
 func TestLogout_BrowserRedirectStillGuarded(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	q := url.Values{

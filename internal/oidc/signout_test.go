@@ -25,7 +25,7 @@ func TestAnUnfinishedSignoutIsNotAnsweredAsDone(t *testing.T) {
 		for _, program := range []bool{true, false} {
 			t.Run(name+map[bool]string{true: ", a program", false: ", a browser"}[program], func(t *testing.T) {
 				good, rows := newServer(t)
-				seedApp(t, rows, appOpts{clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
+				seedApp(t, rows, appOpts{platform: true, clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
 				seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
 				grantViaPKCE(t, good, "conf", "openid offline_access")
 				cookie := signIn(t, good, "conf")
@@ -57,7 +57,7 @@ func TestAnUnfinishedSignoutIsNotAnsweredAsDone(t *testing.T) {
 func TestSigningInAndOutAgainEndsWhatAnUnfinishedSignoutLeft(t *testing.T) {
 	for _, kind := range []string{"tokens", "sessions"} {
 		good, rows := newServer(t)
-		seedApp(t, rows, appOpts{clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedApp(t, rows, appOpts{platform: true, clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
 		seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
 		refreshToken := grantViaPKCE(t, good, "conf", "openid offline_access")["refresh_token"].(string)
 		old := signIn(t, good, "conf")

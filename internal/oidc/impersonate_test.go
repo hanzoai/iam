@@ -44,8 +44,8 @@ func newImpRig(t *testing.T) *impRig {
 	app, db := newServer(t)
 	seedOrg(t, db, "admin")
 	seedOrg(t, db, "hanzo")
-	seedAppFull(t, db, fullApp{clientID: "admin-console", secret: "s3cret", org: "admin", redirects: []string{testRedirect}})
-	seedAppFull(t, db, fullApp{clientID: impSite, secret: "site-secret", org: "hanzo", redirects: []string{impRedirect}})
+	seedAppFull(t, db, fullApp{clientID: "admin-console", platform: true, secret: "s3cret", org: "admin", redirects: []string{testRedirect}})
+	seedAppFull(t, db, fullApp{clientID: impSite, platform: true, secret: "site-secret", org: "hanzo", redirects: []string{impRedirect}})
 	seedAppFull(t, db, fullApp{clientID: "elsewhere", org: "hanzo", redirects: []string{"https://elsewhere.example/cb"}})
 	seedUserInOrg(t, db, "admin", "z", "z@hanzo.ai", "pw") // the operator
 	seedUserInOrg(t, db, "admin", "y", "y@hanzo.ai", "pw") // another SuperAdmin
@@ -501,7 +501,7 @@ func TestImpersonate_readsTheAccountNeverWritesIt(t *testing.T) {
 func TestImpersonate_exchangeKeepsTheMark(t *testing.T) {
 	t.Setenv("IAM_TOKEN_EXCHANGE_APPS", "hanzo-console")
 	r := newImpRig(t)
-	seedApp(t, r.db, appOpts{clientID: "hanzo-console", secret: "top-secret"})
+	seedApp(t, r.db, appOpts{platform: true, clientID: "hanzo-console", secret: "top-secret"})
 	subject := r.impersonated(t)["access_token"].(string)
 
 	status, tok := exchange(t, r.app, "hanzo-console", "top-secret", url.Values{

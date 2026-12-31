@@ -244,7 +244,7 @@ func textFirst(t *testing.T, set func(*schema.User)) (map[string]any, orm.DB) {
 	app := newApp(t, db)
 	f := &fakeSender{}
 	bindSender(t, f)
-	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
 	seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
 	u := userRow(t, db, "alice")
 	u.Phone = "+14155550142"

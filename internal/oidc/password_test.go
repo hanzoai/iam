@@ -43,7 +43,7 @@ func recoveryServer(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	bindSender(t, &fakeSender{})
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedOrg(t, db, "hanzo")
 	seedUser(t, db, "alice", "alice@hanzo.ai", "old correct horse")
 	return app, db
@@ -259,7 +259,7 @@ func TestExactlyOneProofIsAccepted(t *testing.T) {
 func TestResetEnforcesThePasswordPolicy(t *testing.T) {
 	bindSender(t, &fakeSender{})
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedOrg(t, db, "hanzo", "Aa123", "SpecialChar")
 	seedUser(t, db, "alice", "alice@hanzo.ai", "old correct horse")
 	ctx := context.Background()
@@ -289,7 +289,7 @@ func TestResetEnforcesThePasswordPolicy(t *testing.T) {
 func TestRecoveryByTextAcceptsEitherSpelling(t *testing.T) {
 	bindSender(t, &fakeSender{})
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedOrg(t, db, "hanzo")
 	seedPhoneUser(t, db, "carol", "+14155550134")
 	ctx := context.Background()
@@ -340,7 +340,7 @@ func sessionFor(t *testing.T, app *zip.App, password string) string {
 func TestResetDoesNotBurnCodeOnPasswordPolicyFailure(t *testing.T) {
 	bindSender(t, &fakeSender{})
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedOrg(t, db, "hanzo", "Aa123", "SpecialChar")
 	seedUser(t, db, "alice", "alice@hanzo.ai", "old correct horse")
 	ctx := context.Background()

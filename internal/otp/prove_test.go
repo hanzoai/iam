@@ -19,10 +19,10 @@ func TestProveSpendsAnAddressCode(t *testing.T) {
 	now := time.Now()
 	file(t, db, "hanzo", "new@example.com", "", "424242", now)
 
-	if ok, err := Prove(context.Background(), db, "hanzo", "new@example.com", "424242", now); err != nil || !ok {
+	if ok, err := Prove(context.Background(), db, PurposeCode, "hanzo", "new@example.com", "424242", now); err != nil || !ok {
 		t.Fatalf("the code sent to the address does not prove it: ok=%v err=%v", ok, err)
 	}
-	if ok, _ := Prove(context.Background(), db, "hanzo", "new@example.com", "424242", now); ok {
+	if ok, _ := Prove(context.Background(), db, PurposeCode, "hanzo", "new@example.com", "424242", now); ok {
 		t.Fatal("one code proved an address twice")
 	}
 }
@@ -33,11 +33,11 @@ func TestProveCountsWrongGuesses(t *testing.T) {
 	file(t, db, "hanzo", "new@example.com", "", "424242", now)
 
 	for i := 0; i < MaxAttempts; i++ {
-		if ok, _ := Prove(context.Background(), db, "hanzo", "new@example.com", "000000", now); ok {
+		if ok, _ := Prove(context.Background(), db, PurposeCode, "hanzo", "new@example.com", "000000", now); ok {
 			t.Fatal("a wrong code proved the address")
 		}
 	}
-	if ok, _ := Prove(context.Background(), db, "hanzo", "new@example.com", "424242", now); ok {
+	if ok, _ := Prove(context.Background(), db, PurposeCode, "hanzo", "new@example.com", "424242", now); ok {
 		t.Fatalf("the code survived %d wrong guesses", MaxAttempts)
 	}
 }
@@ -50,10 +50,10 @@ func TestProveReadsOnlyAddressCodesInItsOrg(t *testing.T) {
 	file(t, db, "hanzo", "held@example.com", "hanzo/held", "424242", now)
 	file(t, db, "lux", "new@example.com", "", "515151", now)
 
-	if ok, _ := Prove(context.Background(), db, "hanzo", "held@example.com", "424242", now); ok {
+	if ok, _ := Prove(context.Background(), db, PurposeCode, "hanzo", "held@example.com", "424242", now); ok {
 		t.Fatal("an account's sign-in code proved its address to somebody else")
 	}
-	if ok, _ := Prove(context.Background(), db, "hanzo", "new@example.com", "515151", now); ok {
+	if ok, _ := Prove(context.Background(), db, PurposeCode, "hanzo", "new@example.com", "515151", now); ok {
 		t.Fatal("another org's code proved an address here")
 	}
 }

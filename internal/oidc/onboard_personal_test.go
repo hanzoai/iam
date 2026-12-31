@@ -41,7 +41,7 @@ func onboardBody(t *testing.T, app *zip.App, cookie string, body map[string]any)
 // founder signs a seeded user in and returns their session cookie.
 func founder(t *testing.T, app *zip.App, db orm.DB, org, user string) string {
 	t.Helper()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, org, user)
 	return portalSession(t, app, org, user)
 }

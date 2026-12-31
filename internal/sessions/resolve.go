@@ -60,7 +60,8 @@ func Set(ctx context.Context, c fiber.Ctx, db orm.DB, owner, name, application s
 // Open is what an interactive SIGN-IN calls once it has proven who someone is:
 // the IdP now remembers this human in this browser. Every sign-in calls it —
 // the credential post, the wallet signature, the return from another identity
-// provider — because what is being recorded is that a human authenticated HERE,
+// provider — but one whose answer goes to somebody else's application
+// (oidc.Foreign), because what is being recorded is that a human authenticated HERE,
 // and that is true however they did it. The grant shape the relying party asked
 // for is a separate question and has no business deciding whether the IdP
 // remembers the human; braiding those two together is what would cost single

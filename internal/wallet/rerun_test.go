@@ -26,7 +26,7 @@ func TestAWalletIsBoundByTheRunThatCommits(t *testing.T) {
 	}}
 	second := in
 	second.Cap, second.Email = c, "second@example.com"
-	code, err := deliverTo(db, in.App.Organization, second.Email, now)
+	code, err := deliverTo(db, in.App, second.Email, now)
 	if err != nil {
 		t.Fatal(err)
 	}

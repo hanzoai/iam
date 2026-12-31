@@ -119,6 +119,7 @@ func fileChallenge(ctx context.Context, db orm.DB, ch schema.LoginChallenge, ttl
 	c.Payload = ch.Payload
 	c.Offered = ch.Offered
 	c.Enroll = ch.Enroll
+	c.Purpose = ch.Purpose
 	c.ExpireIn = now.Add(ttl).Unix()
 	c.Proved = cmp.Or(ch.Proved, now.Unix())
 	c.SetId(challengeOwner + "/" + id)

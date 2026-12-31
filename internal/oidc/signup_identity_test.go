@@ -38,7 +38,7 @@ func signupThenLogin(t *testing.T, app *zip.App, body map[string]string, identif
 func signupApp(t *testing.T) (*zip.App, orm.DB) {
 	t.Helper()
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true})
 	seedOrg(t, db, "hanzo")
 	return app, db
 }

@@ -608,7 +608,7 @@ func TestDelegate_siblingRevokeAndBrowserLogoutPreserveLiveRuns(t *testing.T) {
 	if err := cloudApp.UpdateCtx(context.Background()); err != nil {
 		t.Fatalf("update cloud app: %v", err)
 	}
-	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "app-secret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-app", secret: "app-secret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 
 	// Mint two concurrent sibling coding runs for alice under hanzo-cloud.
 	s1, runA := delegated(t, app, url.Values{"run": {"sess-run-a"}})

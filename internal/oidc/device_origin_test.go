@@ -170,7 +170,7 @@ func TestDeviceOrigin_BrandsNeverCrossShow(t *testing.T) {
 // approved, looked up, or polled into a token.
 func TestDeviceDeny_EndsTheRequest(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedDeviceApp(t, db, "hanzo-cli")
 	cookie := signIn(t, app, "hanzo-console")
 
@@ -220,9 +220,9 @@ func TestDeviceDeny_EndsTheRequest(t *testing.T) {
 // client for learns nothing of what the person decided.
 func TestDeviceDeny_NotToAnotherClient(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedDeviceApp(t, db, "hanzo-cli")
-	seedApp(t, db, appOpts{clientID: "hanzo-other", grants: deviceGrants})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-other", grants: deviceGrants})
 	cookie := signIn(t, app, "hanzo-console")
 
 	_, out := requestDevice(t, app, "hanzo-cli", "openid")
@@ -246,7 +246,7 @@ func TestDeviceDeny_NotToAnotherClient(t *testing.T) {
 // and the tenant boundary. Anything else is the approval's one opaque sentence.
 func TestDeviceDeny_HeldToTheApprovalsRules(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedDeviceApp(t, db, "hanzo-cli")
 	cookie := signIn(t, app, "hanzo-console")
 	userCode := mintDeviceCode(t, app, "hanzo-cli")
@@ -286,7 +286,7 @@ func TestDeviceDeny_HeldToTheApprovalsRules(t *testing.T) {
 // they could never authorize, and the code stays on offer to the people it is for.
 func TestDeviceDeny_TenantBoundary(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
 	seedDeviceApp(t, db, "hanzo-cli")
 	seedUserInOrg(t, db, "other", "alice", "alice@other.example", "pw")
 	mine := signIn(t, app, "hanzo-console")
@@ -335,7 +335,7 @@ func TestDeviceOrigin_ATenantsApplicationKeepsTheIssuer(t *testing.T) {
 // The approval page says whose application is asking and whether it is Hanzo's.
 func TestDeviceInfo_SaysWhoseTheApplicationIs(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedApp(t, db, appOpts{clientID: "hanzo-cli", platform: true, grants: deviceGrants})
 	seedApp(t, db, appOpts{clientID: "acme-cli", grants: deviceGrants})
 	seedUserInOrg(t, db, "hanzo", "alice", "alice@hanzo.ai", "pw")
@@ -363,7 +363,7 @@ func TestDeviceDeny_NeverMintsForADenier(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			app, db := newServer(t)
-			seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+			seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 			seedDeviceApp(t, db, "hanzo-cli")
 			cookie := signIn(t, app, "hanzo-console")
 

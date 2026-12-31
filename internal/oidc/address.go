@@ -218,7 +218,7 @@ func putAddressHandler(db orm.DB) zip.TypedHandler[addressBody, httpx.Answer] {
 		if !otp.DeliveryConfigured() {
 			return httpx.Bad(400, errCodeRefused, ""), nil
 		}
-		ok, err := otp.Prove(ctx, db, app.Organization, raw, in.Code, nowFunc())
+		ok, err := otp.Prove(ctx, db, CodePurpose(app), app.Organization, raw, in.Code, nowFunc())
 		if err != nil {
 			return httpx.Bad(400, "the address could not be added", ""), nil
 		}

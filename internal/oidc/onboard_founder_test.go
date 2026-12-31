@@ -86,7 +86,7 @@ func onboardAs(t *testing.T, app *zip.App, cookie, orgName string) (*http.Respon
 func TestOnboard_FounderGetsAFirstClassOrg(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 	// The boot backfill files every user's HOME-org membership; founding an org
 	// leaves it where it is.
@@ -172,7 +172,7 @@ func TestOnboard_FounderGetsAFirstClassOrg(t *testing.T) {
 func TestOnboard_ForeignIdentityCannotTakeOrJoinTheOrg(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 	seedFounder(t, db, "hanzo", "mallory")
 

@@ -168,13 +168,13 @@ func loginFactorSendHandler(db orm.DB) zip.Handler {
 		if dest == "" {
 			return httpx.Err(c, "that code could not be sent")
 		}
-		if _, retry := otp.Outstanding(ctx, db, user.Owner, dest, now); retry > 0 {
+		if _, retry := otp.Outstanding(ctx, db, ch.Purpose, user.Owner, dest, now); retry > 0 {
 			return answerFactors(c, db, ch, now)
 		}
 		if ch, err = countSend(ctx, db, id, now); err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if err := otp.Issue(ctx, db, user.Owner, dest, c.Fiber().IP(), user, now); err != nil && !errors.Is(err, otp.ErrTooSoon) {
+		if err := otp.IssueFor(ctx, db, ch.Purpose, user.Owner, dest, c.Fiber().IP(), user, now); err != nil && !errors.Is(err, otp.ErrTooSoon) {
 			return httpx.Err(c, "that code could not be sent")
 		}
 		SetChallenge(c, id)
@@ -212,7 +212,7 @@ func buildHeldFactors(c *zip.Ctx, db orm.DB, ch *schema.LoginChallenge, now time
 		if factor.Delivered(t) {
 			dest := factor.Destination(user, t)
 			var retry time.Duration
-			h.Sent, retry = otp.Outstanding(ctx, db, user.Owner, dest, now)
+			h.Sent, retry = otp.Outstanding(ctx, db, ch.Purpose, user.Owner, dest, now)
 			h.RetryIn = int((retry + time.Second - 1) / time.Second)
 			h.Hint = mask(t, dest)
 			if includeDestination {
@@ -278,13 +278,13 @@ func mfaSendHandler(db orm.DB) zip.Handler {
 		if dest == "" || !otp.DeliveryConfigured() {
 			return httpx.Err(c, "that code could not be sent")
 		}
-		if _, retry := otp.Outstanding(ctx, db, user.Owner, dest, now); retry > 0 {
+		if _, retry := otp.Outstanding(ctx, db, ch.Purpose, user.Owner, dest, now); retry > 0 {
 			return httpx.Err(c, otp.ErrTooSoon.Error())
 		}
 		if ch, err = countSend(ctx, db, id, now); err != nil {
 			return httpx.Err(c, err.Error())
 		}
-		if err := otp.Issue(ctx, db, user.Owner, dest, c.Fiber().IP(), user, now); err != nil {
+		if err := otp.IssueFor(ctx, db, ch.Purpose, user.Owner, dest, c.Fiber().IP(), user, now); err != nil {
 			if errors.Is(err, otp.ErrTooSoon) {
 				return httpx.Err(c, err.Error())
 			}

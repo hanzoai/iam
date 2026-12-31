@@ -45,7 +45,7 @@ func startFrom(t *testing.T, app *zip.App, clientID, scope, ip, country, forward
 
 func signedInAs(t *testing.T, app *zip.App, db orm.DB) string {
 	t.Helper()
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	return signIn(t, app, "hanzo-console")
 }
 
@@ -241,7 +241,7 @@ func TestDeviceInfo_AnAccountThatGuessesIsRefusedEverything(t *testing.T) {
 	app, db := newServer(t)
 	seedDeviceApp(t, db, "hanzo-cli")
 	seedUserInOrg(t, db, "hanzo", "bob", "bob@hanzo.ai", "pw")
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	alice := signIn(t, app, "hanzo-console")
 	live := mintDeviceCode(t, app, "hanzo-cli")
 
@@ -268,7 +268,7 @@ func TestDeviceInfo_AnAccountThatGuessesIsRefusedEverything(t *testing.T) {
 // not yours to approve reads as one that does not exist.
 func TestDeviceInfo_ANotYoursCodeReadsAsAnUnknownOne(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
 	seedDeviceApp(t, db, "hanzo-cli")
 	seedUserInOrg(t, db, "other", "alice", "alice@other.example", "pw")
 	live := mintDeviceCode(t, app, "hanzo-cli")
@@ -306,7 +306,7 @@ func TestDevice_ConcurrentApproveRefusePollSettleOnOneOutcome(t *testing.T) {
 	t.Cleanup(resetDeviceBudgets)
 	for round := range 6 {
 		app, db := newServer(t)
-		seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+		seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 		seedDeviceApp(t, db, "hanzo-cli")
 		cookie := signIn(t, app, "hanzo-console")
 		_, da := requestDevice(t, app, "hanzo-cli", "openid")

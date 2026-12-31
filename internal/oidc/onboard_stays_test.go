@@ -23,7 +23,7 @@ import (
 func TestOnboard_TheFounderIsStillFoundByAddress(t *testing.T) {
 	fresh(t)
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true})
 	seedFounder(t, db, "hanzo", "alice")
 
 	if resp, env := onboardAs(t, app, portalSession(t, app, "hanzo", "alice"), "Acme"); resp.StatusCode != 200 {
@@ -52,7 +52,7 @@ func TestOnboard_TheFounderIsStillFoundByAddress(t *testing.T) {
 func TestOnboard_AnOrgFoundedAtTwoDoorsHasOneOwner(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "mixed")
 	mixed := mustUser(t, db, "hanzo", "mixed")
 	o := orm.New[schema.Organization](db)
@@ -105,7 +105,7 @@ func TestOnboard_ASuperAdminFoundsNothing(t *testing.T) {
 func TestOnboard_ARemovedFounderDoesNotTakeTheOrgBack(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "alice", "alice")
 	alice := mustUser(t, db, "alice", "alice")
 	alice.IsAdmin = true

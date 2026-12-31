@@ -600,6 +600,13 @@ func assertFinish(db orm.DB) zip.Handler {
 		// Completing an outstanding KindMfa or KindFederation second-factor challenge.
 		if len(offered) == 2 && offered[0] != "" && offered[1] != "" {
 			parentKind, parentID := offered[0], offered[1]
+			if parentKind == KindMfa {
+				if same, err := finishesWhereItBegan(ctx, db, parentID, assertForm(c)); err != nil {
+					return httpx.Write(c, answerUnread("client", err))
+				} else if !same {
+					return httpx.ErrCode(c, ErrChallenge.Error(), CodeLoginRequired)
+				}
+			}
 			parent, err := TakeChallenge(ctx, db, parentID, parentKind, nowFunc())
 			if err != nil || parent.Subject != user.Owner+"/"+user.Name {
 				return httpx.Err(c, ErrChallenge.Error())
@@ -634,7 +641,7 @@ func assertFinish(db orm.DB) zip.Handler {
 			if done, err := enrollAfterProof(c, db, user, parent, enrollPayload{Source: "login", Login: sanitizeEnrollForm(&af)}, nowFunc()); done || err != nil {
 				return err
 			}
-			if c.Query("enableMfaRemember") == "true" {
+			if c.Query("enableMfaRemember") == "true" && parent.Purpose == "" {
 				if err := remember(c, db, user); err != nil {
 					return httpx.Err(c, err.Error())
 				}

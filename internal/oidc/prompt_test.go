@@ -43,8 +43,8 @@ func silentQuery(verifier string) url.Values {
 // public client — the app that must not show a login screen.
 func twoApps(t *testing.T, db orm.DB) {
 	t.Helper()
-	seedApp(t, db, appOpts{clientID: "portal", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedApp(t, db, appOpts{clientID: "second", redirectURIs: []string{secondRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "portal", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "second", redirectURIs: []string{secondRedirect}})
 	seedRichUser(t, db) // hanzo/alice, password "pw"
 }
 
@@ -462,9 +462,9 @@ func TestSilent_ForbiddenAccountCannotRideItsSession(t *testing.T) {
 func TestSilent_ReservedOrgConfinedOnTheSilentPath(t *testing.T) {
 	app, db := newServer(t)
 	// A shared app in org "hanzo": its tenant rule admits every organization.
-	seedApp(t, db, appOpts{clientID: "shared", redirectURIs: []string{secondRedirect}, shared: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "shared", redirectURIs: []string{secondRedirect}, shared: true})
 	// The admin console, serving the reserved org, is where an admin may sign in.
-	console := seedApp(t, db, appOpts{clientID: "console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	console := seedApp(t, db, appOpts{platform: true, clientID: "console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	console.Organization = "admin"
 	if err := console.Update(); err != nil {
 		t.Fatalf("retarget console: %v", err)

@@ -19,7 +19,7 @@ func TestACodeHasAWordingNoOrgWrote(t *testing.T) {
 	k := &capture{}
 	bind(t, k)
 	org := &schema.Organization{Name: "acme", DisplayName: "Totally Your Bank", WebsiteUrl: "https://evil.example"}
-	if err := IssueLink(context.Background(), db, org, "ada@example.com", "", nil, time.Now(), "https://evil.example/callback"); err != nil {
+	if err := IssueLink(context.Background(), db, PurposeCode, org, "ada@example.com", "", nil, time.Now(), "https://evil.example/callback"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Issue(context.Background(), db, "acme", "bob@example.com", "", nil, time.Now()); err != nil {

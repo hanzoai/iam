@@ -299,6 +299,11 @@ func loginHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "organization, username and password are required")
 		}
 
+		if ok, err := beginThrough(c, db, f); err != nil {
+			return httpx.Write(c, answerUnread("client", err))
+		} else if !ok {
+			return httpx.Err(c, OnlyCode)
+		}
 		members, err := servesMembers(ctx, db, f)
 		if err != nil {
 			return httpx.Write(c, answerUnread("client", err))
@@ -405,6 +410,15 @@ func afterFirstFactor(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, pro
 	if err != nil {
 		return httpx.Err(c, err.Error())
 	}
+	if proven != "" && purposeOf(c) != "" {
+		owes, err := OwesSetup(ctx, db, user, org)
+		if err != nil {
+			return httpx.Write(c, Unavailable())
+		}
+		if owes {
+			return httpx.ErrCode(c, ErrSetup, CodeLoginRequired)
+		}
+	}
 	gated, err := gateWithLogin(c, db, user, org, proven, &f)
 	if IsUnanswered(err) {
 		return httpx.Write(c, Unavailable())
@@ -466,7 +480,7 @@ func codeLogin(ctx context.Context, db orm.DB, f loginForm, user *schema.User) (
 	if !sendsCodes(app) {
 		return false, nil
 	}
-	return otp.Consume(ctx, db, user, f.Username, f.Code, nowFunc())
+	return otp.ConsumeFor(ctx, db, CodePurpose(app), user, f.Username, f.Code, nowFunc())
 }
 
 // loginGrant completes a sign-in that has passed the gate: a device approval, a
@@ -564,7 +578,7 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	}
 
 	// Establish the durable session the portal + the gateway admin-guard read via
-	// get-account. It happens for EVERY interactive grant shape, because the thing
+	// get-account. It happens for every interactive grant shape, because the thing
 	// being recorded is that a human proved who they are to the IDENTITY PROVIDER —
 	// and that is true whether they walked away with a bare portal sign-in or an
 	// authorization code. The grant shape the RELYING PARTY asked for is a separate
@@ -579,6 +593,16 @@ func grant(c *zip.Ctx, db orm.DB, user *schema.User, f loginForm, proved bool) e
 	// sessions.Open is that rule, and it is where the wallet endpoint and the
 	// return from another identity provider read it from too. Best-effort — a
 	// session failure never blocks a valid login.
+	//
+	// Except for a credential shown through an application that is not the platform's
+	// (through.go): this answer may be going to that application's owner. A person who is
+	// already signed in here keeps the session they hold.
+	if proved && Foreign(app) {
+		if err := store.RecordSignin(ctx, db, user.Owner, user.Name); err != nil {
+			slog.Error("iam: a sign-in was not stamped", "err", err)
+		}
+		return httpx.Ok(c, out)
+	}
 	if err := sessions.Open(ctx, c.Fiber(), db, user.Owner, user.Name, f.Application, proved); errors.Is(err, errVoided) {
 		return signedOut(c)
 	}

@@ -1680,19 +1680,38 @@ holder in to that application: a code and no session, because that page passes t
 signature on and would hold the session. An account that still owes a second factor or
 a new password is sent to IAM's page to give it (`oidc.Owes`).
 
-**What opens a session at the issuer.** A session there is the person everywhere, so each
-is opened on something no other application holds:
+**What opens a session at the issuer.** A session there is the person everywhere:
 
 | Opener | What it asks |
 |---|---|
-| `/login` (`oidc.grant`: password, emailed code, passkey, sign-up, and what a parked sign-in still owed) | the person's own credential; a passkey is bound to the issuer's origin |
-| the return from Google, GitHub, Apple (`federationMint`) | the provider's answer, in the browser that began (`__Host-hanzo_fed`) |
+| `/login` (`oidc.grant`: password, emailed code, passkey, sign-up, and what a parked sign-in still owed) | the person's credential, shown to IAM's own page (no application named) or through a Platform application |
+| the return from Google, GitHub, Apple (`federationMint`) | the provider's answer, in the browser that began (`__Host-hanzo_fed`): it lands on IAM's own address, so the cookie is the person's whichever application asked |
 | a wallet (`internal/wallet` `check`) | a signature for the platform's page |
 | `/signin` | a Platform application's code, on its full proof (`codeProof`) |
 | `/accounts` (`sessions.Switch`), onboarding (`sessions.Rekey`) | a session the browser already holds; nothing new is opened |
 
-An organization's page that asks for a password or a mailed code is asking for the
-credential itself, and no check here can tell where it was typed.
+**Through anybody else's application a sign-in is that and no more** (`internal/oidc/through.go`,
+`Foreign`: `Application.Platform` unset, whoever filed it). Its page, or a server behind it, is handed
+what the person types and holds IAM's answer. So:
+
+- The answer is its authorization code. `type` other than `code` is refused: a bare sign-in is one to
+  IAM, and approving a device signs that device in as the person.
+- No session. After signing in for such an application at IAM's page the browser is signed in there
+  and not at IAM: the next application asks, `prompt=none` answers `login_required` (for the same one
+  too), the account chooser, account settings, linking, invitations and device approval ask for a
+  sign-in, and `/logout` has nothing to end, so the application ends its own grant at `/oauth/revoke`,
+  as `@hanzo/iam` does. A session the browser holds from IAM's page or a Platform application answers
+  such an application silently, as before, and is neither replaced nor joined.
+- A one-time code asked for through it signs in there alone (`CodePurpose`, `otp.PurposeApp`): not at
+  the platform, not at a sibling, and it sets no password. A sign-in held for a second factor finishes
+  through it, on codes of the same kind (`LoginChallenge.Purpose`), and remembers no browser.
+- A code asked for through it does not lead to the step that sets the account up, a first factor
+  or a new password in place of a temporary one (`OwesSetup`).
+
+A password, or an authenticator's digits, typed on somebody's page is beyond any check here: whoever
+holds it can present it through any application, or none. The same page can have a general code sent,
+by asking in the platform's name; the mail then says the platform's name and not the page's, and that
+is all that tells the reader. A passkey can be asked for by no page but IAM's own.
 
 **Linking to an account you already hold** is the branch where the verify POST
 carries a bearer AND is same-site. That is the only branch with ambient

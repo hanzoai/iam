@@ -102,7 +102,7 @@ func TestWalletAccountAddsAPhoneAndSignsInByIt(t *testing.T) {
 	Route(app.Group(""), db)
 	seedCert(t, db)
 	a := seed(t, db, opts{signup: true, orgChoice: "create"})
-	a.EnableCodeSignin = true
+	a.EnableCodeSignin, a.Platform = true, true
 	if err := a.UpdateCtx(tctx()); err != nil {
 		t.Fatalf("enable code sign-in: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestWalletAccountAddsAPhoneAndSignsInByIt(t *testing.T) {
 	// The agent: a first-seen wallet makes the account, with the address a code
 	// proved, and opens a session.
 	const email = "agent@example.com"
-	if err := otp.Issue(tctx(), db, a.Organization, email, "203.0.113.9", nil, time.Now()); err != nil {
+	if err := otp.IssueFor(tctx(), db, oidc.CodePurpose(a), a.Organization, email, "203.0.113.9", nil, time.Now()); err != nil {
 		t.Fatalf("send a code to %s: %v", email, err)
 	}
 	ch := mintFor(t, app, "evm")

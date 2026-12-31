@@ -665,7 +665,7 @@ func TestFederation_LinksAPasswordlessAccountByVerifiedEmail(t *testing.T) {
 // with the provider subject and no credential.
 func TestFederation_LinksAnUnverifiedAccountWithAPassword(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "webapp", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "webapp", redirectURIs: []string{testRedirect}})
 	seedUser(t, db, "alice", "alice@example.com", "pw")
 	before := userRow(t, db, "alice")
 	if before.EmailVerified || before.PasswordHash == "" {
@@ -744,7 +744,7 @@ func TestFederation_LinksAnUnverifiedAccountWithAPassword(t *testing.T) {
 // later sign-in with the same verified address reaches.
 func TestFederation_LinksAFoundedPasswordAccount(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-cloud", redirectURIs: []string{testRedirect}, signup: true, orgChoice: "create"})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-cloud", redirectURIs: []string{testRedirect}, signup: true, orgChoice: "create"})
 	seedOrg(t, db, "hanzo")
 	m := newMockOIDC(t, fedGoogleCID)
 	const pw = "correct horse battery staple"

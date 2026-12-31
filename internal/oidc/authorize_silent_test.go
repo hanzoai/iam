@@ -26,7 +26,7 @@ func TestAuthorize_FirstPartySilentAtSigninOrigin(t *testing.T) {
 	t.Setenv(envSignoutApps, "second,lookalike")
 	app, db := newServer(t)
 	twoApps(t, db)
-	seedApp(t, db, appOpts{clientID: "unlisted", redirectURIs: []string{secondRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "unlisted", redirectURIs: []string{secondRedirect}})
 	seedTenantApp(t, db, "acme", "lookalike", secondRedirect)
 	installIssuerResolver(t, "https://hanzo.id", testIssuerMap)
 	installFederationResolver(t, `{"hanzo.ai":"https://hanzo.ai"}`)

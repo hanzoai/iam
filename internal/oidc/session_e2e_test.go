@@ -16,7 +16,7 @@ import (
 // is the path the hanzo.id portal + the gateway admin-guard use.
 func TestSession_LoginCookieResolvesGetAccount(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db) // hanzo/alice, password "pw"
 
 	// 1) Bare portal login → sets the hanzo_session cookie.

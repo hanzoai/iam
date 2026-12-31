@@ -55,7 +55,7 @@ func TestDeviceInfo_NamesTheCodesClient(t *testing.T) {
 	app, db := newServer(t)
 	// The portal the browser is on. If the answer were read from here — as the
 	// page used to do — this is the name that would come back.
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	// The client that actually asks to sign in on the device.
 	seedDeviceApp(t, db, "hanzo-cli")
 
@@ -106,7 +106,7 @@ func TestDeviceInfo_RequiresSession(t *testing.T) {
 // distinguished them would turn the page into a code-hunting oracle.
 func TestDeviceInfo_OpaqueRefusal(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedDeviceApp(t, db, "hanzo-cli")
 	cookie := signIn(t, app, "hanzo-console")
 
@@ -202,7 +202,7 @@ func TestDeviceInfo_SuperAdminSessionApprovesNothing(t *testing.T) {
 	adminApp := orm.New[schema.Application](db)
 	adminApp.Owner, adminApp.Name, adminApp.ClientId = "admin", "admin-console", "admin-console"
 	adminApp.Organization, adminApp.Cert, adminApp.EnablePassword = "admin", "cert-admin-console", true
-	adminApp.ExpireInHours = 1
+	adminApp.ExpireInHours, adminApp.Platform = 1, true
 	adminApp.SetId("admin/admin-console")
 	if err := adminApp.CreateCtx(tctx()); err != nil {
 		t.Fatal(err)

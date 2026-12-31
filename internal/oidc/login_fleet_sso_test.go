@@ -24,8 +24,8 @@ import (
 // login) has no business deciding whether the IdP remembers the human.
 func TestLogin_CodeFlowLeavesTheIdPSessionForTheNextApp(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "first", secret: "s1", redirectURIs: []string{testRedirect}})
-	seedApp(t, db, appOpts{clientID: "second", secret: "s2", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "first", secret: "s1", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "second", secret: "s2", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 
 	// 1. The ONLY credential entry: a normal OAuth sign-in to the first app.

@@ -298,7 +298,7 @@ func TestIssueLinkWording(t *testing.T) {
 			db := openDB(t)
 			c := &capture{}
 			bind(t, c)
-			if err := IssueLink(context.Background(), db, hanzo, tc.dest, "", nil, time.Now(), tc.link); err != nil {
+			if err := IssueLink(context.Background(), db, PurposeCode, hanzo, tc.dest, "", nil, time.Now(), tc.link); err != nil {
 				t.Fatalf("issue: %v", err)
 			}
 			if len(c.sent) != 1 {
@@ -327,7 +327,7 @@ func TestIssueLinkWording(t *testing.T) {
 			if err != nil || rec == nil {
 				t.Fatalf("no record filed: %v", err)
 			}
-			if ok, err := Prove(context.Background(), db, "hanzo", tc.dest, code, time.Now()); err != nil || !ok {
+			if ok, err := Prove(context.Background(), db, PurposeCode, "hanzo", tc.dest, code, time.Now()); err != nil || !ok {
 				t.Fatalf("the filed record does not accept the delivered code %q: ok=%v err=%v", code, ok, err)
 			}
 		})

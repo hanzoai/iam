@@ -368,10 +368,10 @@ func useMail(t *testing.T, db orm.DB) {
 	}
 }
 
-// sendTo has IAM send a one-time code to email under org — the send a signup page
-// asks for — and returns the code it delivered.
-func deliverTo(db orm.DB, org, email string, now time.Time) (string, error) {
-	if err := otp.Issue(tctx(), db, org, email, "203.0.113.9", nil, now); err != nil {
+// deliverTo has IAM send a one-time code to email for a sign-up through a — the send a
+// signup page asks for — and returns the code it delivered.
+func deliverTo(db orm.DB, a *schema.Application, email string, now time.Time) (string, error) {
+	if err := otp.IssueFor(tctx(), db, oidc.CodePurpose(a), a.Organization, email, "203.0.113.9", nil, now); err != nil {
 		return "", err
 	}
 	box.mu.Lock()
@@ -396,7 +396,7 @@ func proved(t *testing.T, _ *zip.App, a *schema.Application, b map[string]any) m
 func codeTo(t *testing.T, a *schema.Application, email string) string {
 	t.Helper()
 	useMail(t, lastDB)
-	code, err := deliverTo(lastDB, a.Organization, email, time.Now())
+	code, err := deliverTo(lastDB, a, email, time.Now())
 	if err != nil {
 		t.Fatalf("send a code to %s: %v", email, err)
 	}

@@ -663,7 +663,7 @@ func approveWithSessionOnly(t *testing.T, app *zip.App, cookie, userCode string)
 // device test approved with a full password.
 func TestDevice_ApproveFromSessionWithoutCredentials(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	seedDeviceApp(t, db, "hanzo-app")
 

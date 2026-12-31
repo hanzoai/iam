@@ -858,7 +858,7 @@ func TestAgentInfo_SaysWhereTheAccountWillBeFiled(t *testing.T) {
 	app, db := newServer(t)
 	offerAgents(t, db)
 	seedApprover(t, db, "hanzo", "alice", "alice@hanzo.ai", true, true)
-	seedApp(t, db, appOpts{clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	cookie := signIn(t, app, "hanzo-console")
 	reg := serviceAuth(t, app, "alice@hanzo.ai")
 

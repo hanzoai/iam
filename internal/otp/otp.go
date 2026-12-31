@@ -262,7 +262,12 @@ func Receiver(dest string) string {
 // An email is the designed code mail ([verification]) from org's row; an org with
 // no row is still sent it, naming nobody. A number is the plain [message].
 func Issue(ctx context.Context, db orm.DB, org, dest, remoteAddr string, user *schema.User, now time.Time) error {
-	return issue(ctx, db, PurposeCode, org, dest, remoteAddr, user, now, func(channel, to, code string) (Message, error) {
+	return IssueFor(ctx, db, PurposeCode, org, dest, remoteAddr, user, now)
+}
+
+// IssueFor is [Issue] for one purpose: the code spends for that and nothing else.
+func IssueFor(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string, user *schema.User, now time.Time) error {
+	return issue(ctx, db, purpose, org, dest, remoteAddr, user, now, func(channel, to, code string) (Message, error) {
 		if channel != Email {
 			return message(org, channel, to, code), nil
 		}
@@ -280,8 +285,8 @@ func Issue(ctx context.Context, db orm.DB, org, dest, remoteAddr string, user *s
 // no fragment; the mail appends one naming the address and the code. An email
 // with an empty link is the code mail ([verification]), and a destination that is
 // not an email is the plain [message].
-func IssueLink(ctx context.Context, db orm.DB, org *schema.Organization, dest, remoteAddr string, user *schema.User, now time.Time, link string) error {
-	return issue(ctx, db, PurposeCode, org.Name, dest, remoteAddr, user, now, func(channel, to, code string) (Message, error) {
+func IssueLink(ctx context.Context, db orm.DB, purpose string, org *schema.Organization, dest, remoteAddr string, user *schema.User, now time.Time, link string) error {
+	return issue(ctx, db, purpose, org.Name, dest, remoteAddr, user, now, func(channel, to, code string) (Message, error) {
 		switch {
 		case channel != Email:
 			return message(org.Name, channel, to, code), nil
@@ -297,12 +302,17 @@ func IssueLink(ctx context.Context, db orm.DB, org *schema.Organization, dest, r
 // does not sign anyone in, reset a password, or prove an address at signup.
 const (
 	// PurposeCode is the general code: sign-in, a password reset, a signup's proof
-	// of address, a second factor.
+	// of address, a second factor. Only IAM's own page and the platform's applications
+	// are sent one.
 	PurposeCode = ""
 	// PurposeJoin proves an address for joining an org through an invitation
 	// pinned to it. IAM mints it itself, for the signed-in account, to that
 	// account's own address.
 	PurposeJoin = "join"
+	// PurposeApp begins the purpose of a code asked for through an application that is
+	// not one of the platform's, which its client id completes: it signs its reader in
+	// there, and is no general code. The page that asked may be its owner's.
+	PurposeApp = "app:"
 )
 
 // IssueJoin sends user a code, to the address on their own account, that proves
@@ -380,7 +390,7 @@ func issue(ctx context.Context, db orm.DB, purpose, org, dest, remoteAddr string
 	if err != nil {
 		return err
 	}
-	if purpose == PurposeCode {
+	if purpose != PurposeJoin {
 		m.Neutral = message(org, rec.Type, rec.Receiver, code).Body
 	}
 	if err := sender.Send(ctx, m); err != nil {
@@ -474,13 +484,13 @@ func retire(ctx context.Context, db orm.DB, rec *schema.VerificationRecord) erro
 
 // Outstanding reports whether a sign-in code is out to dest for an account of owner
 // and can still be entered, and how long until another may be asked for.
-func Outstanding(ctx context.Context, db orm.DB, owner, dest string, now time.Time) (sent bool, retry time.Duration) {
+func Outstanding(ctx context.Context, db orm.DB, purpose, owner, dest string, now time.Time) (sent bool, retry time.Duration) {
 	receiver := Receiver(dest)
-	retry, err := pause(ctx, db, owner, receiver, PurposeCode, now)
+	retry, err := pause(ctx, db, owner, receiver, purpose, now)
 	if err != nil {
 		return false, 0
 	}
-	rec, err := store.GetLatestVerificationRecordFor(ctx, db, owner, receiver, PurposeCode)
+	rec, err := store.GetLatestVerificationRecordFor(ctx, db, owner, receiver, purpose)
 	if err != nil || rec == nil {
 		return false, retry
 	}
@@ -563,9 +573,9 @@ func checkUserCode(ctx context.Context, db orm.DB, purpose string, user *schema.
 // miss counts exactly as it does in [Consume]: six digits are all that stand
 // between a stranger and somebody else's address, so the guesses are bounded by
 // the same [MaxAttempts].
-func Prove(ctx context.Context, db orm.DB, owner, receiver, code string, now time.Time) (bool, error) {
+func Prove(ctx context.Context, db orm.DB, purpose, owner, receiver, code string, now time.Time) (bool, error) {
 	code = strings.TrimSpace(code)
-	rec, err := live(ctx, db, owner, receiver, PurposeCode, code, now)
+	rec, err := live(ctx, db, owner, receiver, purpose, code, now)
 	if err != nil || rec == nil || rec.User != "" {
 		return false, err
 	}
@@ -577,9 +587,9 @@ func Prove(ctx context.Context, db orm.DB, owner, receiver, code string, now tim
 // [Prove]. It answers a caller that must learn whether an address has been
 // proven before it asks the person for anything more; the act that follows
 // spends the code with [Prove].
-func Check(ctx context.Context, db orm.DB, owner, receiver, code string, now time.Time) (bool, error) {
+func Check(ctx context.Context, db orm.DB, purpose, owner, receiver, code string, now time.Time) (bool, error) {
 	code = strings.TrimSpace(code)
-	rec, err := live(ctx, db, owner, receiver, PurposeCode, code, now)
+	rec, err := live(ctx, db, owner, receiver, purpose, code, now)
 	if err != nil || rec == nil || rec.User != "" {
 		return false, err
 	}

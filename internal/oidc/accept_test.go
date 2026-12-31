@@ -337,7 +337,7 @@ func TestAccept_codesDoNotCrossPurposes(t *testing.T) {
 	if ok, _ := otp.Consume(ctx, r.db, ada, "ada@example.com", join, now); ok && join != general {
 		t.Fatal("a join code was spent as a sign-in or reset code")
 	}
-	if ok, _ := otp.Prove(ctx, r.db, "hanzo", "ada@example.com", join, now); ok {
+	if ok, _ := otp.Prove(ctx, r.db, otp.PurposeCode, "hanzo", "ada@example.com", join, now); ok {
 		t.Fatal("a join code proved an address at signup")
 	}
 	// The general code does not join.

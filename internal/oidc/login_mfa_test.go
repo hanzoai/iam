@@ -516,7 +516,7 @@ func TestTextedFactorIsSentAndAnswered(t *testing.T) {
 func TestRememberDeadlineRoundTrips(t *testing.T) {
 	db := openTestDB(t)
 	app := newApp(t, db)
-	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret"})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-app", secret: "s3cret"})
 	secret := enrolled(t, db, "alice", "pw")
 
 	// An org with a real remember window (live orgs leave it at zero).
@@ -700,7 +700,7 @@ func TestEmailOnlyAccountIsNotAskedTwice(t *testing.T) {
 	app := newApp(t, db)
 	f := &fakeSender{}
 	bindSender(t, f)
-	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
 	seedUser(t, db, "erin", "erin@hanzo.ai", "pw")
 
 	u := userRow(t, db, "erin")

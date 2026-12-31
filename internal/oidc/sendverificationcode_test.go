@@ -57,7 +57,7 @@ func TestSendVerificationCode_PersistsAndVerifies(t *testing.T) {
 	sent := &fakeSender{}
 	bindSender(t, sent)
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret"})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret"})
 	seedOrg(t, db, "hanzo")
 	seedRichUser(t, db) // alice@hanzo.ai — exercises the user-resolution branch
 
@@ -93,7 +93,7 @@ func TestSendVerificationCode_PersistsAndVerifies(t *testing.T) {
 	if ok, _ := otp.Consume(ctx, db, alice, "nobody@hanzo.ai", code, time.Now()); ok {
 		t.Error("a code must not verify for a different receiver")
 	}
-	if ok, _ := otp.Prove(ctx, db, "elsewhere", "alice@hanzo.ai", code, time.Now()); ok {
+	if ok, _ := otp.Prove(ctx, db, otp.PurposeCode, "elsewhere", "alice@hanzo.ai", code, time.Now()); ok {
 		t.Error("a code must not verify for another organization holding the same address")
 	}
 	if ok, err := otp.Consume(ctx, db, alice, "alice@hanzo.ai", code, time.Now()); err != nil || !ok {
@@ -110,7 +110,7 @@ func TestSendVerificationCode_UrlencodedAlsoWorks(t *testing.T) {
 	// which is its own test below.
 	bindSender(t, &fakeSender{})
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret"})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret"})
 	seedOrg(t, db, "hanzo")
 
 	resp, raw := do(t, app, formReq("POST", PathVerificationCodes, url.Values{
@@ -202,7 +202,7 @@ func TestPhoneCodeMatchesHoweverTheNumberWasTyped(t *testing.T) {
 			sender := &fakeSender{}
 			bindSender(t, sender)
 			app, db := newServer(t)
-			seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret"})
+			seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret"})
 			seedOrg(t, db, "hanzo")
 			// A delivered code is bound to the account it was minted for, so the phone
 			// arm needs one to be a credential at all.

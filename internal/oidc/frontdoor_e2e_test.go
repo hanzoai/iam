@@ -98,7 +98,7 @@ func TestSignin_ReplayedCodeRejected(t *testing.T) {
 // identity; an anonymous caller gets {status:"error"}, never a leak.
 func TestWhoami_CookieResolvesIdentity(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -125,7 +125,7 @@ func TestWhoami_CookieResolvesIdentity(t *testing.T) {
 // the first, and the merged object is returned + persisted on the caller's row.
 func TestUpdatePreferences_ShallowMergeRoundTrip(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -162,7 +162,7 @@ func TestUpdatePreferences_ShallowMergeRoundTrip(t *testing.T) {
 // anything new by the row, owner of acme-inc on its roster.
 func TestOnboard_CreatesOrgTheCallerOwns(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -192,7 +192,7 @@ func TestOnboard_CreatesOrgTheCallerOwns(t *testing.T) {
 // The one-click personal path creates a `<username>` org.
 func TestOnboard_PersonalOrg(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -210,7 +210,7 @@ func TestOnboard_PersonalOrg(t *testing.T) {
 // A reserved slug (an IAM system owner) is refused — a customer can never become admin.
 func TestOnboard_ReservedRefused(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -225,7 +225,7 @@ func TestOnboard_ReservedRefused(t *testing.T) {
 // linked-accounts returns the caller's non-empty connector columns and nothing else.
 func TestLinkedAccounts_ListsConnectorColumns(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	// Link a GitHub identity to alice.
 	u, _ := store.GetUserByName(context.Background(), db, "hanzo", "alice")

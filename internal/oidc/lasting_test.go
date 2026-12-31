@@ -43,7 +43,7 @@ func TestNothingLastingIsLeftAfterAReset(t *testing.T) {
 		},
 		"a remembered device": func(t *testing.T) flight {
 			app, rows := newServer(t)
-			seedApp(t, rows, appOpts{clientID: "hanzo-app", secret: "s3cret"})
+			seedApp(t, rows, appOpts{platform: true, clientID: "hanzo-app", secret: "s3cret"})
 			secret := enrolled(t, rows, "alice", "pw")
 			login := map[string]string{"organization": "hanzo", "username": "alice", "password": "pw", "type": "code", "clientId": "hanzo-app"}
 			resp, _ := do(t, app, jsonReq("POST", PathLogin, login))
@@ -64,7 +64,7 @@ func TestNothingLastingIsLeftAfterAReset(t *testing.T) {
 		},
 		"a provider link asked for by a signed-in person": func(t *testing.T) flight {
 			app, rows := newServer(t)
-			seedApp(t, rows, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+			seedApp(t, rows, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 			seedUser(t, rows, "alice", "alice@hanzo.ai", "pw")
 			m := newMockOIDC(t, fedGoogleCID)
 			linkable(t, rows, m)

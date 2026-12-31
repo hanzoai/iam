@@ -457,7 +457,7 @@ func SendAddressCode(ctx context.Context, db orm.DB, org, address, remote string
 // was the live one. A miss counts against the code like any guess; a code is good for its own
 // address and org, once.
 func ProveAddress(ctx context.Context, db orm.DB, org, address, code string) (bool, error) {
-	return otp.Prove(ctx, db, org, store.NormalizeEmail(address), code, time.Now())
+	return otp.Prove(ctx, db, otp.PurposeCode, org, store.NormalizeEmail(address), code, time.Now())
 }
 
 // DeliveryConfigured reports whether a verification code can actually reach a

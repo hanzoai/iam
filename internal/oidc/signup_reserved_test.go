@@ -27,6 +27,7 @@ type fullApp struct {
 	shared    bool
 	redirects []string
 	grants    []string // declared OAuth grants; a grant absent here is refused
+	platform  bool     // one the platform itself declares
 }
 
 func seedAppFull(t *testing.T, db orm.DB, a fullApp) {
@@ -46,6 +47,7 @@ func seedAppFull(t *testing.T, db orm.DB, a fullApp) {
 	app.ExpireInHours = 1
 	app.RedirectUris = a.redirects
 	app.GrantTypes = a.grants
+	app.Platform = a.platform
 	app.SetId("admin/" + a.clientID)
 	if err := app.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed app %s: %v", a.clientID, err)

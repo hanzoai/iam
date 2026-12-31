@@ -228,7 +228,7 @@ func TestAccounts_SwitchCarriesNoStandingAcross(t *testing.T) {
 	twoApps(t, db)
 	a := orm.New[schema.Application](db)
 	a.Owner, a.Name, a.ClientId, a.Organization, a.EnablePassword = "admin", "admin-portal", "admin-portal", "admin", true
-	a.Cert = "cert-portal"
+	a.Cert, a.Platform = "cert-portal", true
 	a.SetId("admin/admin-portal")
 	if err := a.CreateCtx(context.Background()); err != nil {
 		t.Fatal(err)
@@ -288,7 +288,7 @@ func TestLogout_HintSignsOutOneAccount(t *testing.T) {
 func TestLogout_VisitsEachSigninOriginOnce(t *testing.T) {
 	installFederationResolver(t, `{"hanzo.ai":"https://hanzo.ai"}`)
 	app, db, cookie := twoPeople(t)
-	seedApp(t, db, appOpts{clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
+	seedApp(t, db, appOpts{platform: true, clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
 
 	q := url.Values{"client_id": {"web"}, "post_logout_redirect_uri": {"https://web.example/bye"}, "state": {"s-1"}, "logout_hint": {"alice"}}
 	resp := logout(t, app, cookie, "", q.Encode())
@@ -356,7 +356,7 @@ func TestLogout_HintEndsEveryAccountItNames(t *testing.T) {
 	twoApps(t, db)
 	a := orm.New[schema.Application](db)
 	a.Owner, a.Name, a.ClientId, a.Organization, a.EnablePassword = "admin", "admin-portal", "admin-portal", "admin", true
-	a.Cert = "cert-portal"
+	a.Cert, a.Platform = "cert-portal", true
 	a.SetId("admin/admin-portal")
 	if err := a.CreateCtx(context.Background()); err != nil {
 		t.Fatal(err)
@@ -410,7 +410,7 @@ func TestLogout_OneSpellingPerOrigin(t *testing.T) {
 // happens to be current when the approval arrives.
 func TestDevice_ApprovesTheAccountThePageNamed(t *testing.T) {
 	app, db, cookie := twoPeople(t) // bob current
-	seedApp(t, db, appOpts{clientID: "cli", grants: deviceGrants})
+	seedApp(t, db, appOpts{platform: true, clientID: "cli", grants: deviceGrants})
 	_, dev := requestDevice(t, app, "cli", "openid")
 	req := fromPage(jsonReq("POST", PathLogin, map[string]string{"type": "device", "userCode": dev["user_code"].(string), "loginHint": subOf(t, app, cookie, "alice")}))
 	req.Header.Set("Cookie", cookie)

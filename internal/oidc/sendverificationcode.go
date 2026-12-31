@@ -34,10 +34,13 @@ import (
 // sendVerificationCode validates the request and asks otp to get a code to the
 // person. The request fields are read via fiber's FormValue — the escape hatch zip
 // exposes for form bodies (multipart or urlencoded) — since the typed JSON Bind does
-// not apply here. v1 also accepts countryCode/method/checkUser/captchaType; iam
-// ignores them (the captcha/forget/MFA flows those drive are not ported), and
-// CAPTCHA verification is likewise not enforced — iam models no captcha provider —
-// so the code is issued once the destination and application validate.
+// not apply here. v1 also accepts countryCode/method/checkUser/captchaType; iam ignores
+// them (the captcha/forget/MFA flows those drive are not ported), and CAPTCHA
+// verification is likewise not enforced — iam models no captcha provider — so the code
+// is issued once the destination and application validate.
+//
+// The code signs in to the application it was asked for through; one of the platform's
+// own applications' signs in to any.
 //
 // An email is the designed sign-in mail, a link beside the code and from the
 // application's org as its reader knows it (otp.IssueLink), when the request's
@@ -129,7 +132,7 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 			return httpx.Err(c, "unsupported verification type: "+typ)
 		}
 
-		if err := otp.IssueLink(ctx, db, org, dest, fc.IP(), user, nowFunc(), uri); err != nil {
+		if err := otp.IssueLink(ctx, db, CodePurpose(app), org, dest, fc.IP(), user, nowFunc(), uri); err != nil {
 			// Report the real outcome. Answering ok because the code was minted would be
 			// the same lie one layer down: the send is what the caller asked for.
 			if errors.Is(err, otp.ErrNoDelivery) || errors.Is(err, otp.ErrTooSoon) {

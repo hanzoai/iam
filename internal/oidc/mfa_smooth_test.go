@@ -231,7 +231,7 @@ func TestMfaChallengeEndpoint_Federation(t *testing.T) {
 func TestNonMandatoryPasskeyOfferedAsMfaAndCancelPreservesChallenge(t *testing.T) {
 	pin(t)
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "acme-web", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "acme-web", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	appRow, err := orm.Get[schema.Application](db, "admin/acme-web")
 	if err != nil {
 		t.Fatal(err)

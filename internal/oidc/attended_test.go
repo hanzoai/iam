@@ -27,6 +27,7 @@ func seedReservedApp(t *testing.T, db orm.DB, clientID, secret string, redirects
 	a.Cert = "cert-" + clientID
 	a.EnablePassword = true
 	a.EnableSigninSession = enableSession
+	a.Platform = true
 	a.ExpireInHours = 1
 	a.RefreshExpireInHours = 24
 	a.RedirectUris = redirects
@@ -146,9 +147,9 @@ func TestAttended_ReservedOrgAppRefusesSilentSession(t *testing.T) {
 // interaction_required (with session) or login_required (without session).
 func TestAttended_EnableSigninSessionFalseRefusesSilentSession(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "portal", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	seedApp(t, db, appOpts{clientID: "strict-app", redirectURIs: []string{secondRedirect}, noSession: true})
-	seedApp(t, db, appOpts{clientID: "sso-app", redirectURIs: []string{secondRedirect}, noSession: false})
+	seedApp(t, db, appOpts{platform: true, clientID: "portal", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "strict-app", redirectURIs: []string{secondRedirect}, noSession: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "sso-app", redirectURIs: []string{secondRedirect}, noSession: false})
 	seedRichUser(t, db)
 
 	cookie := signIn(t, app, "portal")

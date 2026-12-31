@@ -37,7 +37,7 @@ func addressServer(t *testing.T) (*zip.App, orm.DB, *schema.Application, *fakeSe
 	sent := &fakeSender{}
 	bindSender(t, sent)
 	app, db := newServer(t)
-	a := seedApp(t, db, appOpts{clientID: founding, secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true, codeSignin: true, orgChoice: "create"})
+	a := seedApp(t, db, appOpts{platform: true, clientID: founding, secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true, codeSignin: true, orgChoice: "create"})
 	seedOrg(t, db, "hanzo")
 	return app, db, a, sent
 }

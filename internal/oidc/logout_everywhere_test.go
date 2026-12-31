@@ -24,9 +24,9 @@ func TestLogout_EverywhereRetiresTheOrganizationsGrants(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, db := newServer(t)
-			seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
-			seedApp(t, db, appOpts{clientID: "sib", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
-			ext := seedApp(t, db, appOpts{clientID: "ext", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24, shared: true})
+			seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+			seedApp(t, db, appOpts{platform: true, clientID: "sib", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+			ext := seedApp(t, db, appOpts{platform: true, clientID: "ext", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24, shared: true})
 			ext.Organization = "acme"
 			if err := ext.UpdateCtx(tctx()); err != nil {
 				t.Fatalf("move ext to another organization: %v", err)
@@ -86,7 +86,7 @@ func TestLogout_SignoutAppsShareOneSignOut(t *testing.T) {
 			t.Setenv(envSignoutApps, "conf, sib")
 			app, db := newServer(t)
 			for _, client := range []string{"conf", "sib", "other"} {
-				seedApp(t, db, appOpts{clientID: client, secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+				seedApp(t, db, appOpts{platform: true, clientID: client, secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 			}
 			seedRichUser(t, db)
 

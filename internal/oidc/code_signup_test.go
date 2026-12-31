@@ -21,7 +21,7 @@ import (
 func codeSignupServer(t *testing.T, signup bool) (*zip.App, orm.DB, *fakeSender) {
 	t.Helper()
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: signup, codeSignin: true, orgChoice: "create"})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: signup, codeSignin: true, orgChoice: "create"})
 	seedOrg(t, db, "hanzo")
 	sent := &fakeSender{}
 	bindSender(t, sent)

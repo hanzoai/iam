@@ -72,7 +72,7 @@ func TestASignupRunsAgain(t *testing.T) {
 	}
 	for _, at := range []string{"verifications", "users", "organizations", "keys", "memberships", faultdb.Commit} {
 		t.Run("password, "+at, func(t *testing.T) {
-			rows := signupStore(t, fullApp{clientID: "portal", secret: "s3cret", org: "hanzo", orgChoice: "create", signup: true})
+			rows := signupStore(t, fullApp{platform: true, clientID: "portal", secret: "s3cret", org: "hanzo", orgChoice: "create", signup: true})
 			sent := &fakeSender{}
 			bindSender(t, sent)
 			app, db := faulty(rows)
@@ -97,7 +97,7 @@ func TestASignupRunsAgain(t *testing.T) {
 	}
 	for _, at := range []string{"verifications", "invitations", "users", faultdb.Commit} {
 		t.Run("invited, "+at, func(t *testing.T) {
-			rows := signupStore(t, fullApp{clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
+			rows := signupStore(t, fullApp{platform: true, clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
 			seedOrg(t, rows, "acme")
 			seedInvite(t, rows, schema.Invitation{Owner: "acme", Name: "team", Code: "acme-7f3k", Quota: 2, State: "Active"})
 			sent := &fakeSender{}
@@ -300,7 +300,7 @@ func TestABrokenTokenRowDoesNotStopARevocation(t *testing.T) {
 	}
 	t.Run("a replay", func(t *testing.T) {
 		app, db := newServer(t)
-		seedApp(t, db, appOpts{clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedApp(t, db, appOpts{platform: true, clientID: "pub", redirectURIs: []string{testRedirect}, refreshHours: 24})
 		seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
 		first := grantViaPKCE(t, app, "pub", "openid offline_access")["refresh_token"].(string)
 		refresh(t, app, "pub", first, nil)
@@ -321,7 +321,7 @@ func TestABrokenTokenRowDoesNotStopARevocation(t *testing.T) {
 	})
 	t.Run("a sign-out", func(t *testing.T) {
 		app, db := newServer(t)
-		seedApp(t, db, appOpts{clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedApp(t, db, appOpts{platform: true, clientID: "conf", redirectURIs: []string{testRedirect}, refreshHours: 24})
 		seedUser(t, db, "alice", "alice@hanzo.ai", "pw")
 		grantViaPKCE(t, app, "conf", "openid offline_access")
 		spoil(t, db, "bad", map[string]any{"user": "hanzo/alice", "application": "conf"})

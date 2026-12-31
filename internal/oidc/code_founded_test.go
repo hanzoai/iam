@@ -28,7 +28,7 @@ import (
 func foundedAccount(t *testing.T, addr, pw string) (*zip.App, orm.DB, *fakeSender) {
 	t.Helper()
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true, codeSignin: true, orgChoice: "create"})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-cloud", secret: "s3cret", redirectURIs: []string{testRedirect}, signup: true, codeSignin: true, orgChoice: "create"})
 	seedOrg(t, db, "hanzo")
 	if _, env := signupReq(t, app, map[string]string{
 		"application": "hanzo-cloud", "organization": "hanzo", "password": pw, "email": addr,

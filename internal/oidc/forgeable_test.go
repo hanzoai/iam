@@ -24,7 +24,7 @@ import (
 // and the attacker's terminal is signed in as the victim.
 func TestDevice_ApprovalIsMadeOnlyFromTheIssuersOwnPage(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	seedDeviceApp(t, db, "hanzo-app")
 	_, da := requestDevice(t, app, "hanzo-app", "openid profile")
@@ -92,7 +92,7 @@ func TestDevice_ApprovalIsMadeOnlyFromTheIssuersOwnPage(t *testing.T) {
 // approves a device.
 func TestDevice_ApprovalWithoutFetchMetadata(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	seedDeviceApp(t, db, "hanzo-app")
 	_, da := requestDevice(t, app, "hanzo-app", "openid profile")
@@ -112,7 +112,7 @@ func TestDevice_ApprovalWithoutFetchMetadata(t *testing.T) {
 // anything.
 func TestCookieWrites_AllAskTheSameRule(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -169,7 +169,7 @@ func TestCookieWrites_AllAskTheSameRule(t *testing.T) {
 // without a cookie riding along.
 func TestCookieWrites_ABearerNeedsNoFetchMetadata(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	access := accessTokenFor(t, app, "openid")
 	cookie := sessionCookieFor(t, app)
@@ -195,7 +195,7 @@ func TestCookieWrites_ABearerNeedsNoFetchMetadata(t *testing.T) {
 // frame, a script's fetch — ends nothing.
 func TestLogout_OnlyANavigationOrTheIssuersPageSignsOut(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := signIn(t, app, "conf")
 
@@ -228,7 +228,7 @@ func TestLogout_OnlyANavigationOrTheIssuersPageSignsOut(t *testing.T) {
 // and a browser with no Fetch Metadata cannot say which it is, so it is believed.
 func TestLogout_EverySignOutEndsTheSession(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 
 	end := func() *http.Request {
@@ -290,7 +290,7 @@ func TestLogout_EverySignOutEndsTheSession(t *testing.T) {
 // the session and returns to the registered address.
 func TestLogout_ACrossSiteFormComesBackAsANavigation(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := signIn(t, app, "conf")
 

@@ -45,7 +45,7 @@ func TestMandatory2FA_EmailOTPCannotBypass(t *testing.T) {
 	app := newApp(t, db)
 	f := &fakeSender{}
 	bindSender(t, f)
-	seedApp(t, db, appOpts{clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "hanzo-app", secret: "s3cret", codeSignin: true})
 
 	// 1. Enrolled TOTP user signing in via email OTP MUST still face NextMfa (app).
 	secret := enrolled(t, db, "alice", "pw")
@@ -104,7 +104,7 @@ func TestMandatory2FA_GooglePlusPhoneWorksAndEnforces2FA(t *testing.T) {
 	app, db := newServer(t)
 	f := &fakeSender{}
 	bindSender(t, f)
-	seedApp(t, db, appOpts{clientID: "webapp", secret: "s3cret", redirectURIs: []string{testRedirect}, codeSignin: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "webapp", secret: "s3cret", redirectURIs: []string{testRedirect}, codeSignin: true})
 	seedUser(t, db, "z", "alice@example.com", "pw")
 
 	u := userRow(t, db, "z")
@@ -440,7 +440,7 @@ func TestMandatory2FA_GoogleSocialOffersOnDemandEmailConfirmation(t *testing.T) 
 	app, db := newServer(t)
 	f := &fakeSender{}
 	bindSender(t, f)
-	seedApp(t, db, appOpts{clientID: "webapp", secret: "s3cret", redirectURIs: []string{testRedirect}, codeSignin: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "webapp", secret: "s3cret", redirectURIs: []string{testRedirect}, codeSignin: true})
 
 	// Enrolled TOTP user in mandatory-2FA org with verified email.
 	_ = enrolled(t, db, "antje", "pw")

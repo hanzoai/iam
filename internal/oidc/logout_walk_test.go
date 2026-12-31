@@ -56,7 +56,7 @@ func TestLogout_WalksEverySigninOriginFromAnyStart(t *testing.T) {
 	for _, start := range []string{"hanzo.ai", "hanzo.id", "hanzo.market"} {
 		t.Run(start, func(t *testing.T) {
 			app, db, cookie := twoPeople(t)
-			seedApp(t, db, appOpts{clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
+			seedApp(t, db, appOpts{platform: true, clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
 
 			q := url.Values{"client_id": {"web"}, "everywhere": {"true"}, "post_logout_redirect_uri": {"https://web.example/bye"}, "state": {"s-1"}}
 			hosts, last := walk(t, app, start, cookie, q.Encode())
@@ -85,7 +85,7 @@ func TestLogout_WalksEverySigninOriginFromAnyStart(t *testing.T) {
 func TestLogout_AliasHostEndsHereAndStartsNoWalk(t *testing.T) {
 	installFederationResolver(t, productionSignin)
 	app, db, cookie := twoPeople(t)
-	seedApp(t, db, appOpts{clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
+	seedApp(t, db, appOpts{platform: true, clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
 
 	hosts, last := walk(t, app, "api.hanzo.ai", cookie, url.Values{"client_id": {"web"}, "everywhere": {"true"}}.Encode())
 	if len(hosts) != 1 {
@@ -103,7 +103,7 @@ func TestLogout_AliasHostEndsHereAndStartsNoWalk(t *testing.T) {
 func TestLogout_WalkNeverFollowsAnUnregisteredAddress(t *testing.T) {
 	installFederationResolver(t, productionSignin)
 	app, db, cookie := twoPeople(t)
-	seedApp(t, db, appOpts{clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
+	seedApp(t, db, appOpts{platform: true, clientID: "web", redirectURIs: []string{"https://web.example/bye"}})
 
 	for _, evil := range []string{"https://evil.example/bye", "https://web.example/bye/../steal", "//evil.example", "https://web.example.evil.example/bye"} {
 		q := url.Values{"client_id": {"web"}, "everywhere": {"true"}, "post_logout_redirect_uri": {evil}}
@@ -123,7 +123,7 @@ func TestLogout_WalkFromSigninOriginReachesEverySignoutApp(t *testing.T) {
 	t.Setenv(envSignoutApps, "conf,sib")
 	app, db := newServer(t)
 	for _, client := range []string{"conf", "sib", "other"} {
-		seedApp(t, db, appOpts{clientID: client, secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+		seedApp(t, db, appOpts{platform: true, clientID: client, secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 	}
 	seedRichUser(t, db)
 
@@ -168,8 +168,8 @@ func TestLogout_WalkFromSigninOriginReachesEverySignoutApp(t *testing.T) {
 func TestLogout_UnregisteredAddressLandsOnTheRegisteredHomePage(t *testing.T) {
 	installFederationResolver(t, productionSignin)
 	app, db, cookie := twoPeople(t)
-	seedApp(t, db, appOpts{clientID: "home", homepage: "https://home.example", redirectURIs: []string{"https://home.example/auth/callback", "https://home.example/"}})
-	seedApp(t, db, appOpts{clientID: "nohome", homepage: "https://nohome.example", redirectURIs: []string{"https://nohome.example/auth/callback"}})
+	seedApp(t, db, appOpts{platform: true, clientID: "home", homepage: "https://home.example", redirectURIs: []string{"https://home.example/auth/callback", "https://home.example/"}})
+	seedApp(t, db, appOpts{platform: true, clientID: "nohome", homepage: "https://nohome.example", redirectURIs: []string{"https://nohome.example/auth/callback"}})
 
 	q := url.Values{"client_id": {"home"}, "everywhere": {"true"}, "post_logout_redirect_uri": {"https://home.example/login"}}
 	if _, last := walk(t, app, "hanzo.ai", cookie, q.Encode()); last.Header.Get("Location") != "https://home.example/" {

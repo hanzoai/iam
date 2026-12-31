@@ -23,9 +23,9 @@ import (
 // start answer 503 and Retry-After, and ask nothing more.
 func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 	good, store := newServer(t)
-	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
+	seedApp(t, store, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, refreshHours: 24})
 	seedUser(t, store, "alice", "alice@hanzo.ai", "pw")
-	seedApp(t, store, appOpts{clientID: "tv", grants: []string{deviceGrant}})
+	seedApp(t, store, appOpts{platform: true, clientID: "tv", grants: []string{deviceGrant}})
 	_, body := do(t, good, formReq("POST", PathToken, url.Values{"grant_type": {"password"}, "client_id": {"conf"}, "client_secret": {"s3cret"}, "username": {"alice"}, "password": {"pw"}, "scope": {"openid profile"}}))
 	access, _ := decode(t, body)["access_token"].(string)
 	signin := map[string]string{"type": "login", "application": "conf", "organization": "hanzo", "username": "alice", "password": "pw"}

@@ -18,7 +18,7 @@ import (
 // A live session mints the code — no credential, no login wall.
 func TestLogin_SessionMintsCodeForTheNextApp(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 
 	cookie := portalSession(t, app, "hanzo", "alice")
@@ -68,7 +68,7 @@ func TestLogin_NoSessionStillNeedsACredential(t *testing.T) {
 // password path applies still applies. An unregistered redirect_uri is refused.
 func TestLogin_SessionGrantKeepsTheRedirectBinding(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 	cookie := portalSession(t, app, "hanzo", "alice")
 
@@ -85,7 +85,7 @@ func TestLogin_SessionGrantKeepsTheRedirectBinding(t *testing.T) {
 func TestLogin_ForbiddenUserCannotSsoOnAnOldSession(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedFounder(t, db, "hanzo", "alice")
 	cookie := portalSession(t, app, "hanzo", "alice")
 
@@ -115,8 +115,8 @@ func TestLogin_ForbiddenUserCannotSsoOnAnOldSession(t *testing.T) {
 func TestLogin_MultiAccountCookiePicksSessionServingTheApp(t *testing.T) {
 	app, db := newServer(t)
 	ctx := context.Background()
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
-	console := seedApp(t, db, appOpts{clientID: "console", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	console := seedApp(t, db, appOpts{platform: true, clientID: "console", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	console.Organization = "admin"
 	if err := console.Update(); err != nil {
 		t.Fatalf("retarget console: %v", err)

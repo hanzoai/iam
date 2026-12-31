@@ -195,7 +195,7 @@ func TestSigninNotAnswered(t *testing.T) {
 func TestAParkedSignInEndsWithAReset(t *testing.T) {
 	db := openTestDB(t)
 	app := newApp(t, db)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	secret := enrolled(t, db, "alice", "old correct horse")
 	seedUser(t, db, "bob", "bob@hanzo.ai", "old correct horse")
 	bob, err := store.GetUserByName(context.Background(), db, "hanzo", "bob")

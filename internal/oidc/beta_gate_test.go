@@ -251,7 +251,7 @@ func TestBetaGate_MintFor(t *testing.T) {
 func TestBetaGate_PromptNoneDeniedForNonBeta(t *testing.T) {
 	app, db := newServer(t)
 	twoApps(t, db) // portal + hanzo/alice
-	seedApp(t, db, appOpts{clientID: "botnone", redirectURIs: []string{botRedirect}, shared: true})
+	seedApp(t, db, appOpts{platform: true, clientID: "botnone", redirectURIs: []string{botRedirect}, shared: true})
 	f := &fakeBetaGate{on: map[string]bool{}}
 	bindFake(t, f)
 	cookie := signIn(t, app, "portal")

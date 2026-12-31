@@ -189,7 +189,7 @@ func TestSignup_invitation_joinsTheInvitingOrg(t *testing.T) {
 // A username pinned on the invitation is the name a signup that states none gets.
 func TestSignup_invitation_givesThePinnedName(t *testing.T) {
 	app, db := newServer(t)
-	seedAppFull(t, db, fullApp{clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
+	seedAppFull(t, db, fullApp{platform: true, clientID: "portal", secret: "s3cret", org: "hanzo", shared: true, signup: true})
 	seedOrg(t, db, "acme")
 	seedInvite(t, db, schema.Invitation{Owner: "acme", Name: "carol", Code: "c-1", Quota: 1, Username: "carol", Email: "carol@acme.example", State: "Active"})
 	sent := &fakeSender{}

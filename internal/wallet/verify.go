@@ -395,7 +395,7 @@ func sameAccount(a, b *schema.User) bool {
 // stays counted (otp.Check), which a miss inside a transaction that then rolls back
 // would not.
 func checked(ctx context.Context, db orm.DB, in login, email string, now time.Time) error {
-	ok, err := otp.Check(ctx, db, in.App.Organization, email, in.Code, now)
+	ok, err := otp.Check(ctx, db, oidc.CodePurpose(in.App), in.App.Organization, email, in.Code, now)
 	if err != nil {
 		return err
 	}
@@ -407,7 +407,7 @@ func checked(ctx context.Context, db orm.DB, in login, email string, now time.Ti
 
 // prove spends the code IAM sent to email: whoever holds it holds the address.
 func prove(ctx context.Context, db orm.DB, in login, email string, now time.Time) error {
-	ok, err := otp.Prove(ctx, db, in.App.Organization, email, in.Code, now)
+	ok, err := otp.Prove(ctx, db, oidc.CodePurpose(in.App), in.App.Organization, email, in.Code, now)
 	if err != nil {
 		return err
 	}

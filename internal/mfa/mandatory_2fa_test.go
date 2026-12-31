@@ -69,7 +69,7 @@ func seedOrgApp(t *testing.T, db orm.DB, org, clientID string) {
 	a.Organization = org
 	a.ClientId = clientID
 	a.ClientSecret = "secret-" + clientID
-	a.EnablePassword = true
+	a.EnablePassword, a.Platform = true, true
 	a.Cert = signingKid
 	a.RedirectUris = []string{"https://app.hanzo.ai/cb"}
 	a.SetId("admin/" + clientID)

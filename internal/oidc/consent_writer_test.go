@@ -87,7 +87,7 @@ func consentOnRow(t *testing.T, db orm.DB) schema.Consent {
 // which is exactly what consent may not be.
 func TestConsentPutLeavesAnUnaskedQuestionAlone(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 
@@ -170,7 +170,7 @@ func TestConsentPutLeavesAnUnaskedQuestionAlone(t *testing.T) {
 // identifies our own ingress.
 func TestConsentChangeIsAudited(t *testing.T) {
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	cookie := sessionCookieFor(t, app)
 

@@ -25,7 +25,7 @@ func (readOnly) SQLState() string { return "25006" }
 // repeats what the database said.
 func TestAWriteNotConfirmed(t *testing.T) {
 	_, store := newServer(t)
-	seedApp(t, store, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, grants: []string{"password", "client_credentials", "authorization_code"}})
+	seedApp(t, store, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}, grants: []string{"password", "client_credentials", "authorization_code"}})
 	seedUser(t, store, "alice", "alice@hanzo.ai", "pw")
 	seedApp(t, store, appOpts{clientID: "tv", grants: []string{deviceGrant}})
 	db := &faultdb.DB{DB: store}

@@ -23,7 +23,7 @@ const (
 func nativeServer(t *testing.T) (*zip.App, string) {
 	t.Helper()
 	app, db, cookie := twoPeople(t)
-	seedApp(t, db, appOpts{clientID: "cli", redirectURIs: []string{nativeRegistered}})
+	seedApp(t, db, appOpts{platform: true, clientID: "cli", redirectURIs: []string{nativeRegistered}})
 	return app, cookie
 }
 

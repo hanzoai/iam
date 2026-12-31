@@ -234,12 +234,12 @@ func TestLogin_PasswordGrantAndResetStayOffTheRoster(t *testing.T) {
 	sent := &fakeSender{}
 	bindSender(t, sent)
 	app, db := newServer(t)
-	a := seedApp(t, db, appOpts{clientID: "client-patrol", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
+	a := seedApp(t, db, appOpts{platform: true, clientID: "client-patrol", secret: "s3cret", redirectURIs: []string{testRedirect}, shared: true})
 	a.Organization = "client"
 	if err := a.UpdateCtx(tctx()); err != nil {
 		t.Fatal(err)
 	}
-	home := seedApp(t, db, appOpts{clientID: "agency-app", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	home := seedApp(t, db, appOpts{platform: true, clientID: "agency-app", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	home.Organization = "agency"
 	if err := home.UpdateCtx(tctx()); err != nil {
 		t.Fatal(err)

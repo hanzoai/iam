@@ -329,7 +329,7 @@ func signupHandler(db orm.DB) zip.Handler {
 		var wrong bool
 		if err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 			created, wrong = nil, false
-			ok, err := otp.Prove(ctx, tx, app.Organization, email, f.Code, nowFunc())
+			ok, err := otp.Prove(ctx, tx, CodePurpose(app), app.Organization, email, f.Code, nowFunc())
 			if err != nil || !ok {
 				wrong = err == nil
 				return err

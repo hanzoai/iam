@@ -80,7 +80,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	now := nowFunc()
 
 	if !f.Create {
-		ok, err := otp.Check(ctx, db, app.Organization, f.Username, f.Code, now)
+		ok, err := otp.Check(ctx, db, CodePurpose(app), app.Organization, f.Username, f.Code, now)
 		if err != nil {
 			return httpx.Refuse(c, err)
 		}
@@ -110,7 +110,7 @@ func codeSignup(c *zip.Ctx, db orm.DB, f loginForm) error {
 	var wrong bool
 	err = db.RunInTransaction(ctx, func(tx orm.DB) error {
 		created, wrong = nil, false
-		ok, err := otp.Prove(ctx, tx, app.Organization, f.Username, f.Code, now)
+		ok, err := otp.Prove(ctx, tx, CodePurpose(app), app.Organization, f.Username, f.Code, now)
 		if err != nil || !ok {
 			wrong = err == nil
 			return err

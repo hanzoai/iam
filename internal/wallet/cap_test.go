@@ -58,7 +58,7 @@ func create(db orm.DB, in login, c Cap, ip string, n int, now time.Time) (signin
 	in.Client = netip.MustParseAddr(ip)
 	// Each wallet registers its own address, proven by a code IAM sent to it.
 	in.Email = fmt.Sprintf("wallet%d-%d@example.com", n, atomic.AddInt64(&createSeq, 1))
-	code, err := deliverTo(db, in.App.Organization, in.Email, now)
+	code, err := deliverTo(db, in.App, in.Email, now)
 	if err != nil {
 		return signin{}, err
 	}

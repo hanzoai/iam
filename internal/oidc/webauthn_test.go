@@ -245,7 +245,7 @@ func passkeyServer(t *testing.T) (*zip.App, orm.DB, string) {
 	t.Helper()
 	pin(t)
 	app, db := newServer(t)
-	seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
+	seedApp(t, db, appOpts{platform: true, clientID: "conf", secret: "s3cret", redirectURIs: []string{testRedirect}})
 	seedRichUser(t, db)
 	return app, db, sessionCookieFor(t, app)
 }
