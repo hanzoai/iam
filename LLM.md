@@ -1505,7 +1505,7 @@ the same request resolves through `GetUserByPhone`, which normalizes first, so
 "+1 415 555 0134" at send and "+14155550134" at login found the right user and then
 answered "the code is incorrect or has expired".
 
-## An emailed code carries a sign-in link when the page's origin is registered
+## An emailed code carries a sign-in link when the page is the platform's
 
 `POST /v1/iam/verification-codes` type=email reads the request's `Origin` and
 `landing` (sendverificationcode.go) picks the first of the application's
@@ -1517,7 +1517,10 @@ expiry from `TTL`. `Message.HTML` carries the page and `Message.Body` the same
 words as plain text, sent as its multipart alternative (cloud's notify:
 `client.Send.Text`, hanzoai/notify `Alternative`). No Origin, no match, SMS,
 and every other `Issue` caller send the plain `message`, unchanged and with no
-HTML. Only a registered URI can be named, so a forged Origin picks among the
+HTML. The link hands the code to the page it opens, and the code signs its reader
+in anywhere, so it is sent for the platform's own applications alone
+(`schema.Application.Platform`); from any other page the mail has the code and no
+link. Only a registered URI can be named, so a forged Origin picks among the
 app's own callbacks; Host, Referer and X-Forwarded-* are never read. hanzo.ai
 needs `https://hanzo.ai/auth/callback` registered on its app for the link to
 appear (it is, on hanzo-app).

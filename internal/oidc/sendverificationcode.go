@@ -92,7 +92,12 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 			if err := schema.ValidateEmail(dest); err != nil {
 				return httpx.Err(c, err.Error())
 			}
-			uri = Landing(app, c.Header("Origin"))
+			// The link hands the code to the page it opens, and the code signs its
+			// reader in anywhere. Only a page of the platform's own is given it; from
+			// any other the mail has the code alone, for the reader to type.
+			if app.Platform {
+				uri = Landing(app, c.Header("Origin"))
+			}
 			// Match sign-in and /v1/iam/auth/identifier (including shared-app org
 			// members), so a code is never filed unbound when codeLogin resolves a user.
 			if user, err = resolveLoginUser(ctx, db, org.Name, dest, app.IsShared && app.ServesAnyOrg()); err != nil {
@@ -143,8 +148,9 @@ func sendVerificationCode(db orm.DB) zip.Handler {
 // Origin, a malformed one, or one no registered URI is at answers "".
 //
 // It is the one rule for "is this page one of the application's own": an emailed
-// sign-in link opens the URI it returns, and a wallet challenge names the page's
-// site only when it returns one (internal/wallet site).
+// sign-in link opens the URI it returns, for one of the platform's own applications,
+// and a wallet challenge names the page's site only when it returns one
+// (internal/wallet site).
 //
 // Only a registered URI is ever returned, so a forged Origin can at most choose
 // among the application's own callbacks. A client that registered itself has none

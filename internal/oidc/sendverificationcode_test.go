@@ -380,7 +380,7 @@ func TestSendVerificationCode_Link(t *testing.T) {
 			app, db := newServer(t)
 			seedApp(t, db, appOpts{clientID: "conf", secret: "s3cret", redirectURIs: []string{
 				"hanzo://oauth/hanzo", "https://hanzo.ai/auth/callback#old",
-			}})
+			}, platform: true})
 			seedBrand(t, db)
 			seedRichUser(t, db)
 			seedPhoneUser(t, db, "carol", "+14155550134")

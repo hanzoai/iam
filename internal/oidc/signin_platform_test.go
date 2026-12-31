@@ -261,3 +261,43 @@ func TestSignIn_EveryFirstPartyFlowStillWorks(t *testing.T) {
 		t.Errorf("a second application while signed in: %d %v", resp.StatusCode, tok["error_description"])
 	}
 }
+
+// A sign-in mail carries the code that signs its reader in, and its link hands that code
+// to the page it opens. That page is the platform's, or there is no link: an
+// organization's page would hold what signs its reader in anywhere.
+func TestSigninMail_OpensThePlatformsPagesOnly(t *testing.T) {
+	app, db, _ := acmePortal(t)
+	seedApp(t, db, appOpts{clientID: "console", redirectURIs: []string{testRedirect}, platform: true, codeSignin: true})
+	portal, err := orm.Get[schema.Application](db, "acme/acme-portal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	portal.EnableCodeSignin = true
+	if err := portal.UpdateCtx(tctx()); err != nil {
+		t.Fatal(err)
+	}
+	seedOrg(t, db, "hanzo")
+	seedUserInOrg(t, db, "hanzo", "bob", "bob@hanzo.example", "pw")
+	sent := &fakeSender{}
+	bindSender(t, sent)
+	for _, c := range []struct {
+		application, origin, dest string
+		link                      bool
+	}{
+		{"acme/acme-portal", "https://portal.acme.example", "alice@acme.example", false},
+		{"admin/console", "https://app.example", "bob@hanzo.example", true},
+	} {
+		req := multipartReq(PathVerificationCodes, map[string]string{"dest": c.dest, "type": "email", "applicationId": c.application})
+		req.Header.Set("Origin", c.origin)
+		if resp, body := do(t, app, req); resp.StatusCode != 200 || decode(t, body)["status"] != "ok" {
+			t.Fatalf("%s: %d %s", c.application, resp.StatusCode, body)
+		}
+		m := sent.sent[len(sent.sent)-1]
+		if got := strings.Contains(m.Body+m.HTML, "#code="); got != c.link {
+			t.Errorf("%s: mailed a link that carries the code: %v, want %v", c.application, got, c.link)
+		}
+		if sent.newest(t) == "" {
+			t.Errorf("%s: the mail has no code", c.application)
+		}
+	}
+}
