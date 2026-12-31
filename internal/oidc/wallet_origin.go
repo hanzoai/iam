@@ -48,20 +48,6 @@ func WalletOrigin(host string, app *schema.Application, origin string) (domain, 
 	return h, scheme + "://" + h + "/login"
 }
 
-// PlatformPage reports whether the page a wallet signed for (WalletOrigin, from the same
-// host, app and origin) is the platform's: the issuer's own, one of its sign-in
-// origins', or one of the platform's own applications'. A signature for any other page
-// signs its holder in to that application, and a session at the issuer is more.
-func PlatformPage(host string, app *schema.Application, origin string) bool {
-	if app != nil && app.Platform {
-		return true
-	}
-	h := strings.TrimSpace(host)
-	domain, _ := WalletOrigin(h, app, origin)
-	o, ok := parseExactOrigin(origin)
-	return domain == h || ok && (signinOriginForHost(h, o, origin) || devHostRelativeEnabled() && devLoopbackOrigin(o))
-}
-
 // SessionServesApp reports whether user (resolved from a verified same-site
 // session or bearer) may attach a wallet through app.
 func SessionServesApp(ctx context.Context, db orm.DB, app *schema.Application, user *schema.User) bool {

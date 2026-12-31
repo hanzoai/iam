@@ -125,6 +125,8 @@ type opts struct {
 	// redirects is the application's RedirectUris, whose origins are the pages
 	// a challenge may name (site).
 	redirects []string
+	// foreign is an application that is not the platform's.
+	foreign bool
 }
 
 // seed creates the organization and application a wallet login routes through.
@@ -155,6 +157,7 @@ func seed(t *testing.T, db orm.DB, o opts) *schema.Application {
 	a.OrgChoiceMode = o.orgChoice
 	a.IsShared = o.shared
 	a.RedirectUris = o.redirects
+	a.Platform = !o.foreign
 	a.SetId("admin/" + o.name)
 	if err := a.CreateCtx(tctx()); err != nil {
 		t.Fatalf("seed app: %v", err)

@@ -69,13 +69,13 @@ func errorCode(err error) string {
 	switch {
 	case errors.Is(err, errEmailRequired), errors.Is(err, oidc.ErrEmailRequired):
 		return oidc.CodeEmailRequired
-	case errors.Is(err, errChallenge):
+	case errors.Is(err, errChallenge), errors.Is(err, errAsked):
 		return CodeChallengeInvalid
 	case errors.Is(err, errDomain):
 		return CodeDomainMismatch
 	case errors.Is(err, errChain):
 		return CodeChainMismatch
-	case errors.Is(err, errMessage):
+	case errors.Is(err, errMessage), errors.Is(err, errStatement):
 		return CodeMalformedMessage
 	case errors.Is(err, errLinked):
 		return CodeWalletLinked

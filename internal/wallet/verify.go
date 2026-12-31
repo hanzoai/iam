@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,40 @@ const ttl = 5 * time.Minute
 // part of the SIGNED message, so changing it changes what wallets display.
 const statement = "Sign in to Hanzo. This request will not trigger a blockchain transaction or cost any gas."
 
+// asks is what a challenge records of the application that asked for it.
+func asks(app *schema.Application) string {
+	if app == nil {
+		return ""
+	}
+	return app.ClientId
+}
+
+// says is the statement a challenge asked for by app has the wallet show and sign. For
+// one of the platform's applications, or none, it is [statement]. For any other it says
+// where the signature signs in: the origin the application registered, never a name it
+// gave itself, and the organization IAM knows it by. A wallet compares the message's
+// domain with the page itself; this is what the person reads when both are IAM's.
+func says(app *schema.Application) string {
+	if !oidc.Foreign(app) {
+		return statement
+	}
+	return fmt.Sprintf("Sign in to %s, an application of %q, and nowhere else. This request will not trigger a blockchain transaction or cost any gas.",
+		home(app), app.Organization)
+}
+
+// home is the first web origin app registers, https before http, or its client id when it
+// registers none.
+func home(app *schema.Application) string {
+	for _, scheme := range []string{"https", "http"} {
+		for _, raw := range app.RedirectUris {
+			if u, err := url.Parse(raw); err == nil && u.Scheme == scheme && u.Host != "" {
+				return scheme + "://" + u.Host
+			}
+		}
+	}
+	return fmt.Sprintf("%q", app.ClientId)
+}
+
 // Policy failures. Each is a closed, non-probing message: none reveals whether
 // an account exists, only what this caller may do.
 var (
@@ -48,6 +83,8 @@ var (
 	errMessage   = errors.New("web3: malformed login message")
 	errDomain    = errors.New("web3: domain mismatch")
 	errChain     = errors.New("web3: chain mismatch for this nonce")
+	errAsked     = errors.New("web3: the challenge was asked for by another application")
+	errStatement = errors.New("web3: the signed statement is not the one the challenge gave")
 
 	// errEmailRequired is the refusal a wallet owes an address: every account holds
 	// one a code proved, and a wallet is no exception. The request that proves the
@@ -133,8 +170,9 @@ func supported(chain wc.Chain) bool {
 //     request body, or a forged body could desync the nonce from the signature.
 //  2. BURN the nonce atomically, BEFORE any crypto, so a captured proof can
 //     never be replayed even when verification would succeed.
-//  3. Re-check the burned row's domain and chain: the nonce is pinned to the
-//     site it was minted for (site) and the chain it was minted for.
+//  3. Re-check the burned row: the nonce is pinned to the application that asked
+//     for it, the site it was minted for (site) and the chain it was minted for,
+//     and the message says what the challenge had it say (says).
 //  4. VerifyProof — address binding, domain, nonce, time window, and the
 //     per-chain cryptographic check, all in the shared SDK.
 //  5. Resolve (chain, VERIFIED address) -> wallet -> user. Identity is the
@@ -160,7 +198,19 @@ func verify(ctx context.Context, db orm.DB, in login, now time.Time) (signin, er
 		return signin{}, err
 	}
 
-	// 3. The challenge pins the site and the chain.
+	// 3. The challenge pins the application, the site and the chain. One asked for
+	// through somebody's application signs in there: it may name IAM's own site, and
+	// would otherwise pass for one that IAM's own page asked for.
+	if ch.Application != asks(in.App) && (ch.Application != "" || oidc.Foreign(in.App)) {
+		return signin{}, errAsked
+	}
+	// What the person read is part of what they signed. A caller that writes its own
+	// message for one of the platform's may leave the line out, and never change it.
+	switch said := parsed.Statement; {
+	case said == nil && !oidc.Foreign(in.App):
+	case said == nil || *said != says(in.App):
+		return signin{}, errStatement
+	}
 	if ch.Domain != in.Domain && ch.Domain != in.Host {
 		return signin{}, errDomain
 	}

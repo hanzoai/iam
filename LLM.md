@@ -1680,12 +1680,14 @@ Identity is the address the VERIFIER recovered, canonicalized (EVM lowercased;
 base58/bech32/SS58 trimmed only, because they are case-sensitive), never the one
 the client claimed.
 
-**Whose page signed.** A signature for the platform's page (`oidc.PlatformPage`: the
-issuer's own, a sign-in origin of its, or one of a Platform application's) opens a
-session at IAM, as any sign-in does. One for another application's page signs its
-holder in to that application: a code and no session, because that page passes the
-signature on and would hold the session. An account that still owes a second factor or
-a new password is sent to IAM's page to give it (`oidc.Owes`).
+**The application that asked.** The challenge row carries it (`Challenge.Application`), and the
+signature signs in to that application and no other: a server that has a challenge minted without a
+page gets one naming IAM's own site, which would otherwise pass for one IAM's page asked for. The
+statement the wallet shows says it too (`says`): for an application that is not the platform's, the
+web origin it registered and its organization, never a display name. It is checked as signed; a caller
+that names no application, or one of the platform's, may leave the line out and never change it. A
+challenge asked for without a `clientId` is good for a Platform application only. What is left to the
+wallet's own domain warning is a server that asks in the name of one of the platform's applications.
 
 **What opens a session at the issuer.** A session there is the person everywhere:
 
@@ -1693,7 +1695,7 @@ a new password is sent to IAM's page to give it (`oidc.Owes`).
 |---|---|
 | `/login` (`oidc.grant`: password, emailed code, passkey, sign-up, and what a parked sign-in still owed) | the person's credential, shown to IAM's own page (no application named) or through a Platform application |
 | the return from Google, GitHub, Apple (`federationMint`) | the provider's answer, in the browser that began (`__Host-hanzo_fed`): it lands on IAM's own address, so the cookie is the person's whichever application asked |
-| a wallet (`internal/wallet` `check`) | a signature for the platform's page |
+| a wallet (`internal/wallet` `check`) | a signature through a Platform application |
 | `/signin` | a Platform application's code, on its full proof (`codeProof`) |
 | `/accounts` (`sessions.Switch`), onboarding (`sessions.Rekey`) | a session the browser already holds; nothing new is opened |
 
@@ -1712,7 +1714,7 @@ what the person types and holds IAM's answer. So:
 - A one-time code asked for through it signs in there alone (`CodePurpose`, `otp.PurposeApp`): not at
   the platform, not at a sibling, and it sets no password. A sign-in held for a second factor finishes
   through it, on codes of the same kind (`LoginChallenge.Purpose`), and remembers no browser.
-- A code asked for through it does not lead to the step that sets the account up, a first factor
+- A code or a signature through it does not lead to the step that sets the account up, a first factor
   or a new password in place of a temporary one (`OwesSetup`).
 
 A password, or an authenticator's digits, typed on somebody's page is beyond any check here: whoever

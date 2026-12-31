@@ -33,6 +33,10 @@ type Challenge struct {
 	Chain   string `json:"chain"`
 	Address string `json:"address"`
 
+	// Application is the client id of the application that asked, "" for a caller that
+	// named none. Its signature signs in to that application alone.
+	Application string `json:"application,omitempty"`
+
 	Domain      string `json:"domain"`
 	CreatedTime string `json:"createdTime"`
 	ExpireTime  string `json:"expireTime"` // RFC3339

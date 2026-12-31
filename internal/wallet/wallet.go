@@ -87,9 +87,10 @@ type challenge struct {
 // nonce starts a wallet sign-in: it returns a one-time challenge for the wallet
 // to sign. The challenge is good once and is tied to the site that asked for it,
 // so a signature collected elsewhere cannot be replayed here. Pass your
-// application's clientId and, from a page at one of its registered redirect
-// origins, the challenge names that page's site, which is what the wallet shows
-// the person.
+// application's clientId, which the signature then signs in to and no other. From a
+// page at one of its registered redirect origins the challenge names that page's
+// site, which is what the wallet shows the person. Have the wallet sign the
+// `statement` as it is: a changed one is refused.
 func nonce(db orm.DB) zip.Handler {
 	return func(c *zip.Ctx) error {
 		chain := wc.Chain(trim(c.Query("chain")))
@@ -121,6 +122,7 @@ func nonce(db orm.DB) zip.Handler {
 			Name:        n,
 			Chain:       string(chain),
 			Address:     canonical(chain, address),
+			Application: asks(app),
 			Domain:      domain,
 			CreatedTime: stamp(now),
 			ExpireTime:  stamp(expire),
@@ -130,7 +132,7 @@ func nonce(db orm.DB) zip.Handler {
 		return httpx.Ok(c, challenge{
 			Domain:         domain,
 			URI:            uri,
-			Statement:      statement,
+			Statement:      says(app),
 			Nonce:          n,
 			IssuedAt:       stamp(now),
 			ExpirationTime: stamp(expire),
@@ -235,6 +237,9 @@ func check(db orm.DB, limit Cap) zip.Handler {
 		if app.Dynamic() {
 			return httpx.ErrCode(c, "web3: this client signs in with a password or a provider", CodeInvalidRequest)
 		}
+		if oidc.Foreign(app) && f.Type != "code" {
+			return httpx.ErrCode(c, "web3: "+oidc.OnlyCode, CodeInvalidRequest)
+		}
 		org, err := store.GetOrganizationByName(ctx, db, app.Organization)
 		if err != nil {
 			return verifyFail(c, err)
@@ -300,18 +305,18 @@ func check(db orm.DB, limit Cap) zip.Handler {
 				return verifyFail(c, err)
 			}
 		}
-		// A signature given to an organization's own page signs its holder in to that
-		// organization's application, and opens no session at IAM: the page passed the
-		// signature on, and would be the one holding the session. What is still owed is
-		// given at IAM's page and not to that one.
-		ours := oidc.PlatformPage(trim(c.Host()), app, c.Header("Origin"))
+		// A signature given through an application that is not the platform's signs its
+		// holder in to that application and no further, as a password or a code does
+		// (oidc/through.go): whoever passed the signature on holds the answer.
+		ours := !oidc.Foreign(app)
 		if !ours {
-			owes, err := oidc.Owes(ctx, db, user, userOrg)
+			oidc.Through(c, app)
+			owes, err := oidc.OwesSetup(ctx, db, user, userOrg)
 			if err != nil {
 				return verifyFail(c, err)
 			}
 			if owes {
-				return httpx.ErrCode(c, "this account finishes signing in on the sign-in page", oidc.CodeLoginRequired)
+				return httpx.ErrCode(c, oidc.ErrSetup, oidc.CodeLoginRequired)
 			}
 		}
 		gated, err := oidc.Gate(c, db, user, userOrg, "")
