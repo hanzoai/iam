@@ -35,6 +35,7 @@ import (
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/internal/cred"
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -681,6 +682,11 @@ func spend(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, code 
 // that cert. Without a signing key there is no digest, so no code is issued and
 // none is accepted.
 func digestKey(ctx context.Context, db orm.DB) ([]byte, error) {
+	if key, err := keyring.DerivePlatformKey(ctx, "iam.otp.code.v1"); err == nil {
+		return key, nil
+	} else if !errors.Is(err, keyring.ErrNoKey) {
+		return nil, err
+	}
 	cert, err := store.PlatformSigningCert(ctx, db)
 	if err != nil {
 		return nil, err

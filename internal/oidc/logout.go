@@ -21,6 +21,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -606,6 +607,11 @@ func nextSignout(c *zip.Ctx, db orm.DB) (string, bool) {
 // session cookie's key, so every replica and every origin of one deployment reads
 // the same seal and nothing new is provisioned.
 func chainKey(ctx context.Context, db orm.DB) ([]byte, error) {
+	if key, err := keyring.DerivePlatformKey(ctx, "iam.session.cookie.v1"); err == nil {
+		return key, nil
+	} else if !errors.Is(err, keyring.ErrNoKey) {
+		return nil, err
+	}
 	cert, err := store.PlatformSigningCert(ctx, db)
 	if err != nil || cert == nil {
 		return nil, errors.New("no platform signing cert to seal a sign-out")

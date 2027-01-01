@@ -5,6 +5,8 @@ package oidc
 
 import (
 	"crypto"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -15,9 +17,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
+	"lux.network/crypto/pq/mldsa/mldsa65"
 
 	policy "hanzo.ai/authz"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 )
 
@@ -286,6 +290,107 @@ func NewSignerFromCert(cert *schema.Cert, app *schema.Application, issuer string
 		return nil, err
 	}
 	return &Signer{method: method, key: key, kid: cert.Name, alg: alg, issuer: issuer}, nil
+}
+
+// NewSignerFromKey builds a Signer directly from an injected keyring.SigningKey
+// (e.g. a KMS-backed crypto.Signer), without reading SQL schema.Cert rows or
+// $IAM_SIGNING_KEYS files. Enforces the active CryptoPolicy: ML-DSA-65 is the
+// canonical default; legacy RSA requires CryptoPolicy.AllowLegacyClassicalCrypto.
+func NewSignerFromKey(sk *keyring.SigningKey, app *schema.Application, issuer string) (*Signer, error) {
+	if sk == nil || sk.Signer == nil {
+		return nil, errors.New("jwt: nil signing key")
+	}
+	if sk.Kid == "" {
+		return nil, errors.New("jwt: signing key has no kid")
+	}
+	declared := schema.NormalizeCryptoAlgorithm(sk.Alg)
+	switch pub := sk.Signer.Public().(type) {
+	case *mldsa.PublicKey:
+		if pub == nil || pub.Parameters() != mldsa.MLDSA65() {
+			return nil, errors.New("jwt: unsupported ML-DSA parameter set")
+		}
+		if declared != "" && declared != algMLDSA65 {
+			return nil, fmt.Errorf("jwt: signing key %q alg %q does not match MLDSA65 key", sk.Kid, sk.Alg)
+		}
+		return &Signer{method: SigningMethodMLDSA65, key: sk.Signer, kid: sk.Kid, alg: algMLDSA65, issuer: issuer}, nil
+	case *mldsa65.PublicKey:
+		if pub == nil {
+			return nil, errors.New("jwt: nil ML-DSA-65 public key")
+		}
+		if declared != "" && declared != algMLDSA65 {
+			return nil, fmt.Errorf("jwt: signing key %q alg %q does not match MLDSA65 key", sk.Kid, sk.Alg)
+		}
+		return &Signer{method: SigningMethodMLDSA65, key: sk.Signer, kid: sk.Kid, alg: algMLDSA65, issuer: issuer}, nil
+	case *rsa.PublicKey:
+		if pub == nil {
+			return nil, errors.New("jwt: nil RSA public key")
+		}
+		if !LegacyClassicalCryptoAllowed() {
+			return nil, fmt.Errorf("%w: signing key %q uses classical RSA; enable CryptoPolicy.AllowLegacyClassicalCrypto", ErrLegacyClassicalDisabled, sk.Kid)
+		}
+		alg := declared
+		if p := schema.NormalizeCryptoAlgorithm(pinnedMethod(app)); p == "RS256" || p == "RS512" {
+			alg = p
+		}
+		if alg == "" {
+			alg = "RS256"
+		}
+		var method jwt.SigningMethod
+		switch alg {
+		case "RS256":
+			if _, raw := sk.Signer.(*rsa.PrivateKey); raw {
+				method = jwt.SigningMethodRS256
+			} else {
+				method = signingMethodRS256Signer
+			}
+		case "RS512":
+			if _, raw := sk.Signer.(*rsa.PrivateKey); raw {
+				method = jwt.SigningMethodRS512
+			} else {
+				method = signingMethodRS512Signer
+			}
+		default:
+			return nil, fmt.Errorf("jwt: unsupported RSA algorithm %q for key %q", sk.Alg, sk.Kid)
+		}
+		return &Signer{method: method, key: sk.Signer, kid: sk.Kid, alg: alg, issuer: issuer}, nil
+	default:
+		return nil, errors.New("jwt: unsupported signing key type")
+	}
+}
+
+// rsaSignerMethod adapts an opaque RSA crypto.Signer (such as a KMS/HSM signer
+// that never exposes *rsa.PrivateKey) to jwt.SigningMethod for legacy RS256/RS512.
+type rsaSignerMethod struct {
+	alg    string
+	hash   crypto.Hash
+	verify jwt.SigningMethod
+}
+
+var (
+	signingMethodRS256Signer jwt.SigningMethod = rsaSignerMethod{alg: "RS256", hash: crypto.SHA256, verify: jwt.SigningMethodRS256}
+	signingMethodRS512Signer jwt.SigningMethod = rsaSignerMethod{alg: "RS512", hash: crypto.SHA512, verify: jwt.SigningMethodRS512}
+)
+
+func (m rsaSignerMethod) Alg() string { return m.alg }
+
+func (m rsaSignerMethod) Verify(signingString string, sig []byte, key any) error {
+	return m.verify.Verify(signingString, sig, key)
+}
+
+func (m rsaSignerMethod) Sign(signingString string, key any) ([]byte, error) {
+	sk, ok := key.(crypto.Signer)
+	if !ok || sk == nil {
+		return nil, jwt.ErrInvalidKeyType
+	}
+	if _, ok := sk.Public().(*rsa.PublicKey); !ok {
+		return nil, jwt.ErrInvalidKeyType
+	}
+	if !m.hash.Available() {
+		return nil, jwt.ErrHashUnavailable
+	}
+	h := m.hash.New()
+	h.Write([]byte(signingString))
+	return sk.Sign(rand.Reader, h.Sum(nil), m.hash)
 }
 
 // NewMLDSASigner builds a post-quantum MLDSA65 Signer directly from an
@@ -639,6 +744,11 @@ func (s *Signer) signTyped(claims jwt.Claims, typ string) (string, error) {
 func (s *Signer) PublicKey() *rsa.PublicKey {
 	if k, ok := s.key.(*rsa.PrivateKey); ok {
 		return &k.PublicKey
+	}
+	if sk, ok := s.key.(crypto.Signer); ok && sk != nil {
+		if rk, ok := sk.Public().(*rsa.PublicKey); ok {
+			return rk
+		}
 	}
 	return nil
 }

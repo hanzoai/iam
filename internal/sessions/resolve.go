@@ -15,6 +15,7 @@ import (
 	ormdb "hanzo.ai/orm/db"
 	"zap-proto.io/fiber/v3"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -32,18 +33,34 @@ const sep = "~"
 // cookie's name and value. A write that would pass it drops the oldest sessions.
 const maxValue = 4000
 
-// keyFor derives the cookie MAC key from the platform signing cert: stable per
-// deployment, secret, no new secret to provision. Fails only when no signing
-// cert is seeded (a misconfigured deployment).
-func keyFor(ctx context.Context, db orm.DB) ([]byte, error) {
+// lookupKey resolves the session cookie MAC key from the installed KeyProvider
+// when present, else from the standalone platform signing cert. Returns
+// (nil, nil) when no key is available.
+func lookupKey(ctx context.Context, db orm.DB) ([]byte, error) {
+	if key, err := keyring.DerivePlatformKey(ctx, "iam.session.cookie.v1"); err == nil {
+		return key, nil
+	} else if !errors.Is(err, keyring.ErrNoKey) {
+		return nil, err
+	}
 	cert, err := store.PlatformSigningCert(ctx, db)
+	if err != nil || cert == nil {
+		return nil, err
+	}
+	return SessionKey(cert.PrivateKey), nil
+}
+
+// keyFor derives the cookie MAC key from the platform signing key: stable per
+// deployment, secret, no new secret to provision. Fails only when no signing
+// key is configured (a misconfigured deployment).
+func keyFor(ctx context.Context, db orm.DB) ([]byte, error) {
+	key, err := lookupKey(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	if cert == nil {
+	if key == nil {
 		return nil, errors.New("no platform signing cert to key the session cookie")
 	}
-	return SessionKey(cert.PrivateKey), nil
+	return key, nil
 }
 
 // Set issues a signed session for a FRESH sign-in of (owner, name, application)
@@ -392,11 +409,11 @@ func Lookup(ctx context.Context, raw string, db orm.DB) (*Cookie, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	cert, err := store.PlatformSigningCert(ctx, db)
-	if err != nil || cert == nil {
+	key, err := lookupKey(ctx, db)
+	if err != nil || key == nil {
 		return nil, err
 	}
-	for _, sc := range signed(raw, SessionKey(cert.PrivateKey)) {
+	for _, sc := range signed(raw, key) {
 		active, err := sidListed(db, sc.Owner, sc.Name, sc.Application, sc.SID)
 		if err != nil {
 			return nil, err
@@ -426,14 +443,13 @@ func AccountsValue(ctx context.Context, raw string, db orm.DB) ([]Cookie, error)
 	if raw == "" {
 		return nil, nil
 	}
-	cert, err := store.PlatformSigningCert(ctx, db)
-	if store.Unreadable(err) || cert == nil && err == nil {
+	key, err := lookupKey(ctx, db)
+	if store.Unreadable(err) || key == nil && err == nil {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	key := SessionKey(cert.PrivateKey)
 	var list []Cookie
 	for _, sc := range signed(raw, key) {
 		if holds(list, sc.Owner, sc.Name) {
@@ -510,14 +526,14 @@ func Clear(ctx context.Context, c fiber.Ctx, db orm.DB) ([]Cookie, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	cert, err := store.PlatformSigningCert(ctx, db)
-	if store.Unreadable(err) || cert == nil && err == nil {
+	key, err := lookupKey(ctx, db)
+	if store.Unreadable(err) || key == nil && err == nil {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, unended(err)
 	}
-	list := signed(raw, SessionKey(cert.PrivateKey))
+	list := signed(raw, key)
 	for _, sc := range list {
 		if err := revokeSID(db, sc.Owner, sc.Name, sc.Application, sc.SID); err != nil {
 			return list, unended(err)

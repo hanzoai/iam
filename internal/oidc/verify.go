@@ -12,6 +12,7 @@ import (
 
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -165,6 +166,29 @@ func parseTokenWithPolicy(ctx context.Context, db orm.DB, tokenStr string, p Cry
 		kid, _ := t.Header["kid"].(string)
 		if kid == "" {
 			return nil, errors.New("verify: token has no kid")
+		}
+		// Resolve from the installed platform KeyProvider first (zero SQL;
+		// works even when db is nil).
+		if kp := keyring.Provider(); kp != nil {
+			pubs, err := kp.PublicKeys(ctx)
+			if err != nil {
+				return nil, Unanswered("signing key", err)
+			}
+			for _, pk := range pubs {
+				if pk.Kid != kid || pk.Key == nil {
+					continue
+				}
+				if pk.Alg != "" && schema.NormalizeCryptoAlgorithm(pk.Alg) != schema.NormalizeCryptoAlgorithm(t.Method.Alg()) {
+					return nil, errors.New("verify: signing algorithm mismatch")
+				}
+				return pk.Key, nil
+			}
+			if db == nil {
+				return nil, errors.New("verify: unknown signing key")
+			}
+		}
+		if db == nil {
+			return nil, errors.New("verify: unknown signing key")
 		}
 		// Resolve the kid ONLY among trusted platform signing certs, so a token
 		// signed by a tenant-created cert with a colliding name never verifies.

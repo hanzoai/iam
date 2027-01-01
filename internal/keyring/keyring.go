@@ -2,39 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package keyring holds the private half of the signing Certs this IAM issues
-// tokens with.
+// tokens with, and the optional KeyProvider an embedding host injects to sign
+// JWTs and serve JWKS directly from KMS without SQL rows or disk mounts.
 //
-// A Cert ROW is the key's IDENTITY — owner, name (the JWKS `kid`), algorithm,
-// expiry — and identity is public: the JWKS publishes it. The private key is not
-// identity and is not stored: schema.Cert.PrivateKey carries `json:"-"`, and
-// since every orm backend persists an entity as json.Marshal(entity), that is
-// what makes a row physically unable to hold one. It is supplied by the
-// deployment and held only here, in memory, for the life of the process.
+// Embedded hosts (hanzoai/cloud) install a KMS-backed KeyProvider via
+// server.UseKeyProvider (provider.go), eliminating both schema.Cert SQL reads
+// and $IAM_SIGNING_KEYS files for the MPC -> KMS -> IAM -> ZT boot chain.
 //
-// ONE source: a directory of PEM files, one per Cert name, at $IAM_SIGNING_KEYS.
-// A directory of files IS the shape both of the estate's KMS readers already
-// deliver — kms-fetch (the initContainer; KMS_SECRETS names each file, written
-// 0400, all-or-nothing) and a KMSSecret CR projected as a read-only mount — so
-// this reads what those write and adds no new convention. It is also the same
-// clean-room path the registry signing key already takes
-// (internal/registry/signkey.go). Either way something ELSE performs the KMS
-// read; iam holds no KMS credential and makes no KMS call of its own.
-//
-// It could not make one anyway, and that is the load-bearing reason this is a
-// mount rather than an in-process fetch. The KMS client's HTTP transport mints
-// its bearer by posting client_credentials to iam's OWN token endpoint, and kmsd
-// verifies that bearer against iam's JWKS. An iam that fetched its signing key
-// over KMS would have to sign a token with the key it was asking for, and
-// publish that same key in order for the token to be accepted. The operator sits
-// outside that cycle, which is what makes it the thing that can do the fetch.
-//
-// Resolution is FAIL-CLOSED, and the mount is the ONLY source. With nothing
-// mounted a Cert resolves to no key and the token endpoint refuses
-// (oidc.ErrNoSigningCert). A dev box mounts a PEM like every other deployment
-// does: one way to establish the trust root, the same way everywhere. A key
-// minted in-process would be a second way, and it would die with the process,
-// differ between replicas under one `kid`, and invalidate every live token on a
-// restart — so a machine that has no key does not sign, it says so.
+// Standalone deployments without a KeyProvider fall back to schema.Cert rows
+// paired with read-only PEM files in $IAM_SIGNING_KEYS (one file per Cert
+// name, written 0400 by the deployment). Resolution stays FAIL-CLOSED: with
+// neither a KeyProvider nor a mounted PEM, signing refuses cleanly.
 package keyring
 
 import (

@@ -6,6 +6,7 @@ package oidc
 import (
 	"crypto"
 	"crypto/mldsa"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -58,6 +59,23 @@ func (signingMethodMLDSA65) Sign(signingString string, key any) ([]byte, error) 
 			return nil, jwt.ErrInvalidKeyType
 		}
 		return mldsa65.Sign(sk, msg, nil, false)
+	case crypto.Signer:
+		if sk == nil {
+			return nil, jwt.ErrInvalidKeyType
+		}
+		switch pub := sk.Public().(type) {
+		case *mldsa.PublicKey:
+			if pub == nil || pub.Parameters() != mldsa.MLDSA65() {
+				return nil, jwt.ErrInvalidKeyType
+			}
+		case *mldsa65.PublicKey:
+			if pub == nil {
+				return nil, jwt.ErrInvalidKeyType
+			}
+		default:
+			return nil, jwt.ErrInvalidKeyType
+		}
+		return sk.Sign(rand.Reader, msg, crypto.Hash(0))
 	default:
 		return nil, jwt.ErrInvalidKeyType
 	}
@@ -135,6 +153,9 @@ func parseMLDSA65PublicKey(material string) (*mldsa.PublicKey, error) {
 // mldsa65PublicFromSigner extracts a Go 1.27 *mldsa.PublicKey from either a
 // Go 1.27 *mldsa.PrivateKey or a legacy 4032-byte *mldsa65.PrivateKey.
 func mldsa65PublicFromSigner(signer crypto.Signer) (*mldsa.PublicKey, error) {
+	if signer == nil {
+		return nil, errors.New("mldsa: nil signer")
+	}
 	switch sk := signer.(type) {
 	case *mldsa.PrivateKey:
 		return sk.PublicKey(), nil
@@ -145,7 +166,20 @@ func mldsa65PublicFromSigner(signer crypto.Signer) (*mldsa.PublicKey, error) {
 		}
 		return mldsa.NewPublicKey(mldsa.MLDSA65(), pub.Bytes())
 	default:
-		return nil, errors.New("mldsa: unsupported signer type")
+		switch pub := signer.Public().(type) {
+		case *mldsa.PublicKey:
+			if pub == nil || pub.Parameters() != mldsa.MLDSA65() {
+				return nil, errors.New("mldsa: signer public key is not ML-DSA-65")
+			}
+			return pub, nil
+		case *mldsa65.PublicKey:
+			if pub == nil {
+				return nil, errors.New("mldsa: nil ML-DSA-65 public key")
+			}
+			return mldsa.NewPublicKey(mldsa.MLDSA65(), pub.Bytes())
+		default:
+			return nil, errors.New("mldsa: unsupported signer type")
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/internal/users"
@@ -979,33 +980,72 @@ func descSafe(s string) string {
 	return b.String()
 }
 
-// signerFor loads the application's signing cert from the trusted platform
-// signing-cert owners and builds a Signer with the given canonical issuer. Using
-// the same trusted resolution as the JWKS and verification keeps the three
-// consistent: a token is signed by a key iam will also publish and verify.
+// signerFor loads the application's signing key and builds a Signer with the
+// given canonical issuer. When a platform KeyProvider is installed (embedded
+// KMS), platform applications sign directly via the provider with zero SQL
+// schema.Cert queries and zero $IAM_SIGNING_KEYS files; standalone deployments
+// resolve the cert row from the store and fill key material from the mount.
 func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer string, at origin) (*Signer, error) {
 	// An organization's application naming the organization's own cert signs with
 	// it, under the organization's own issuer (tenant.go). Naming none, it falls to
 	// the platform resolution below, which says what it can sign with. A tenant
 	// signer intentionally carries no SuperAdmin trail so it can never sign one.
-	if s, err := tenantSigner(ctx, db, app); s != nil || err != nil {
-		return s, err
+	if db != nil {
+		if s, err := tenantSigner(ctx, db, app); s != nil || err != nil {
+			return s, err
+		}
+		// A cert row of a non-reserved org that carries the tenant scope signs only
+		// through the tenant path above: it is never read as a platform cert of the
+		// same name.
+		if app != nil && app.Cert != "" && !policy.IsSigningOwner(app.Owner) {
+			row, err := store.GetCert(ctx, db, app.Owner, app.Cert)
+			if err != nil {
+				return nil, Unanswered("signing key", err)
+			}
+			if row != nil && row.Tenant() {
+				return nil, &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert,
+					why: "names the organization's own cert " + descSafe(app.Cert) + ", which this application may not sign with",
+					fix: " Only an application owned by and serving that organization, not shared and not the platform's, signs with its cert."}
+			}
+		}
 	}
-	// A cert row of the application's own org that carries the tenant scope signs only
-	// through the tenant path above, whatever the application is: it is never read as a
-	// platform cert of the same name.
-	if app.Cert != "" {
-		row, err := store.GetCert(ctx, db, app.Owner, app.Cert)
-		if err != nil {
+
+	// Platform KeyProvider path (embedded KMS): zero SQL, zero disk mount.
+	if kp := keyring.Provider(); kp != nil {
+		kid := ""
+		if app != nil {
+			kid = app.Cert
+		}
+		sk, err := kp.ActiveSigner(ctx, kid)
+		if err == nil && sk != nil {
+			s, err := NewSignerFromKey(sk, app, issuer)
+			if err != nil {
+				return nil, err
+			}
+			if db != nil {
+				s.trail = tokenTrail(ctx, db, at)
+			}
+			if app != nil && app.Platform {
+				s.platform = app
+			}
+			return s, nil
+		}
+		if err != nil && !errors.Is(err, keyring.ErrNoKey) {
 			return nil, Unanswered("signing key", err)
 		}
-		if row != nil && row.Tenant() {
-			return nil, &unsignableError{app: app.Owner + "/" + app.Name, cert: app.Cert,
-				why: "names the organization's own cert " + descSafe(app.Cert) + ", which this application may not sign with",
-				fix: " Only an application owned by and serving that organization, not shared and not the platform's, signs with its cert."}
+		if db == nil {
+			return nil, ErrNoSigningCert
 		}
 	}
-	cert, err := store.GetSigningCert(ctx, db, app.Cert)
+
+	if db == nil {
+		return nil, ErrNoSigningCert
+	}
+	certName := ""
+	if app != nil {
+		certName = app.Cert
+	}
+	cert, err := store.GetSigningCert(ctx, db, certName)
 	if err != nil {
 		return nil, Unanswered("signing key", err)
 	}
@@ -1021,7 +1061,7 @@ func signerFor(ctx context.Context, db orm.DB, app *schema.Application, issuer s
 		return nil, err
 	}
 	s.trail = tokenTrail(ctx, db, at)
-	if app.Platform {
+	if app != nil && app.Platform {
 		s.platform = app
 	}
 	return s, nil

@@ -4,10 +4,13 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +20,7 @@ import (
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
+	"hanzo.ai/iam/internal/keyring"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -35,6 +39,16 @@ var signingAlgs = map[string]bool{
 	"RS256":   true,
 	"RS512":   true,
 	"MLDSA65": true,
+}
+
+// IsJWKSPath reports whether p is one of the canonical platform JWKS endpoints.
+func IsJWKSPath(p string) bool {
+	switch strings.TrimRight(p, "/") {
+	case PathJWKS, PathJWKSJSONV1, PathJWKSRoot, PathJWKSJSON:
+		return true
+	default:
+		return false
+	}
 }
 
 // jwksSource holds the published key set once and serves it at every address the set
@@ -90,6 +104,7 @@ type keySet struct {
 	at     time.Time // when the held set was read
 	failed time.Time // when a read last failed; zero once one succeeds
 	err    error     // the last failed read's
+	gen    uint64    // keyring.ProviderGeneration when body/failed was recorded
 }
 
 // jwksRetry is how often a store that is failing is asked again while a good set is
@@ -108,12 +123,16 @@ func keysUnread(c *zip.Ctx, err error) error {
 	return c.JSON(500, map[string]string{"error": "server_error"})
 }
 
-// current returns the held set, calling read only when nothing is held or the TTL has
-// passed. It knows nothing about certificates or a database — it holds bytes.
+// current returns the held set, calling read only when nothing is held, the TTL
+// has passed, or the installed KeyProvider generation changed.
 func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, error) {
 	asked := time.Now()
+	gen := keyring.ProviderGeneration()
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.gen != gen {
+		k.body, k.etag, k.at, k.failed, k.err, k.gen = nil, "", time.Time{}, time.Time{}, nil, gen
+	}
 	if k.body != nil && time.Since(k.at) < jwksTTL {
 		return k.body, k.etag, nil
 	}
@@ -133,12 +152,41 @@ func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, e
 		}
 		return nil, "", err
 	}
-	k.body, k.etag, k.at, k.failed = body, etag, time.Now(), time.Time{}
+	k.body, k.etag, k.at, k.failed, k.gen = body, etag, time.Now(), time.Time{}, gen
 	return body, etag, nil
 }
 
-// publish reads the signing certs and encodes them as a JWKS document with its ETag.
+// publish reads the active platform signing keys and encodes them as a JWKS
+// document with its ETag. When a KeyProvider is installed, keys come directly
+// from it with zero SQL queries (works even when db is nil).
 func publish(ctx context.Context, db orm.DB) ([]byte, string, error) {
+	if kp := keyring.Provider(); kp != nil {
+		pubKeys, err := kp.PublicKeys(ctx)
+		if err != nil {
+			return nil, "", Unanswered("signing keys", err)
+		}
+		sorted := slices.Clone(pubKeys)
+		slices.SortFunc(sorted, func(a, b keyring.PublicKey) int {
+			return cmp.Compare(a.Kid, b.Kid)
+		})
+		keys := make([]any, 0, len(sorted))
+		seen := make(map[string]bool, len(sorted))
+		for _, pk := range sorted {
+			if pk.Kid == "" || seen[pk.Kid] {
+				continue
+			}
+			jwk, err := providerPublicKeyToJWK(pk)
+			if err != nil {
+				continue
+			}
+			seen[pk.Kid] = true
+			keys = append(keys, jwk)
+		}
+		return marshalJWKS(keys)
+	}
+	if db == nil {
+		return nil, "", Unanswered("certs", errors.New("no identity store open"))
+	}
 	certs, err := store.ListCerts(ctx, db)
 	if err != nil {
 		return nil, "", Unanswered("certs", err)
@@ -156,7 +204,10 @@ func publish(ctx context.Context, db orm.DB) ([]byte, string, error) {
 		seen[cert.Name] = true
 		keys = append(keys, jwk)
 	}
+	return marshalJWKS(keys)
+}
 
+func marshalJWKS(keys []any) ([]byte, string, error) {
 	body, err := json.Marshal(map[string]any{"keys": keys})
 	if err != nil {
 		return nil, "", err

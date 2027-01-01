@@ -130,6 +130,12 @@ func NewApp(db orm.DB) *zip.App {
 // relying party as an internal error and hide the one fact worth saying. Answering
 // writes the status before any such filter can see it.
 func unavailable(c *zip.Ctx) error {
+	// When a platform KeyProvider (embedded KMS) is installed, JWKS requires no
+	// SQL store and serves directly so ZT and relying parties can verify tokens
+	// during the MPC -> KMS -> IAM -> ZT -> SQL cold-start boot sequence.
+	if c.Method() == http.MethodGet && oidc.IsJWKSPath(c.Path()) && keyring.HasKeyProvider() {
+		return c.Continue()
+	}
 	c.SetHeader("Retry-After", "30")
 	return c.JSON(http.StatusServiceUnavailable, map[string]any{
 		"status": http.StatusServiceUnavailable,
@@ -242,6 +248,18 @@ func RequireIssuer() error {
 // published certificate, named by nothing, is a rotation staged ahead of its
 // material and is required by neither source.
 func RequireSigning(ctx context.Context, db orm.DB) error {
+	if p := keyring.Provider(); p != nil {
+		if err := requireKeyProvider(ctx, p); err != nil {
+			return err
+		}
+		if db != nil {
+			reportDelegation(ctx, db)
+		}
+		return nil
+	}
+	if db == nil {
+		return fmt.Errorf("signing key: no identity store open and no KeyProvider installed")
+	}
 	cert, err := store.PlatformSigningCert(ctx, db)
 	if err != nil {
 		return fmt.Errorf("signing key: %w", err)
@@ -270,6 +288,40 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 	}
 	reportDelegation(ctx, db)
 	return nil
+}
+
+// requireKeyProvider validates an installed platform KeyProvider without
+// touching SQL or $IAM_SIGNING_KEYS: an active signer must resolve, satisfy the
+// active CryptoPolicy, and match a publishable entry in the public key set.
+func requireKeyProvider(ctx context.Context, p keyring.KeyProvider) error {
+	sk, err := p.ActiveSigner(ctx, "")
+	if err != nil {
+		return fmt.Errorf("signing key: key provider active signer: %w", err)
+	}
+	if sk == nil || sk.Signer == nil || sk.Kid == "" {
+		return fmt.Errorf("signing key: key provider returned no active signing key")
+	}
+	if _, err := oidc.NewSignerFromKey(sk, nil, ""); err != nil {
+		return fmt.Errorf("signing key: key provider active signer %q: %w", sk.Kid, err)
+	}
+	pubs, err := p.PublicKeys(ctx)
+	if err != nil {
+		return fmt.Errorf("signing key: key provider public keys: %w", err)
+	}
+	for _, pk := range pubs {
+		if pk.Kid != sk.Kid {
+			continue
+		}
+		if !oidc.PublishesPublicKey(pk) {
+			return fmt.Errorf("signing key: key provider public key %q cannot be published under the active crypto policy", sk.Kid)
+		}
+		if !oidc.PublicKeysAgree(pk.Key, sk.Signer.Public()) {
+			return fmt.Errorf("signing key: key provider public key and active signer disagree for %s — "+
+				"the JWKS would publish a key that did not sign the tokens", sk.Kid)
+		}
+		return nil
+	}
+	return fmt.Errorf("signing key: key provider active signer %q is absent from its public key set", sk.Kid)
 }
 
 // reportDelegation says, once per process and loudly, that delegation is down

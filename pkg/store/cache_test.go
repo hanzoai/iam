@@ -178,18 +178,18 @@ func TestNormalizeKVURL(t *testing.T) {
 	}{
 		{
 			name: "pure pq zap passed untouched",
-			in:   "zap+pq://127.0.0.1:9182/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
-			want: "zap+pq://127.0.0.1:9182/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
+			in:   "zap+pq://127.0.0.1:9999/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
+			want: "zap+pq://127.0.0.1:9999/0?tls_dir=/etc/hanzo/pq-zap-tls&server_name=hanzod.internal",
 		},
 		{
 			name: "zap+purepq passed untouched",
-			in:   "  zap+purepq://127.0.0.1:9182/2  ",
-			want: "zap+purepq://127.0.0.1:9182/2",
+			in:   "  zap+purepq://127.0.0.1:9999/2  ",
+			want: "zap+purepq://127.0.0.1:9999/2",
 		},
 		{
 			name: "zap passed untouched",
-			in:   "zap://127.0.0.1:9182",
-			want: "zap://127.0.0.1:9182",
+			in:   "zap://127.0.0.1:9999",
+			want: "zap://127.0.0.1:9999",
 		},
 		{
 			name:      "kv passed untouched",

@@ -336,6 +336,9 @@ func (r *registry) allowed(ctx context.Context, origin string) (bool, error) {
 
 // load collects the origin of every registered redirect URI.
 func load(ctx context.Context, db orm.DB) (map[string]bool, error) {
+	if db == nil {
+		return nil, nil
+	}
 	apps, err := orm.TypedQuery[schema.Application](db).GetAll(ctx)
 	if err != nil {
 		return nil, err
