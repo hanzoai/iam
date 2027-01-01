@@ -39,6 +39,6 @@ type Challenge struct {
 
 	Domain      string `json:"domain"`
 	CreatedTime string `json:"createdTime"`
-	ExpireTime  string `json:"expireTime"` // RFC3339
+	ExpireTime  string `json:"expireTime" orm:"index"` // RFC3339
 	Used        bool   `json:"used"`
 }

@@ -123,6 +123,7 @@ func burn(ctx context.Context, db orm.DB, nonce string, now time.Time) (*schema.
 // store grows without bound. Ports v1's PurgeExpiredWeb3Nonces.
 func Purge(ctx context.Context, db orm.DB, now time.Time, limit int) (int, error) {
 	stale, err := orm.TypedQuery[schema.Challenge](db).
+		Filter("ExpireTime>", "").
 		Filter("ExpireTime<", now.UTC().Format(time.RFC3339)).
 		Limit(limit).
 		GetAll(ctx)

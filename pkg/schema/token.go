@@ -229,6 +229,8 @@ type Token struct {
 	// its code, so it cannot become a session at the issuer.
 	Actor  string `json:"actor,omitempty" url:"-"`
 	Reason string `json:"reason,omitempty" url:"-"`
+
+	Lapse string `json:"lapse,omitempty" orm:"index" url:"-"`
 }
 
 // Issued is when the grant the row records was given, in Unix seconds, or 0 when

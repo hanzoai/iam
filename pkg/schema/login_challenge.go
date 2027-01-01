@@ -73,4 +73,6 @@ type LoginChallenge struct {
 	// Proved is when the person it is for was proven (Unix seconds); what it
 	// resumes is refused to an account that voided its sign-ins since.
 	Proved int64 `json:"proved"`
+
+	Lapse string `json:"lapse,omitempty" orm:"index"`
 }
