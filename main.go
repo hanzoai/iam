@@ -9,6 +9,7 @@
 //
 //	serve     open the entity store and serve the IAM API
 //	compare   read-only v1 -> v2 drift report (needs a `-tags migration` build)
+//	prune     count, copy out and remove dead and old rows
 //	version   print the build version
 //
 // Storage is backend-pluggable through one orm.DB abstraction: sqlite
@@ -56,7 +57,7 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), versionCmd(), workloadCredentialCmd())
+	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), pruneCmd(), versionCmd(), workloadCredentialCmd())
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "iam: %v\n", err)
