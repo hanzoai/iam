@@ -255,10 +255,14 @@ func holdAccount(ctx context.Context, tx orm.DB, subject string, since int64) er
 // grantRow records row, a grant for a person proven at since, unless their account
 // voided it in the meantime.
 func grantRow(ctx context.Context, db orm.DB, row *schema.Token, since int64) error {
-	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
 		if err := holdAccount(ctx, tx, row.User, since); err != nil {
 			return err
 		}
 		return store.PersistToken(ctx, tx, row)
 	})
+	if err == nil {
+		store.Reap(ctx, db, "tokens", nowFunc())
+	}
+	return err
 }

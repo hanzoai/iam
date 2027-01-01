@@ -225,6 +225,7 @@ func delegate(c *zip.Ctx, db orm.DB, client *schema.Application) error {
 	if err := store.PersistToken(ctx, db, row); err != nil {
 		return tokenError(c, 500, "server_error", "")
 	}
+	store.Reap(ctx, db, "tokens", nowFunc())
 	d.record(ctx, db, 200, "")
 
 	// RFC 8693 §2.2. No refresh_token: the token ends with the work it was for.

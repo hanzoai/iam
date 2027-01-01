@@ -457,6 +457,7 @@ func (m *machine) token(ctx context.Context, db orm.DB, app *schema.Application,
 	if err := store.PersistToken(ctx, db, row); err != nil {
 		return tokenResponse{}, err
 	}
+	store.Reap(ctx, db, "tokens", now)
 	return tokenResponse{
 		AccessToken: access,
 		TokenType:   "Bearer",
