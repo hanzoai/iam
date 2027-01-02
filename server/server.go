@@ -239,6 +239,8 @@ func RequireIssuer() error {
 // without it no stored password or authenticator secret can be read or written.
 // It must also open the check value db holds (seal.Check), which the first boot
 // writes, so a process holding a different key refuses to start.
+// With a KeyProvider and no store there is no stored credential, and no seal
+// key is required.
 //
 // And one REPORT, not a question: when this process delegates (IAM_DELEGATION_APPS
 // is set) and holds no delegation key, that is said once, loudly, and identity
@@ -259,6 +261,9 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 			return err
 		}
 		if db != nil {
+			if err := seal.Check(ctx, db); err != nil {
+				return fmt.Errorf("seal key: %w", err)
+			}
 			reportDelegation(ctx, db)
 		}
 		return nil
