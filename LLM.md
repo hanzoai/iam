@@ -2292,7 +2292,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entities_kind ON _entities (kind);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entities_parent ON _entities (parent_id);
 ```
 
-`iam prune [dir] --store sql --sql-addr postgres://…` counts, or copies to
+`iam prune [dir] --store sql --sql-addr postgres://…` (a `-tags migration`
+build, which links the driver) counts, or copies to
 `dir/<kind>.jsonl` (without secrets) and removes, including audit rows older
 than 90 days (never consent evidence). It refuses to start while an index above
 is missing. It is how rows written before `lapse` go. After checking the copies,

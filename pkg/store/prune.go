@@ -87,9 +87,11 @@ func OpenPrune(ctx context.Context, backend, path, addr string) (orm.DB, *sql.DB
 		if !strings.HasPrefix(addr, "postgres://") && !strings.HasPrefix(addr, "postgresql://") {
 			return nil, nil, errors.New("prune reads --store sql by a postgres:// address: the indexes cannot be checked over ZAP")
 		}
+		// The driver is linked as compare links it, so the serving binary holds
+		// no PostgreSQL driver of IAM's.
 		conn, err := sql.Open("pgx", addr)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("prune reads PostgreSQL in a `-tags migration` build: %w", err)
 		}
 		// Looked for before the orm is laid over the pool, which would make a
 		// missing base index itself.

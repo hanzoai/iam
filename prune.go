@@ -8,7 +8,6 @@ import (
 	"os"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // the "pgx" driver --store sql opens
 	"github.com/spf13/cobra"
 
 	"hanzo.ai/iam/pkg/store"
