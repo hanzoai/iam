@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,10 +16,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
+	ormdb "hanzo.ai/orm/db"
 
 	"hanzo.ai/iam/pkg/schema"
 )
@@ -41,23 +45,93 @@ type Pruned struct {
 	SHA256  string // of the whole file
 }
 
-// secretFields are left out of a copy: a token's credentials are of no use once
-// it is dead, and a file is no place for them.
-var secretFields = []string{"accessToken", "refreshToken", "code", "userCode"}
+// secretFields are left out of every copy: credentials, proofs and what a
+// ceremony carried are of no use once a row is dead, and a file is no place for
+// them.
+var secretFields = []string{
+	"accessToken", "refreshToken", "accessTokenHash", "refreshTokenHash", "code", "userCode",
+	"codeChallenge", "nonce", "appNonce", "appState", "idpVerifier", "idpNonce", "bindHash",
+	"reply", "payload", "digest",
+}
+
+// secretKeys mark a key inside an audit row's request or answer as secret.
+var secretKeys = []string{"secret", "password", "token", "code", "key", "verifier", "digest", "credential"}
+
+// pruneIndexes is what must be there before a pass over PostgreSQL starts.
+var pruneIndexes = []index{
+	{"idx_entities_kind", []string{"(kind)"}},
+	{"idx_entities_parent", []string{"(parent_id)"}},
+	familyIndex, lapseIndex("tokens"), lapseIndex("login_challenges"), lapseIndex("verifications"),
+}
+
+// unindexed is a store the orm cannot build an index on: its Index is not there
+// to be found.
+type unindexed struct{ ormdb.DB }
+
+// OpenPrune opens the store for Prune, on a connection that never creates an
+// index. "sqlite" opens the file at path. "sql" takes a postgres:// address and
+// refuses to start while an index is missing; the pool it returns is the one the
+// removal runs on.
+func OpenPrune(ctx context.Context, backend, path, addr string) (orm.DB, *sql.DB, error) {
+	switch backend {
+	case "", "sqlite":
+		sdb, err := ormdb.NewSQLiteDB(&ormdb.SQLiteDBConfig{
+			Path:   path,
+			Config: ormdb.SQLiteConfig{BusyTimeout: 5000, JournalMode: "WAL"},
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("open sqlite %q: %w", path, err)
+		}
+		return orm.AdaptDB(unindexed{sdb}), nil, nil
+	case "sql":
+		if !strings.HasPrefix(addr, "postgres://") && !strings.HasPrefix(addr, "postgresql://") {
+			return nil, nil, errors.New("prune reads --store sql by a postgres:// address: the indexes cannot be checked over ZAP")
+		}
+		conn, err := sql.Open("pgx", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Looked for before the orm is laid over the pool, which would make a
+		// missing base index itself.
+		gone, err := missing(ctx, conn, pruneIndexes)
+		if err == nil && len(gone) > 0 {
+			err = fmt.Errorf("these indexes are missing or invalid, make them first (LLM.md): %s", strings.Join(gone, ", "))
+		}
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
+		pdb, err := ormdb.AdaptSQLDB(conn)
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
+		return orm.AdaptDB(unindexed{pdb}), conn, nil
+	}
+	return nil, nil, fmt.Errorf("prune: unknown store backend %q (want sqlite or sql)", backend)
+}
+
+// doomed is a row to remove and the document it was judged by.
+type doomed struct {
+	key orm.Key
+	doc json.RawMessage
+}
 
 // Prune counts the dead short-lived rows and the audit rows older than AuditKeep.
 // With dir, it first appends each to dir/<kind>.jsonl, syncs the file, and only
-// then removes the rows it wrote, a batch a transaction. A run that stops part
-// way is run again: what is in a file is not written twice.
-func Prune(ctx context.Context, db orm.DB, dir string, now time.Time) ([]Pruned, error) {
+// then removes the rows it wrote, a batch at a time. A run that stops part way is
+// run again: what is in a file is not written twice. conn is the PostgreSQL pool
+// of db, or nil.
+func Prune(ctx context.Context, db orm.DB, conn *sql.DB, dir string, now time.Time) ([]Pruned, error) {
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		// Both calls: MkdirAll leaves a directory that is there as it was.
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.Chmod(dir, 0o700)); err != nil {
 			return nil, err
 		}
 	}
 	var out []Pruned
 	for _, kind := range []string{"tokens", "login_challenges", "verifications", "challenges", "federation_states", "audit_logs"} {
-		r, err := pruneKind(ctx, db, dir, kind, now)
+		r, err := pruneKind(ctx, db, conn, dir, kind, now)
 		out = append(out, r)
 		if err != nil {
 			return out, fmt.Errorf("prune %s: %w", kind, err)
@@ -66,7 +140,7 @@ func Prune(ctx context.Context, db orm.DB, dir string, now time.Time) ([]Pruned,
 	return out, nil
 }
 
-func pruneKind(ctx context.Context, db orm.DB, dir, kind string, now time.Time) (Pruned, error) {
+func pruneKind(ctx context.Context, db orm.DB, conn *sql.DB, dir, kind string, now time.Time) (Pruned, error) {
 	r := Pruned{Kind: kind}
 	var copied *archive
 	if dir != "" {
@@ -95,7 +169,7 @@ func pruneKind(ctx context.Context, db orm.DB, dir, kind string, now time.Time) 
 		if len(keys) != len(docs) {
 			return r, fmt.Errorf("%d keys for %d rows", len(keys), len(docs))
 		}
-		var going []orm.Key
+		var going []doomed
 		for i, key := range keys {
 			r.Rows++
 			gone, err := prunable(ctx, db, kind, docs[i], now, families, held)
@@ -112,39 +186,14 @@ func pruneKind(ctx context.Context, db orm.DB, dir, kind string, now time.Time) 
 			if err := copied.add(key.Encode(), kind, docs[i]); err != nil {
 				return r, err
 			}
-			going = append(going, key)
+			going = append(going, doomed{key, docs[i]})
 		}
 		if len(going) > 0 {
 			// On disk before anything is removed.
 			if err := copied.file.Sync(); err != nil {
 				return r, err
 			}
-			removed := 0
-			err := db.RunInTransaction(ctx, func(tx orm.DB) error {
-				removed = 0
-				for _, key := range going {
-					var doc json.RawMessage
-					if err := tx.GetForUpdate(ctx, key, &doc); err != nil {
-						if orm.IsNotFound(err) {
-							continue
-						}
-						return err
-					}
-					// Judged again under the lock: a row written since it was read
-					// may be live.
-					if kind != "audit_logs" {
-						end, err := ends[kind](doc)
-						if err != nil || !lapsed(end, now) {
-							continue
-						}
-					}
-					if err := remove(ctx, tx, key, doc); err != nil {
-						return err
-					}
-					removed++
-				}
-				return nil
-			})
+			removed, err := drop(ctx, db, conn, kind, going, now)
 			if err != nil {
 				return r, err
 			}
@@ -166,10 +215,85 @@ func pruneKind(ctx context.Context, db orm.DB, dir, kind string, now time.Time) 
 	return r, nil
 }
 
+// drop removes the rows of going that are still as they were judged, and reports
+// how many. A row written since may be live, so it stays.
+func drop(ctx context.Context, db orm.DB, conn *sql.DB, kind string, going []doomed, now time.Time) (int, error) {
+	n := 0
+	if conn != nil {
+		// A statement a row, on the pool: an orm transaction here holds the
+		// lock every writer of the store waits on.
+		for _, d := range going {
+			res, err := conn.ExecContext(ctx, `UPDATE _entities SET `+emptied+
+				` WHERE id = $1::text AND kind = $2::text AND deleted = false AND data = $3::jsonb`,
+				d.key.Encode(), kind, string(d.doc))
+			if err != nil {
+				return n, err
+			}
+			c, err := res.RowsAffected()
+			if err != nil {
+				return n, err
+			}
+			n += int(c)
+		}
+		return n, nil
+	}
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		n = 0
+		for _, d := range going {
+			var doc json.RawMessage
+			if err := tx.GetForUpdate(ctx, d.key, &doc); err != nil {
+				if orm.IsNotFound(err) {
+					continue
+				}
+				return err
+			}
+			if kind != "audit_logs" {
+				end, err := ends[kind](doc)
+				if err != nil || !lapsed(end, now) {
+					continue
+				}
+			}
+			if err := remove(ctx, tx, d.key, doc); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// remove empties the row at key down to its owner and name, then deletes it.
+func remove(ctx context.Context, tx orm.DB, key orm.Key, doc json.RawMessage) error {
+	var id struct {
+		Owner string `json:"owner"`
+		Name  string `json:"name"`
+	}
+	if err := json.Unmarshal(doc, &id); err != nil {
+		return err
+	}
+	blank, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Put(ctx, key, json.RawMessage(blank)); err != nil {
+		return err
+	}
+	return tx.Delete(ctx, key)
+}
+
 // prunable is judge for a whole-table pass, which also takes old audit rows.
 func prunable(ctx context.Context, db orm.DB, kind string, doc json.RawMessage, now time.Time, families, held map[string]bool) (bool, error) {
 	if kind == "audit_logs" {
 		return oldRecord(ctx, db, doc, now, held)
+	}
+	members := func(ctx context.Context, id string) ([]json.RawMessage, error) {
+		var docs []json.RawMessage
+		_, err := db.Query("tokens").Filter("RefreshFamily=", id).Limit(familyRows).GetAll(ctx, &docs)
+		if errors.Is(err, orm.ErrNotFound) {
+			err = nil
+		}
+		return docs, err
 	}
 	if kind == "tokens" {
 		var t schema.Token
@@ -180,7 +304,7 @@ func prunable(ctx context.Context, db orm.DB, kind string, doc json.RawMessage, 
 			gone, known := families[t.RefreshFamily]
 			if !known {
 				var err error
-				if gone, _, err = judgeFamily(ctx, db, t.RefreshFamily, now); err != nil {
+				if gone, _, err = judgeFamily(ctx, t.RefreshFamily, now, members); err != nil {
 					return false, err
 				}
 				families[t.RefreshFamily] = gone
@@ -188,17 +312,18 @@ func prunable(ctx context.Context, db orm.DB, kind string, doc json.RawMessage, 
 			return gone, nil
 		}
 	}
-	gone, _, err := judge(ctx, db, kind, doc, now)
+	gone, _, err := judge(ctx, kind, doc, now, members)
 	return gone, err
 }
 
-// oldRecord reports whether an audit row is older than AuditKeep and may go. A
-// row is also what keeps the name of an organization from being taken again
-// (OrgHeld), so one naming an organization that has neither a row nor a
-// tombstone stays.
+// oldRecord reports whether an audit row is older than AuditKeep and may go.
+// Evidence of consent never does. A row is also what keeps the name of an
+// organization from being taken again (OrgHeld), so one naming an organization
+// goes only when something else keeps the name: its tombstone, or its row with a
+// founder.
 func oldRecord(ctx context.Context, db orm.DB, doc json.RawMessage, now time.Time, held map[string]bool) (bool, error) {
 	var a schema.AuditLog
-	if err := json.Unmarshal(doc, &a); err != nil {
+	if err := json.Unmarshal(doc, &a); err != nil || a.Action == schema.ActionConsentTraining {
 		return false, nil
 	}
 	at, err := time.Parse(time.RFC3339, a.CreatedTime)
@@ -211,17 +336,18 @@ func oldRecord(ctx context.Context, db orm.DB, doc json.RawMessage, now time.Tim
 		}
 		ok, known := held[name]
 		if !known {
-			n, err := orm.TypedQuery[schema.Organization](db).Filter("Name=", name).Count(ctx)
+			n, err := orm.TypedQuery[schema.Tombstone](db).Filter("Name=", name).Count(ctx)
 			if err != nil && !errors.Is(err, orm.ErrNotFound) {
 				return false, err
 			}
-			if n == 0 {
-				n, err = orm.TypedQuery[schema.Tombstone](db).Filter("Name=", name).Count(ctx)
+			ok = n > 0
+			if !ok {
+				orgs, err := orm.TypedQuery[schema.Organization](db).Filter("Name=", name).GetAll(ctx)
 				if err != nil && !errors.Is(err, orm.ErrNotFound) {
 					return false, err
 				}
+				ok = slices.ContainsFunc(orgs, func(o *schema.Organization) bool { return o.Founder != "" })
 			}
-			ok = n > 0
 			held[name] = ok
 		}
 		if !ok {
@@ -243,6 +369,10 @@ type archive struct {
 func openArchive(path string) (*archive, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
 		return nil, err
 	}
 	a := &archive{file: f, seen: map[[32]byte]bool{}}
@@ -281,21 +411,31 @@ func openArchive(path string) (*archive, error) {
 	return a, nil
 }
 
-// add appends one record as a line {"id":…,"doc":…}, once.
+// add appends one record as a line {"id":…,"doc":…}, once, without its
+// secrets. The name of a short-lived row can itself be the credential (a code, a
+// nonce, a state), so id and name are written as their hash.
 func (a *archive) add(id, kind string, doc json.RawMessage) error {
-	if kind == "tokens" {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(doc, &fields); err != nil {
-			return err
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return err
+	}
+	for _, f := range secretFields {
+		delete(fields, f)
+	}
+	if kind == "audit_logs" {
+		redactRecord(fields)
+	} else {
+		// The stored id is the key, which holds the name.
+		delete(fields, "id")
+		id = hashed(id)
+		var name string
+		if json.Unmarshal(fields["name"], &name) == nil {
+			fields["name"], _ = json.Marshal(hashed(name))
 		}
-		for _, f := range secretFields {
-			delete(fields, f)
-		}
-		bare, err := json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-		doc = bare
+	}
+	doc, err := json.Marshal(fields)
+	if err != nil {
+		return err
 	}
 	var line bytes.Buffer
 	if err := json.NewEncoder(&line).Encode(struct {
@@ -314,6 +454,52 @@ func (a *archive) add(id, kind string, doc json.RawMessage) error {
 	a.seen[sum] = true
 	a.lines++
 	return nil
+}
+
+func hashed(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// redactRecord takes the secrets out of an audit row: the query of its address,
+// and the secret keys of a request or answer that is JSON.
+func redactRecord(fields map[string]json.RawMessage) {
+	var uri string
+	if json.Unmarshal(fields["requestUri"], &uri) == nil {
+		path, _, _ := strings.Cut(uri, "?")
+		fields["requestUri"], _ = json.Marshal(path)
+	}
+	for _, f := range []string{"object", "response"} {
+		var text string
+		var v any
+		if json.Unmarshal(fields[f], &text) != nil || json.Unmarshal([]byte(text), &v) != nil {
+			continue
+		}
+		redact(v)
+		bare, err := json.Marshal(v)
+		if err != nil {
+			delete(fields, f)
+			continue
+		}
+		fields[f], _ = json.Marshal(string(bare))
+	}
+}
+
+func redact(v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, inner := range v {
+			if slices.ContainsFunc(secretKeys, func(s string) bool { return strings.Contains(strings.ToLower(k), s) }) {
+				delete(v, k)
+				continue
+			}
+			redact(inner)
+		}
+	case []any:
+		for _, inner := range v {
+			redact(inner)
+		}
+	}
 }
 
 func fileSHA256(path string) (string, error) {

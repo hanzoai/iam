@@ -8,13 +8,14 @@ import (
 	"os"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib" // the "pgx" driver --store sql opens
 	"github.com/spf13/cobra"
 
 	"hanzo.ai/iam/pkg/store"
 )
 
 // pruneCmd is the operator's pass over the rows no write reaches (store.Prune).
-// With no directory it counts and writes nothing.
+// With no directory it counts and changes nothing.
 func pruneCmd() *cobra.Command {
 	var storeBackend, dbPath, sqlAddr string
 	cmd := &cobra.Command{
@@ -22,17 +23,21 @@ func pruneCmd() *cobra.Command {
 		Short: "Count dead and old rows; with a directory, copy them there and remove them",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Connect, not Open: counting must not write to the store.
-			db, err := store.Connect(storeBackend, dbPath, sqlAddr)
+			db, conn, err := store.OpenPrune(cmd.Context(), storeBackend, dbPath, sqlAddr)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = db.Close() }()
+			defer func() {
+				_ = db.Close()
+				if conn != nil {
+					_ = conn.Close()
+				}
+			}()
 			var dir string
 			if len(args) == 1 {
 				dir = args[0]
 			}
-			report, err := store.Prune(cmd.Context(), db, dir, time.Now())
+			report, err := store.Prune(cmd.Context(), db, conn, dir, time.Now())
 			out := cmd.OutOrStdout()
 			for _, r := range report {
 				fmt.Fprintf(out, "%s rows=%d dead=%d removed=%d", r.Kind, r.Rows, r.Dead, r.Removed)
@@ -45,8 +50,8 @@ func pruneCmd() *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&storeBackend, "store", "sqlite", "storage backend: sqlite | sql | datastore")
+	f.StringVar(&storeBackend, "store", "sqlite", "storage backend: sqlite | sql")
 	f.StringVar(&dbPath, "db", "data/iam.db", "SQLite database path (store=sqlite)")
-	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("SQL_ADDR"), "hanzoai/sql ZAP address for --store sql|datastore (default $SQL_ADDR)")
+	f.StringVar(&sqlAddr, "sql-addr", os.Getenv("SQL_ADDR"), "postgres:// address for --store sql (default $SQL_ADDR)")
 	return cmd
 }

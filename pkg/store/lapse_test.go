@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,14 +45,15 @@ func tokenThere(t *testing.T, db orm.DB, name string) bool {
 	return err == nil
 }
 
-// reapAll calls Reap more often than these tests have rows.
-func reapAll(db orm.DB, kind string, now time.Time) {
-	for range 8 {
-		Reap(context.Background(), db, kind, now)
+// pruneAll is one removing pass at now.
+func pruneAll(t *testing.T, db orm.DB, now time.Time) {
+	t.Helper()
+	if _, err := Prune(context.Background(), db, nil, t.TempDir(), now); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestReapBoundary(t *testing.T) {
+func TestPruneBoundary(t *testing.T) {
 	end := base.Unix()
 	for _, c := range []struct {
 		name string
@@ -69,7 +71,7 @@ func TestReapBoundary(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			db := memDB(t)
 			putToken(t, db, refresh("r", "", end))
-			reapAll(db, "tokens", c.at)
+			pruneAll(t, db, c.at)
 			if got := tokenThere(t, db, "r"); got != c.kept {
 				t.Fatalf("there = %v, want %v", got, c.kept)
 			}
@@ -79,7 +81,7 @@ func TestReapBoundary(t *testing.T) {
 
 // A row that does not say when a credential it holds ends is kept, and so are a
 // device authorization and a refused one.
-func TestReapKeepsWhatDoesNotSay(t *testing.T) {
+func TestPruneKeepsWhatDoesNotSay(t *testing.T) {
 	db := memDB(t)
 	old := base.Unix()
 	rows := []schema.Token{
@@ -92,7 +94,7 @@ func TestReapKeepsWhatDoesNotSay(t *testing.T) {
 	for _, r := range rows {
 		putToken(t, db, r)
 	}
-	reapAll(db, "tokens", base.Add(1000*Grace))
+	pruneAll(t, db, base.Add(1000*Grace))
 	for _, r := range rows {
 		if !tokenThere(t, db, r.Name) {
 			t.Errorf("%s was removed", r.Name)
@@ -102,7 +104,7 @@ func TestReapKeepsWhatDoesNotSay(t *testing.T) {
 
 // An access token is kept for its whole life, counted from the latest moment its
 // code could have been redeemed.
-func TestReapAccessToken(t *testing.T) {
+func TestPruneAccessToken(t *testing.T) {
 	db := memDB(t)
 	putToken(t, db, schema.Token{Name: "a", AccessTokenHash: "h", ExpiresIn: 3600})
 	row, err := orm.Get[schema.Token](db, "admin/a")
@@ -113,11 +115,11 @@ func TestReapAccessToken(t *testing.T) {
 	if row.End() == 0 || row.Lapse != schema.Stamp(row.End()) {
 		t.Fatalf("end %d, lapse %q", row.End(), row.Lapse)
 	}
-	reapAll(db, "tokens", end.Add(Grace))
+	pruneAll(t, db, end.Add(Grace))
 	if !tokenThere(t, db, "a") {
 		t.Fatal("removed inside grace")
 	}
-	reapAll(db, "tokens", end.Add(Grace+time.Second))
+	pruneAll(t, db, end.Add(Grace+time.Second))
 	if tokenThere(t, db, "a") {
 		t.Fatal("kept past grace")
 	}
@@ -125,7 +127,7 @@ func TestReapAccessToken(t *testing.T) {
 
 // Rotated refresh tokens stay while their family has a live one, so presenting
 // one again still revokes it.
-func TestReapKeepsAFamilyWithALiveMember(t *testing.T) {
+func TestPruneKeepsAFamilyWithALiveMember(t *testing.T) {
 	db := memDB(t)
 	ctx := context.Background()
 	old, live := base.Unix(), base.Add(30*Grace).Unix()
@@ -136,7 +138,7 @@ func TestReapKeepsAFamilyWithALiveMember(t *testing.T) {
 	}
 	putToken(t, db, refresh("r3", "f", live))
 
-	reapAll(db, "tokens", base.Add(10*Grace))
+	pruneAll(t, db, base.Add(10*Grace))
 	for _, n := range []string{"r1", "r2", "r3"} {
 		if !tokenThere(t, db, n) {
 			t.Fatalf("%s removed from a live family", n)
@@ -146,12 +148,8 @@ func TestReapKeepsAFamilyWithALiveMember(t *testing.T) {
 	if err != nil || spent == nil || !spent.RefreshConsumed {
 		t.Fatalf("a replay of r1 would not be seen: %+v, %v", spent, err)
 	}
-	// Put off to the family's end, so they no longer stand in front of other rows.
-	if spent.Lapse != schema.Stamp(live) {
-		t.Fatalf("lapse = %q, want the family's %q", spent.Lapse, schema.Stamp(live))
-	}
 
-	reapAll(db, "tokens", time.Unix(live, 0).Add(Grace+time.Second))
+	pruneAll(t, db, time.Unix(live, 0).Add(Grace+time.Second))
 	for _, n := range []string{"r1", "r2", "r3"} {
 		if tokenThere(t, db, n) {
 			t.Errorf("%s kept after its family died", n)
@@ -159,40 +157,33 @@ func TestReapKeepsAFamilyWithALiveMember(t *testing.T) {
 	}
 }
 
-// A member written before Lapse is found by reading the family.
-func TestReapReadsMembersWithoutLapse(t *testing.T) {
-	db := memDB(t)
-	putToken(t, db, refresh("r1", "f", base.Unix()))
-	putToken(t, db, refresh("r2", "f", base.Add(30*Grace).Unix()))
-	row, err := orm.Get[schema.Token](db, "admin/r2")
-	if err != nil {
-		t.Fatal(err)
+// A Lapse does not decide: a live member whose Lapse says otherwise still keeps
+// its family.
+func TestFamilyIsReadNotItsLapse(t *testing.T) {
+	now := base.Add(10 * Grace)
+	old := refresh("r1", "f", base.Unix())
+	live := refresh("r2", "f", now.Add(time.Hour).Unix())
+	live.Lapse = schema.Stamp(base.Unix())
+	members := func(context.Context, string) ([]json.RawMessage, error) {
+		return []json.RawMessage{encoded(t, &old), encoded(t, &live)}, nil
 	}
-	unstamp(t, db, row.Key())
-	reapAll(db, "tokens", base.Add(10*Grace))
-	if !tokenThere(t, db, "r1") || !tokenThere(t, db, "r2") {
-		t.Fatal("removed from a live family")
+	gone, until, err := judge(context.Background(), "tokens", encoded(t, &old), now, members)
+	if err != nil || gone || until != schema.Stamp(now.Add(time.Hour).Unix()) {
+		t.Fatalf("gone=%v until=%q err=%v", gone, until, err)
 	}
 }
 
-// unstamp makes the row at key look written before Lapse.
-func unstamp(t *testing.T, db orm.DB, key orm.Key) {
+func encoded(t *testing.T, v any) json.RawMessage {
 	t.Helper()
-	ctx := context.Background()
-	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
-		var doc json.RawMessage
-		if err := tx.GetForUpdate(ctx, key, &doc); err != nil {
-			return err
-		}
-		return relapse(ctx, tx, key, doc, "")
-	})
+	out, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return out
 }
 
 // What a removal leaves of a row holds none of its credentials.
-func TestReapEmptiesTheRow(t *testing.T) {
+func TestPruneEmptiesTheRow(t *testing.T) {
 	db, path := fileDB(t)
 	r := refresh("r", "", base.Unix())
 	r.RefreshToken, r.AccessToken, r.User = "secret-refresh", "secret-access", "acme/alice"
@@ -203,7 +194,7 @@ func TestReapEmptiesTheRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reapAll(db, "tokens", time.Unix(row.End(), 0).Add(Grace+time.Second))
+	pruneAll(t, db, time.Unix(row.End(), 0).Add(Grace+time.Second))
 
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -220,7 +211,7 @@ func TestReapEmptiesTheRow(t *testing.T) {
 	}
 }
 
-func TestReapOtherKinds(t *testing.T) {
+func TestPruneOtherKinds(t *testing.T) {
 	db := memDB(t)
 	ctx := context.Background()
 	ch := func(name string, expire int64) {
@@ -244,8 +235,7 @@ func TestReapOtherKinds(t *testing.T) {
 	code("lasting", 0)
 
 	for _, at := range []time.Time{base.Add(Grace), base.Add(Grace + time.Second)} {
-		reapAll(db, "login_challenges", at)
-		reapAll(db, "verifications", at)
+		pruneAll(t, db, at)
 		kept := at.Equal(base.Add(Grace))
 		_, err := orm.Get[schema.LoginChallenge](db, "admin/old")
 		if (err == nil) != kept {
@@ -273,29 +263,34 @@ func TestPrune(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
 
 	gone := refresh("gone", "", base.Unix())
-	gone.RefreshToken = "secret-refresh"
+	gone.RefreshToken, gone.Code, gone.CodeExpireIn = "secret-refresh", "secret-code", base.Unix()
+	gone.Name = "secret-code"
 	putToken(t, db, gone)
 	putToken(t, db, refresh("live", "", now.Add(time.Hour).Unix()))
 	putToken(t, db, refresh("f1", "f", base.Unix()))
 	putToken(t, db, refresh("f2", "f", now.Add(time.Hour).Unix()))
 	putToken(t, db, refresh("g1", "g", base.Unix()))
 	putToken(t, db, refresh("g2", "g", base.Unix()))
-	row, err := orm.Get[schema.Token](db, "admin/gone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	unstamp(t, db, row.Key()) // Prune does not need Lapse.
-
 	org := orm.New[schema.Organization](db)
-	org.Owner, org.Name = "admin", "acme"
+	org.Owner, org.Name, org.Founder = "admin", "acme", "founder-id"
 	org.SetId("admin/acme")
 	if err := org.CreateCtx(ctx); err != nil {
 		t.Fatal(err)
 	}
-	record := func(name, owner string, at time.Time) {
+	unfounded := orm.New[schema.Organization](db)
+	unfounded.Owner, unfounded.Name = "admin", "bare"
+	unfounded.SetId("admin/bare")
+	if err := unfounded.CreateCtx(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record := func(name, owner string, at time.Time, action ...string) {
 		a := orm.New[schema.AuditLog](db)
 		a.Owner, a.Organization, a.Name, a.CreatedTime = owner, owner, name, at.UTC().Format(time.RFC3339)
 		a.SetId(owner + "/" + name)
+		a.Object = `{"clientSecret":"secret-object","name":"x"}`
+		if len(action) > 0 {
+			a.Action = action[0]
+		}
 		if err := a.CreateCtx(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -303,6 +298,8 @@ func TestPrune(t *testing.T) {
 	record("old", "acme", now.Add(-AuditKeep-time.Second))
 	record("edge", "acme", now.Add(-AuditKeep))
 	record("ghost", "nobody", now.Add(-2*AuditKeep))
+	record("bare", "bare", now.Add(-2*AuditKeep))
+	record("consent", "acme", now.Add(-2*AuditKeep), schema.ActionConsentTraining)
 
 	count := func(report []Pruned) (dead, removed int) {
 		for _, r := range report {
@@ -311,27 +308,27 @@ func TestPrune(t *testing.T) {
 		return
 	}
 	// Counting changes nothing.
-	report, err := Prune(ctx, db, "", now)
+	report, err := Prune(ctx, db, nil, "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, r := count(report); d != 4 || r != 0 || !tokenThere(t, db, "gone") {
+	if d, r := count(report); d != 4 || r != 0 || !tokenThere(t, db, "secret-code") {
 		t.Fatalf("count: dead=%d removed=%d", d, r)
 	}
 
-	report, err = Prune(ctx, db, dir, now)
+	report, err = Prune(ctx, db, nil, dir, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d, r := count(report); d != 4 || r != 4 {
 		t.Fatalf("prune: dead=%d removed=%d", d, r)
 	}
-	for name, kept := range map[string]bool{"gone": false, "g1": false, "g2": false, "live": true, "f1": true, "f2": true} {
+	for name, kept := range map[string]bool{"secret-code": false, "g1": false, "g2": false, "live": true, "f1": true, "f2": true} {
 		if tokenThere(t, db, name) != kept {
 			t.Errorf("%s: there = %v", name, !kept)
 		}
 	}
-	for id, kept := range map[string]bool{"acme/old": false, "acme/edge": true, "nobody/ghost": true} {
+	for id, kept := range map[string]bool{"acme/old": false, "acme/edge": true, "nobody/ghost": true, "bare/bare": true, "acme/consent": true} {
 		if _, err := orm.Get[schema.AuditLog](db, id); (err == nil) != kept {
 			t.Errorf("%s: %v", id, err)
 		}
@@ -341,8 +338,21 @@ func TestPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "secret") {
-		t.Fatal("the copy holds a credential")
+	for _, name := range []string{"tokens.jsonl", "audit_logs.jsonl"} {
+		file := filepath.Join(dir, name)
+		held, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(held), "secret-") {
+			t.Fatalf("%s holds a credential: %s", name, held)
+		}
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s is open to others (%v)", name, err)
+		}
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the directory is open to others (%v)", err)
 	}
 	lines := 0
 	for s := bufio.NewScanner(strings.NewReader(string(data))); s.Scan(); lines++ {
@@ -351,6 +361,9 @@ func TestPrune(t *testing.T) {
 		t.Fatalf("lines=%d report=%+v", lines, report[0])
 	}
 
+	if err := errors.Join(os.Chmod(path, 0o644), os.Chmod(dir, 0o755)); err != nil {
+		t.Fatal(err)
+	}
 	// A run after a stopped one: the unfinished line goes, nothing is lost or
 	// written twice.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
@@ -359,9 +372,14 @@ func TestPrune(t *testing.T) {
 	}
 	_, _ = f.WriteString(`{"id":"half`)
 	_ = f.Close()
-	again, err := Prune(ctx, db, dir, now)
+	again, err := Prune(ctx, db, nil, dir, now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for file, mode := range map[string]os.FileMode{path: 0o600, dir: 0o700} {
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != mode {
+			t.Fatalf("%s stayed open (%v)", file, err)
+		}
 	}
 	if again[0].Lines != 3 || again[0].SHA256 != report[0].SHA256 {
 		t.Fatalf("second run = %+v", again[0])
