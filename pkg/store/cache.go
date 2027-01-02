@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	kv "hanzo.ai/kv/v10"
+	kv "hanzo.ai/kv"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
@@ -33,7 +33,7 @@ type KV interface {
 }
 
 // HanzoKV adapts either a native Pure-PQ mTLS 1.3 Hanzo KV ZAP client
-// (zap+pq:// / zap+purepq://, port 9653) or a hanzo.ai/kv/v10 RESP
+// (zap+pq:// / zap+purepq://, port 9653) or a hanzo.ai/kv RESP
 // client to the store.KV interface. Every operation uses a tight timeout so a
 // degraded KV pod never stalls login.
 type HanzoKV struct {
