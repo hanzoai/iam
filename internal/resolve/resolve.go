@@ -44,10 +44,24 @@ import (
 // receives from a handler-authorized read.
 const unauthorized = "auth:Unauthorized operation"
 
-// Route registers the two key endpoints on app. Both carry their target in
-// `?accessKey=` rather than an (owner, name) the Guard could authorize, so both
-// are handler-authorized (authz.handlerAuthorizedExact) and each authorizes
-// itself behind its own capability.
+// Header carries the key a caller asks about. An address is written to the logs of
+// every proxy on the way; a header is not.
+const Header = "X-Access-Key"
+
+// asked is the key the caller asks about, and keeps the answer out of every cache:
+// two keys share one address.
+func asked(c *zip.Ctx) string {
+	c.SetHeader("Cache-Control", "no-store")
+	if k := strings.TrimSpace(c.Header(Header)); k != "" {
+		return k
+	}
+	return strings.TrimSpace(c.Query("accessKey"))
+}
+
+// Route registers the two key endpoints on app. Both carry their target in a
+// header rather than an (owner, name) the Guard could authorize, so both are
+// handler-authorized (authz.handlerAuthorizedExact) and each authorizes itself
+// behind its own capability.
 func Route(app *zip.Group, db orm.DB) {
 	app.Raw(http.MethodGet, "/v1/iam/keys/org", org(db))
 	app.Raw(http.MethodGet, "/v1/iam/keys/principal", who(db))
@@ -79,7 +93,7 @@ func org(db orm.DB) zip.Handler {
 		if !ok || p.App == nil || !p.Holds(policy.CapPublishableResolve, principal.Env) {
 			return httpx.Err(c, unauthorized)
 		}
-		k, err := store.PublishableKeyByAccessKey(ctx, db, c.Query("accessKey"), time.Now())
+		k, err := store.PublishableKeyByAccessKey(ctx, db, asked(c), time.Now())
 		if err != nil {
 			// Not found, not a pk-, not publishable, expired, or a store error — one
 			// envelope, and `code` distinguishes them for the confidential app that
@@ -166,7 +180,7 @@ func who(db orm.DB) zip.Handler {
 		if !ok || p.App == nil || !p.Holds(policy.CapKeyResolve, principal.Env) {
 			return httpx.Err(c, unauthorized)
 		}
-		h, err := store.HolderByAccessKey(ctx, db, strings.TrimSpace(c.Query("accessKey")))
+		h, err := store.HolderByAccessKey(ctx, db, asked(c))
 		if errors.Is(err, orm.ErrNotFound) {
 			return httpx.ErrCode(c, "the entity does not exist", string(store.Reason(err)))
 		}
