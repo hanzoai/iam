@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -191,15 +193,34 @@ func putAccounts(db orm.DB) zip.Handler {
 // exchange), so the two can never drift. status is the HTTP code to return with
 // it (200 for both ok and the casibase "error" convention, 500 on a store fault).
 func accountEnvelopeFor(ctx context.Context, db orm.DB, owner, name string) (accountResponse, int) {
-	user, err := store.GetUserByName(ctx, db, owner, name)
-	if err != nil {
+	var (
+		user    *schema.User
+		userErr error
+		org     *schema.Organization
+		orgErr  error
+	)
+	if owner != "" {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			org, orgErr = store.GetOrganizationByName(ctx, db, owner)
+		}()
+		user, userErr = store.GetUserByName(ctx, db, owner, name)
+		wg.Wait()
+	} else {
+		user, userErr = store.GetUserByName(ctx, db, owner, name)
+	}
+	if userErr != nil {
 		return accountResponse{Status: "error", Msg: "server_error"}, 500
 	}
 	if user == nil {
 		return accountResponse{Status: "error", Msg: "the user does not exist"}, 200
 	}
-	org, err := store.GetOrganizationByName(ctx, db, user.Owner)
-	if err != nil {
+	if user.Owner != owner {
+		org, orgErr = store.GetOrganizationByName(ctx, db, user.Owner)
+	}
+	if orgErr != nil {
 		return accountResponse{Status: "error", Msg: "server_error"}, 500
 	}
 	return accountResponse{

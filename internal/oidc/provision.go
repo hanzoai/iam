@@ -375,6 +375,9 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 	if err != nil {
 		return provisioned{}, err
 	}
+	if out.orgCreated {
+		store.InvalidateOrganization(ctx, db, cl.slug)
+	}
 	return out, nil
 }
 

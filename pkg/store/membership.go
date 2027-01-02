@@ -396,6 +396,12 @@ func ForgetOrg(ctx context.Context, db orm.DB, org string) error {
 			if err := row.DeleteCtx(ctx); err != nil && !errors.Is(err, orm.ErrNotFound) {
 				return err
 			}
+			switch v := row.(type) {
+			case *schema.Provider:
+				InvalidateProvider(ctx, db, v.Owner, v.Name)
+			case *schema.Application:
+				InvalidateApplication(ctx, db, v.ClientId)
+			}
 		}
 	}
 	return nil
@@ -412,7 +418,9 @@ func ForgetOrg(ctx context.Context, db orm.DB, org string) error {
 // link and tombstone as it was.
 func UnlinkProviders(ctx context.Context, db orm.DB, org string) error {
 	linked := func(p *schema.ProviderItem) bool { return p != nil && p.Owner == org }
-	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+	var invalidated []string
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		invalidated = invalidated[:0]
 		apps, err := orm.TypedQuery[schema.Application](tx).GetAll(ctx)
 		if err != nil && !errors.Is(err, orm.ErrNotFound) {
 			return err
@@ -429,9 +437,16 @@ func UnlinkProviders(ctx context.Context, db orm.DB, org string) error {
 			if err := fresh.UpdateCtx(ctx); err != nil {
 				return fmt.Errorf("unlink %s/%s from %s providers: %w", app.Owner, app.Name, org, err)
 			}
+			if fresh.ClientId != "" {
+				invalidated = append(invalidated, fresh.ClientId)
+			}
 		}
 		return nil
 	})
+	if err == nil && len(invalidated) > 0 {
+		InvalidateApplication(ctx, db, invalidated...)
+	}
+	return err
 }
 
 // BuryOrg writes the tombstone that keeps a deleted org's name taken, carrying its
@@ -533,7 +548,11 @@ func InsertOrganization(ctx context.Context, db orm.DB, o *schema.Organization) 
 	if err := orm.SerializeFields(o); err != nil {
 		return false, err
 	}
-	return db.CreateIfAbsent(ctx, o.Key(), o)
+	created, err := db.CreateIfAbsent(ctx, o.Key(), o)
+	if err == nil && created {
+		InvalidateOrganization(ctx, db, o.Name)
+	}
+	return created, err
 }
 
 // MembershipsByUser returns every org a user may explicitly act in. A caller

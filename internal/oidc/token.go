@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"hanzo.ai/account"
@@ -400,10 +401,8 @@ type machine struct {
 // readMachine makes those reads and writes nothing, so a caller that spends
 // something can make them first.
 func readMachine(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Application, issuer string) (*machine, error) {
-	signer, err := signerFor(ctx, db, app, issuer, originOf(c))
-	if err != nil {
-		return nil, err
-	}
+	at := originOf(c)
+	appID := app.GetId()
 	// A machine token's principal is the APP, so its username is the app name — the
 	// `<name>` half of the same `<owner>/<name>` shape a user token carries, which
 	// is what lets a resource server read `owner`/`name` without first asking which
@@ -418,9 +417,25 @@ func readMachine(ctx context.Context, db orm.DB, c *zip.Ctx, app *schema.Applica
 	// is: the token endpoint is the only place that knows there was no person
 	// present. Said in the token, a consumer reads a fact; left unsaid, it guesses —
 	// and the guess available to it reports every shared app's machine as a person.
-	orgs, err := granted(ctx, db, app.GetId())
-	if err != nil {
-		return nil, err
+	var (
+		signer    *Signer
+		signerErr error
+		orgs      []schema.OrgRef
+		orgsErr   error
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		orgs, orgsErr = granted(ctx, db, appID)
+	}()
+	signer, signerErr = signerFor(ctx, db, app, issuer, at)
+	wg.Wait()
+	if signerErr != nil {
+		return nil, signerErr
+	}
+	if orgsErr != nil {
+		return nil, orgsErr
 	}
 	return &machine{signer: signer, orgs: orgs}, nil
 }
@@ -1187,6 +1202,33 @@ func identityOf(ctx context.Context, db orm.DB, u *schema.User) (Identity, error
 		return Identity{}, Unanswered("memberships", err)
 	}
 	wallets := walletRefs(ctx, db, u)
+	return buildIdentity(u, refs, wallets), nil
+}
+
+// identityOfParallel is identityOf for non-transactional top-level db callers:
+// it runs MemberOrgRefs and walletRefs concurrently to cut two serial store
+// round-trips to one while returning the identical Identity and error behavior.
+func identityOfParallel(ctx context.Context, db orm.DB, u *schema.User) (Identity, error) {
+	var (
+		refs    []schema.OrgRef
+		refsErr error
+		wallets []schema.WalletRef
+		wg      sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wallets = walletRefs(ctx, db, u)
+	}()
+	refs, refsErr = store.MemberOrgRefs(ctx, db, u)
+	wg.Wait()
+	if refsErr != nil {
+		return Identity{}, Unanswered("memberships", refsErr)
+	}
+	return buildIdentity(u, refs, wallets), nil
+}
+
+func buildIdentity(u *schema.User, refs []schema.OrgRef, wallets []schema.WalletRef) Identity {
 	sub := subjectOf(u)
 	return Identity{
 		Id:            sub,
@@ -1199,7 +1241,7 @@ func identityOf(ctx context.Context, db orm.DB, u *schema.User) (Identity, error
 		Orgs:          refs,
 		Wallets:       wallets,
 		DID:           schema.DID(sub),
-	}, nil
+	}
 }
 
 // walletRefs is the wallet claim of u, omitted when the store does not answer: it

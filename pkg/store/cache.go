@@ -33,9 +33,9 @@ type KV interface {
 }
 
 // HanzoKV adapts either a native Pure-PQ mTLS 1.3 Hanzo KV ZAP client
-// (zap+pq:// / zap+purepq://, port 9653) or a hanzo.ai/kv RESP
-// client to the store.KV interface. Every operation uses a tight timeout so a
-// degraded KV pod never stalls login.
+// (zap://<host>.zt, zap+pq://, zap+purepq://, default port 9999; or local UDS
+// zap:///path/to.sock) or a hanzo.ai/kv RESP client to the store.KV interface.
+// Every operation uses a tight timeout so a degraded KV pod never stalls login.
 type HanzoKV struct {
 	zap     *zapKVClient
 	client  kv.UniversalClient
@@ -73,7 +73,7 @@ func normalizeKVURL(rawURL string) (string, error) {
 		return "", fmt.Errorf("store: invalid KV URL: %w", err)
 	}
 	switch strings.ToLower(parsed.Scheme) {
-	case "zap+pq", "zap+purepq", "zap", "kv", "kvs", "unix":
+	case "zap+pq", "zap+purepq", "zap", "zap+unix", "zap+tls", "kv", "kvs", "unix":
 		return u, nil
 	case "valkey":
 		parsed.Scheme = "kv"
@@ -88,10 +88,11 @@ func normalizeKVURL(rawURL string) (string, error) {
 
 // OpenKV connects to a Hanzo KV endpoint.
 //
-// Pure-PQ mTLS 1.3 binary ZAP endpoints (zap+pq://, zap+purepq://, default port
-// 9653) are preferred for in-cluster traffic. Plaintext zap:// and non-Pure-PQ
-// zap+tls:// endpoints are refused fail-closed. RESP endpoints (kv://, kvs://,
-// unix://, and legacy valkey:// / valkeys://) remain supported for fallback.
+// Canonical Pure-PQ mTLS 1.3 binary ZAP endpoints (zap://<host>.zt, zap+pq://,
+// zap+purepq://, default port 9999) and local UDS (zap:///path/to.sock) are
+// preferred. Non-Pure-PQ zap+tls:// and cluster-local *.svc.cluster.local hosts
+// are refused fail-closed. RESP endpoints (kv://, kvs://, unix://, and legacy
+// valkey:// / valkeys://) remain supported for fallback.
 func OpenKV(ctx context.Context, rawURL string) (*HanzoKV, error) {
 	normalized, err := normalizeKVURL(rawURL)
 	if err != nil {
@@ -198,12 +199,13 @@ func (h *HanzoKV) Del(ctx context.Context, keys ...string) {
 	_ = h.client.Del(c, prefixed...).Err()
 }
 
-// --- L1 + L2 Hot-Read Cache for Applications & Providers ---
+// --- L1 + L2 Hot-Read Cache for Applications, Providers & Organizations ---
 
 type cacheEntry struct {
 	data      []byte
 	app       *schema.Application
 	prov      *schema.Provider
+	org       *schema.Organization
 	expiresAt time.Time
 }
 
@@ -342,6 +344,27 @@ func appCacheKeys(db orm.DB, clientId string) (l1Key, l2Key string) {
 func providerCacheKeys(db orm.DB, owner, name string) (l1Key, l2Key string) {
 	l2Key = "prov:" + owner + "/" + name
 	return dbKeyPrefix(db) + l2Key, l2Key
+}
+
+func orgCacheKeys(db orm.DB, name string) (l1Key, l2Key string) {
+	l2Key = "org:" + name
+	return dbKeyPrefix(db) + l2Key, l2Key
+}
+
+// InvalidateOrganization evicts cached organization lookups for each given
+// name from both L1 memory and L2 KV. Safe to call when caching is disabled.
+func InvalidateOrganization(ctx context.Context, db orm.DB, names ...string) {
+	c := activeCache.Load()
+	if c == nil {
+		return
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		l1Key, l2Key := orgCacheKeys(db, name)
+		c.del(ctx, l1Key, l2Key)
+	}
 }
 
 // InvalidateApplication evicts cached application lookups for each given
@@ -499,6 +522,69 @@ func cloneProvider(src *schema.Provider, db orm.DB) *schema.Provider {
 	if len(src.HttpHeaders) > 0 {
 		cp.HttpHeaders = maps.Clone(src.HttpHeaders)
 	}
+	if src.Id_ != "" {
+		cp.SetKey(nil)
+	}
+	if db != nil {
+		cp.Init(db)
+	}
+	return &cp
+}
+
+func cloneOrganization(src *schema.Organization, db orm.DB) *schema.Organization {
+	cp := *src
+	if len(src.PasswordOptions) > 0 {
+		cp.PasswordOptions = slices.Clone(src.PasswordOptions)
+	}
+	if len(src.CountryCodes) > 0 {
+		cp.CountryCodes = slices.Clone(src.CountryCodes)
+	}
+	if len(src.UserTypes) > 0 {
+		cp.UserTypes = slices.Clone(src.UserTypes)
+	}
+	if len(src.Tags) > 0 {
+		cp.Tags = slices.Clone(src.Tags)
+	}
+	if len(src.Languages) > 0 {
+		cp.Languages = slices.Clone(src.Languages)
+	}
+	if src.ThemeData != nil {
+		td := *src.ThemeData
+		cp.ThemeData = &td
+	}
+	if len(src.NavItems) > 0 {
+		cp.NavItems = slices.Clone(src.NavItems)
+	}
+	if len(src.UserNavItems) > 0 {
+		cp.UserNavItems = slices.Clone(src.UserNavItems)
+	}
+	if len(src.WidgetItems) > 0 {
+		cp.WidgetItems = slices.Clone(src.WidgetItems)
+	}
+	if len(src.MfaItems) > 0 {
+		cp.MfaItems = make([]*schema.MfaItem, len(src.MfaItems))
+		for i, m := range src.MfaItems {
+			if m != nil {
+				mc := *m
+				cp.MfaItems[i] = &mc
+			}
+		}
+	}
+	if len(src.AccountItems) > 0 {
+		cp.AccountItems = make([]*schema.AccountItem, len(src.AccountItems))
+		for i, a := range src.AccountItems {
+			if a != nil {
+				ac := *a
+				cp.AccountItems[i] = &ac
+			}
+		}
+	}
+	if len(src.LdapAttributes) > 0 {
+		cp.LdapAttributes = slices.Clone(src.LdapAttributes)
+	}
+	if src.Id_ != "" {
+		cp.SetKey(nil)
+	}
 	if db != nil {
 		cp.Init(db)
 	}
@@ -591,6 +677,49 @@ func cachePutProvider(ctx context.Context, db orm.DB, owner, name string, p *sch
 		c.l2.Set(ctx, l2Key, raw, c.ttl)
 	}
 	c.setL1Entry(l1Key, cacheEntry{data: raw, prov: tmpl, expiresAt: time.Now().Add(c.ttl)})
+}
+
+func cachedGetOrgByName(ctx context.Context, db orm.DB, name string) (*schema.Organization, bool) {
+	c := activeCache.Load()
+	if c == nil || name == "" {
+		return nil, false
+	}
+	l1Key, l2Key := orgCacheKeys(db, name)
+	e, ok := c.getEntry(ctx, l1Key, l2Key)
+	if !ok {
+		return nil, false
+	}
+	if e.org != nil {
+		return cloneOrganization(e.org, db), true
+	}
+	var o schema.Organization
+	if err := json.Unmarshal(e.data, &o); err != nil {
+		return nil, false
+	}
+	tmpl := cloneOrganization(&o, nil)
+	e.org = tmpl
+	c.setL1Entry(l1Key, e)
+	o.Init(db)
+	return &o, true
+}
+
+func cachePutOrgByName(ctx context.Context, db orm.DB, name string, o *schema.Organization) {
+	c := activeCache.Load()
+	if c == nil || name == "" || o == nil {
+		return
+	}
+	tmpl := cloneOrganization(o, nil)
+	l1Key, l2Key := orgCacheKeys(db, name)
+	var raw []byte
+	if c.l2 != nil {
+		var err error
+		raw, err = json.Marshal(tmpl)
+		if err != nil {
+			return
+		}
+		c.l2.Set(ctx, l2Key, raw, c.ttl)
+	}
+	c.setL1Entry(l1Key, cacheEntry{data: raw, org: tmpl, expiresAt: time.Now().Add(c.ttl)})
 }
 
 // FindLinkedProvider resolves a single sign-in-enabled provider link on app

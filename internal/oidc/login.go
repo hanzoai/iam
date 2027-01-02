@@ -299,15 +299,14 @@ func loginHandler(db orm.DB) zip.Handler {
 			return httpx.Err(c, "organization, username and password are required")
 		}
 
-		if ok, err := beginThrough(c, db, f); err != nil {
-			return httpx.Write(c, answerUnread("client", err))
-		} else if !ok {
-			return httpx.Err(c, OnlyCode)
-		}
-		members, err := servesMembers(ctx, db, f)
+		app, ok, err := beginThrough(c, db, f)
 		if err != nil {
 			return httpx.Write(c, answerUnread("client", err))
 		}
+		if !ok {
+			return httpx.Err(c, OnlyCode)
+		}
+		members := servesMembers(app, f.Organization)
 		user, err := resolveLoginUser(ctx, db, f.Organization, f.Username, members)
 		if err != nil {
 			// NEVER the resolver's own words. This is an UNAUTHENTICATED endpoint and
@@ -697,16 +696,12 @@ func resolveName(ctx context.Context, db orm.DB, org, name string, members bool)
 	return user, nil
 }
 
-// servesMembers reports whether this sign-in is for a SHARED application of the
-// org it names. Such an app serves the people org admits by membership, from homes
-// of their own, so its sign-in resolves them through org's roster
-// (store.MemberByIdentifier). Any other app searches only the org itself.
-func servesMembers(ctx context.Context, db orm.DB, f loginForm) (bool, error) {
-	app, err := ResolveApp(ctx, db, f.ClientId, f.Application)
-	if err = Unanswered("client", err); IsUnanswered(err) {
-		return false, err
-	}
-	return err == nil && app != nil && app.IsShared && app.ServesAnyOrg() && app.Organization == f.Organization, nil
+// servesMembers reports whether app is a SHARED application of org. Such an app
+// serves the people org admits by membership, from homes of their own, so its
+// sign-in resolves them through org's roster (store.MemberByIdentifier). Any
+// other app searches only the org itself.
+func servesMembers(app *schema.Application, org string) bool {
+	return app != nil && app.IsShared && app.ServesAnyOrg() && app.Organization == org
 }
 
 // resolveInOrg resolves the login identifier within one org, resolving NAME FIRST

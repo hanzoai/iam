@@ -168,6 +168,192 @@ func TestHotCache_ApplicationAndProviderL1L2AndInvalidation(t *testing.T) {
 	}
 }
 
+func TestHotCache_ProviderCloneAndOrganizationL1L2Invalidation(t *testing.T) {
+	db, err := Open("sqlite", ":memory:", "")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	l2 := newMemKV()
+	EnableCache(time.Minute, l2)
+	t.Cleanup(func() {
+		DisableCache()
+		UseKV(nil)
+	})
+
+	ctx := context.Background()
+	prov := orm.New[schema.Provider](db)
+	prov.Owner = "admin"
+	prov.Name = "provider-github"
+	prov.Type = "GitHub"
+	prov.ClientId = "gh-1"
+	prov.UserMapping = map[string]string{"email": "mail"}
+	prov.HttpHeaders = map[string]string{"X-Org": "hanzo"}
+	prov.SetId("admin/provider-github")
+	if err := prov.CreateCtx(ctx); err != nil {
+		t.Fatalf("create provider: %v", err)
+	}
+
+	p1, err := GetProvider(ctx, db, "admin", "provider-github")
+	if err != nil || p1 == nil || p1.ClientId != "gh-1" {
+		t.Fatalf("first GetProvider = (%+v, %v)", p1, err)
+	}
+	// Mutating maps on the returned copy must NOT mutate the L1 cached template.
+	p1.UserMapping["email"] = "mutated"
+	p1.HttpHeaders["X-Org"] = "mutated"
+	p2, err := GetProvider(ctx, db, "admin", "provider-github")
+	if err != nil || p2 == nil || p2.UserMapping["email"] != "mail" || p2.HttpHeaders["X-Org"] != "hanzo" {
+		t.Fatalf("L1 provider leaked mutation: %+v", p2)
+	}
+
+	org := orm.New[schema.Organization](db)
+	org.Owner = "admin"
+	org.Name = "hanzo"
+	org.DisplayName = "Hanzo"
+	org.PasswordType = "argon2id"
+	org.Tags = []string{"brand"}
+	org.ThemeData = &schema.ThemeData{ColorPrimary: "#ffffff"}
+	org.MfaItems = []*schema.MfaItem{{Name: "totp", Rule: "Optional"}}
+	org.SetId("admin/hanzo")
+	if err := org.CreateCtx(ctx); err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+
+	setsBefore := l2.sets.Load()
+	o1, err := GetOrganizationByName(ctx, db, "hanzo")
+	if err != nil || o1 == nil || o1.DisplayName != "Hanzo" {
+		t.Fatalf("first GetOrganizationByName = (%+v, %v)", o1, err)
+	}
+	if l2.sets.Load() != setsBefore+1 {
+		t.Fatalf("expected L2 set for org, got %d -> %d", setsBefore, l2.sets.Load())
+	}
+	// Mutate returned org slices/pointers -> must not leak into L1.
+	o1.Tags[0] = "tampered"
+	o1.ThemeData.ColorPrimary = "#000000"
+	o1.MfaItems[0].Rule = "Required"
+
+	getsBefore := l2.gets.Load()
+	o2, err := GetOrganizationByName(ctx, db, "hanzo")
+	if err != nil || o2 == nil {
+		t.Fatalf("second GetOrganizationByName = (%+v, %v)", o2, err)
+	}
+	if l2.gets.Load() != getsBefore {
+		t.Fatalf("expected L1 org hit without L2 get, gets %d -> %d", getsBefore, l2.gets.Load())
+	}
+	if o2.Tags[0] != "brand" || o2.ThemeData.ColorPrimary != "#ffffff" || o2.MfaItems[0].Rule != "Optional" {
+		t.Fatalf("L1 org leaked mutation: tags=%v theme=%+v mfa=%+v", o2.Tags, o2.ThemeData, o2.MfaItems[0])
+	}
+
+	// Clear L1 -> must serve from L2 KV and preserve usable Key().
+	activeCache.Load().mu.Lock()
+	activeCache.Load().l1 = make(map[string]cacheEntry)
+	activeCache.Load().mu.Unlock()
+	o3, err := GetOrganizationByName(ctx, db, "hanzo")
+	if err != nil || o3 == nil || o3.PasswordType != "argon2id" {
+		t.Fatalf("L2 GetOrganizationByName = (%+v, %v)", o3, err)
+	}
+	if l2.gets.Load() != getsBefore+1 {
+		t.Fatalf("expected L2 org hit after L1 clear, gets=%d", l2.gets.Load())
+	}
+	if gotKey := o3.Key().Encode(); gotKey != "admin/hanzo" {
+		t.Fatalf("L2 cached org Key().Encode() = %q, want admin/hanzo", gotKey)
+	}
+
+	// Update + InvalidateOrganization immediately surfaces new value.
+	org.DisplayName = "Hanzo AI"
+	if err := org.UpdateCtx(ctx); err != nil {
+		t.Fatalf("update org: %v", err)
+	}
+	InvalidateOrganization(ctx, db, "hanzo")
+	o4, err := GetOrganizationByName(ctx, db, "hanzo")
+	if err != nil || o4 == nil || o4.DisplayName != "Hanzo AI" {
+		t.Fatalf("post-invalidation org = (%+v, %v), want DisplayName=Hanzo AI", o4, err)
+	}
+}
+
+func TestEnrichProviders_ParallelAndDeduplicated(t *testing.T) {
+	db, err := Open("sqlite", ":memory:", "")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	l2 := newMemKV()
+	EnableCache(time.Minute, l2)
+	t.Cleanup(func() {
+		DisableCache()
+		UseKV(nil)
+	})
+
+	ctx := context.Background()
+	for _, spec := range []struct{ name, typ, cid string }{
+		{"provider-google", "Google", "g-cid"},
+		{"provider-github", "GitHub", "gh-cid"},
+		{"provider-apple", "Apple", "ap-cid"},
+		{"provider-discord", "Discord", "dc-cid"},
+	} {
+		p := orm.New[schema.Provider](db)
+		p.Owner, p.Name, p.Category, p.Type, p.ClientId = "admin", spec.name, "OAuth", spec.typ, spec.cid
+		p.SetId("admin/" + spec.name)
+		if err := p.CreateCtx(ctx); err != nil {
+			t.Fatalf("create %s: %v", spec.name, err)
+		}
+	}
+
+	inlineWeb3 := &schema.Provider{Type: "Web3Onboard", Category: "Web3"}
+	app := &schema.Application{
+		Owner: "admin",
+		Name:  "hanzo-app",
+		Providers: []*schema.ProviderItem{
+			{Name: "provider-google", CanSignIn: true},
+			{Name: "provider-github", CanSignIn: true},
+			{Name: "provider-apple", CanSignIn: true},
+			{Name: "provider-discord", CanSignIn: true},
+			{Name: "provider-google", CanSignUp: true}, // duplicate link
+			{Name: "provider-inline", CanSignIn: true, Provider: inlineWeb3},
+		},
+	}
+
+	if err := EnrichProviders(ctx, db, app); err != nil {
+		t.Fatalf("cold EnrichProviders: %v", err)
+	}
+	if app.Providers[0].Provider == nil || app.Providers[0].Provider.ClientId != "g-cid" ||
+		app.Providers[1].Provider == nil || app.Providers[1].Provider.ClientId != "gh-cid" ||
+		app.Providers[2].Provider == nil || app.Providers[2].Provider.ClientId != "ap-cid" ||
+		app.Providers[3].Provider == nil || app.Providers[3].Provider.ClientId != "dc-cid" {
+		t.Fatalf("unexpected enriched providers: %+v", app.Providers)
+	}
+	if app.Providers[4].Provider == nil || app.Providers[4].Provider.ClientId != "g-cid" {
+		t.Fatalf("duplicate provider link not populated: %+v", app.Providers[4])
+	}
+	if app.Providers[0].Provider == app.Providers[4].Provider {
+		t.Fatal("duplicate provider links aliased the same *schema.Provider pointer")
+	}
+	if app.Providers[5].Provider != inlineWeb3 {
+		t.Fatal("missing DB provider overwrote pre-populated inline Provider")
+	}
+
+	// Warm pass hits L1 cache for all 4 DB providers without touching L2.
+	getsBefore := l2.gets.Load()
+	warmApp := &schema.Application{
+		Owner: "admin",
+		Name:  "hanzo-app",
+		Providers: []*schema.ProviderItem{
+			{Name: "provider-google", CanSignIn: true},
+			{Name: "provider-github", CanSignIn: true},
+			{Name: "provider-apple", CanSignIn: true},
+			{Name: "provider-discord", CanSignIn: true},
+		},
+	}
+	if err := EnrichProviders(ctx, db, warmApp); err != nil {
+		t.Fatalf("warm EnrichProviders: %v", err)
+	}
+	if l2.gets.Load() != getsBefore {
+		t.Fatalf("expected warm EnrichProviders to hit L1, L2 gets %d -> %d", getsBefore, l2.gets.Load())
+	}
+}
+
 func TestNormalizeKVURL(t *testing.T) {
 	cases := []struct {
 		name      string

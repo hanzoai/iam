@@ -37,7 +37,7 @@ const (
 	zapKVFieldBody   = 12
 	zapKVRespStatus  = 0
 	zapKVRespBody    = 4
-	zapKVDefaultPort = "9653"
+	zapKVDefaultPort = "9999"
 	zapKVMaxFrame    = 16 << 20
 )
 
@@ -54,57 +54,103 @@ func isZAPKVScheme(raw string) bool {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(s, "zap+pq://") ||
 		strings.HasPrefix(s, "zap+purepq://") ||
+		strings.HasPrefix(s, "zap+unix://") ||
 		strings.HasPrefix(s, "zap+tls://") ||
 		strings.HasPrefix(s, "zap://")
 }
 
-// zapKVClient speaks Hanzo KV's native binary ZAP protocol (:9653)
-// unconditionally over Pure-PQ mTLS 1.3 (ML-KEM-1024 + FIPS 204 ML-DSA).
+// zapKVClient speaks Hanzo KV's native binary ZAP protocol unconditionally over
+// Pure-PQ mTLS 1.3 (:9999 default) for TCP endpoints, or over a local Unix
+// domain socket (zap:///path/to.sock).
 type zapKVClient struct {
+	network string
 	addr    string
 	tlsCfg  *tls.Config
 	timeout time.Duration
 	maxIdle int
 
 	mu        sync.Mutex
-	idle      []*tls.Conn
+	idle      []net.Conn
 	lastState *tls.ConnectionState
 	closed    atomic.Bool
 }
 
-func openZAPKV(ctx context.Context, rawURL string, tlsOverride *tls.Config) (*zapKVClient, error) {
+// parseZAPKVEndpoint validates rawURL and returns the transport network
+// ("tcp" or "unix"), dial address, optional TLS server_name, and optional
+// tls_dir query override.
+//
+// Canonical zap://<host>.zt (and legacy aliases zap+pq://, zap+purepq://)
+// resolve to TCP on default port 9999 with mandatory Pure-PQ mTLS 1.3.
+// Local Unix sockets use zap:///path/to.sock (or zap+unix:///path/to.sock).
+// Non-PQ zap+tls:// and Kubernetes *.svc.cluster.local hosts are refused.
+func parseZAPKVEndpoint(rawURL string) (network, addr, serverName, tlsDir string, err error) {
 	s := strings.TrimSpace(rawURL)
 	lower := strings.ToLower(s)
 	switch {
-	case strings.HasPrefix(lower, "zap://"):
-		return nil, fmt.Errorf("store: kv zap plaintext endpoint %q refused: %w", s, transport.ErrPurePQRequired)
 	case strings.HasPrefix(lower, "zap+tls://"):
-		return nil, fmt.Errorf("store: kv zap non-pure-PQ endpoint %q refused: %w", s, transport.ErrPurePQRequired)
-	case !strings.HasPrefix(lower, "zap+pq://") && !strings.HasPrefix(lower, "zap+purepq://"):
-		return nil, fmt.Errorf("store: kv zap unsupported scheme in %q", rawURL)
+		return "", "", "", "", fmt.Errorf("store: kv zap non-pure-PQ endpoint %q refused: %w", s, transport.ErrPurePQRequired)
+	case strings.HasPrefix(lower, "zap+unix://"):
+		sock := strings.TrimSpace(s[len("zap+unix://"):])
+		if i := strings.IndexByte(sock, '?'); i >= 0 {
+			sock = sock[:i]
+		}
+		if !strings.HasPrefix(sock, "/") || len(sock) <= 1 {
+			return "", "", "", "", fmt.Errorf("store: kv zap invalid unix socket path in %q", rawURL)
+		}
+		return "unix", sock, "", "", nil
+	case !strings.HasPrefix(lower, "zap://") &&
+		!strings.HasPrefix(lower, "zap+pq://") &&
+		!strings.HasPrefix(lower, "zap+purepq://"):
+		return "", "", "", "", fmt.Errorf("store: kv zap unsupported scheme in %q", rawURL)
 	}
 
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("store: kv zap parse url: %w", err)
+		return "", "", "", "", fmt.Errorf("store: kv zap parse url: %w", err)
 	}
+
+	// Local UDS: zap:///run/hanzo/kv.sock (empty host, absolute socket path).
+	if strings.EqualFold(u.Scheme, "zap") && u.Host == "" && strings.HasPrefix(u.Path, "/") {
+		if len(u.Path) <= 1 {
+			return "", "", "", "", fmt.Errorf("store: kv zap invalid unix socket path in %q", rawURL)
+		}
+		return "unix", u.Path, "", "", nil
+	}
+
 	host := u.Hostname()
 	if host == "" {
-		return nil, fmt.Errorf("store: kv zap missing host in %q", rawURL)
+		return "", "", "", "", fmt.Errorf("store: kv zap missing host in %q", rawURL)
+	}
+	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.HasSuffix(lowerHost, ".svc.cluster.local") || lowerHost == "svc.cluster.local" {
+		return "", "", "", "", fmt.Errorf("store: kv zap cluster-local host %q refused (use zap://<host>.zt or local UDS)", host)
 	}
 	port := u.Port()
 	if port == "" {
 		port = zapKVDefaultPort
 	}
-	addr := net.JoinHostPort(host, port)
-	serverName := strings.TrimSpace(u.Query().Get("server_name"))
+	addr = net.JoinHostPort(host, port)
+	serverName = strings.TrimSpace(u.Query().Get("server_name"))
+	tlsDir = strings.TrimSpace(u.Query().Get("tls_dir"))
+	return "tcp", addr, serverName, tlsDir, nil
+}
 
-	tlsCfg, err := buildPurePQKVClientTLS(addr, serverName, tlsOverride)
+func openZAPKV(ctx context.Context, rawURL string, tlsOverride *tls.Config) (*zapKVClient, error) {
+	network, addr, serverName, tlsDir, err := parseZAPKVEndpoint(rawURL)
 	if err != nil {
 		return nil, err
 	}
 
+	var tlsCfg *tls.Config
+	if network == "tcp" {
+		tlsCfg, err = buildPurePQKVClientTLS(addr, serverName, tlsDir, tlsOverride)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	c := &zapKVClient{
+		network: network,
 		addr:    addr,
 		tlsCfg:  tlsCfg,
 		timeout: 200 * time.Millisecond,
@@ -128,7 +174,7 @@ func firstNonEmptyEnv(keys ...string) string {
 	return ""
 }
 
-func buildPurePQKVClientTLS(addr, serverName string, base *tls.Config) (*tls.Config, error) {
+func buildPurePQKVClientTLS(addr, serverName, tlsDir string, base *tls.Config) (*tls.Config, error) {
 	var cfg *tls.Config
 	if base != nil {
 		cfg = base.Clone()
@@ -139,7 +185,11 @@ func buildPurePQKVClientTLS(addr, serverName string, base *tls.Config) (*tls.Con
 	certFile := firstNonEmptyEnv("KV_ZAP_TLS_CERT", "ZAP_TLS_CERT")
 	keyFile := firstNonEmptyEnv("KV_ZAP_TLS_KEY", "ZAP_TLS_KEY")
 	caFile := firstNonEmptyEnv("KV_ZAP_TLS_CA", "ZAP_TLS_CA")
-	if dir := strings.TrimSpace(os.Getenv("PQ_TLS_DIR")); dir != "" {
+	dir := strings.TrimSpace(os.Getenv("PQ_TLS_DIR"))
+	if dir == "" {
+		dir = strings.TrimSpace(tlsDir)
+	}
+	if dir != "" {
 		if certFile == "" {
 			certFile = filepath.Join(dir, "tls.crt")
 		}
@@ -218,11 +268,21 @@ func (c *zapKVClient) Close() error {
 	return firstErr
 }
 
-func (c *zapKVClient) dialPurePQ(ctx context.Context) (*tls.Conn, error) {
+func (c *zapKVClient) dial(ctx context.Context) (net.Conn, error) {
 	if c.closed.Load() {
 		return nil, transport.ErrClosed
 	}
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	if c.network == "unix" {
+		raw, err := dialer.DialContext(ctx, "unix", c.addr)
+		if err != nil {
+			return nil, fmt.Errorf("kv zap dial unix %s: %w", c.addr, err)
+		}
+		return raw, nil
+	}
+	if c.tlsCfg == nil {
+		return nil, fmt.Errorf("kv zap tcp requires Pure-PQ TLS: %w", transport.ErrPurePQRequired)
+	}
 	raw, err := dialer.DialContext(ctx, "tcp", c.addr)
 	if err != nil {
 		return nil, fmt.Errorf("kv zap dial %s: %w", c.addr, err)
@@ -246,7 +306,7 @@ func (c *zapKVClient) dialPurePQ(ctx context.Context) (*tls.Conn, error) {
 	return tc, nil
 }
 
-func (c *zapKVClient) getConn(ctx context.Context) (*tls.Conn, bool, error) {
+func (c *zapKVClient) getConn(ctx context.Context) (net.Conn, bool, error) {
 	if c.closed.Load() {
 		return nil, false, transport.ErrClosed
 	}
@@ -258,11 +318,11 @@ func (c *zapKVClient) getConn(ctx context.Context) (*tls.Conn, bool, error) {
 		return conn, true, nil
 	}
 	c.mu.Unlock()
-	conn, err := c.dialPurePQ(ctx)
+	conn, err := c.dial(ctx)
 	return conn, false, err
 }
 
-func (c *zapKVClient) putConn(conn *tls.Conn) {
+func (c *zapKVClient) putConn(conn net.Conn) {
 	if conn == nil {
 		return
 	}
