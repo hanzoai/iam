@@ -180,7 +180,7 @@ func TestMFA_enrollLifecycle(t *testing.T) {
 		t.Fatalf("enable: status=%d body=%v", st, m)
 	}
 	u, _ := store.GetUserByName(context.Background(), h.db, "hanzo", "alice")
-	if u == nil || u.TotpSecret != secret {
+	if u == nil || opened(u) != secret {
 		t.Fatalf("enable did not persist TotpSecret: %+v", u)
 	}
 	if u.PreferredMfaType != factor.App {
@@ -255,7 +255,7 @@ func TestMFA_theShippedClientShape(t *testing.T) {
 		t.Fatalf("enable (query addressing, body proof): status=%d body=%v — the client cannot enrol", st, m)
 	}
 	u, _ := store.GetUserByName(context.Background(), h.db, "hanzo", "alice")
-	if u.TotpSecret != secret || !factor.Has(u, factor.App) {
+	if opened(u) != secret || !factor.Has(u, factor.App) {
 		t.Fatalf("the factor did not land: %+v", u)
 	}
 }

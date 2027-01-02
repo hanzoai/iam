@@ -705,14 +705,23 @@ offer refresh, and at expiry (≤ 15 min) sign out locally rather than renew.
 ## Credentials at rest — sealed under a key outside the database
 
 `internal/seal`: AES-256-GCM, `$seal$<id>$<base64(nonce, ciphertext, tag)>`, bound
-to `schema.User.Anchor` and the purpose (`password`, `totp`).
+to `schema.User.Anchor` and the purpose (`password`, `totp`). `PasswordHash` is
+seal(argon2id); `TotpSecret` is sealed; recovery codes are bcrypt digests. Earlier
+forms are accepted and rewritten after the next sign-in (`users.Convert`), or all at
+once by `iam seal`.
 
 - Key file: `$IAM_SIGNING_KEYS/seal`, `<id> <base64 of 32 bytes>` per line. KMS
   `prod` `/iam` `seal`. Read on every use.
 - `server.RequireSigning` refuses without it, and when it does not open the check
   value (kind `seals`, one row, written by the first boot).
+- `iam seal` reports the values held per key id; `--apply` rewrites them and the
+  check value under the first key. Passwords keep their type: sealed bcrypt becomes
+  argon2id at its next sign-in. Safe to stop and run again.
+- Rotate: add the new line second, wait for every replica to mount it, move it
+  first, run `iam seal --apply`. Drop the old line only when it counts nothing.
+- A row whose owner or name changes is re-bound with `factor.Bind`.
 - Losing the key loses every sealed password and authenticator. Back it up apart
-  from the database.
+  from the database; older backups hold the values in their earlier form.
 
 ## Delegation — a run acts and bills as its person, for model calls only
 

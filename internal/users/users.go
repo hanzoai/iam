@@ -452,8 +452,15 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 		}
 	}
 	if hash != "" {
-		u.PasswordHash = hash
+		sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
+		if err != nil {
+			return nil, zip.ErrInternal("seal password: " + err.Error())
+		}
+		u.PasswordHash = sealed
 		u.PasswordType = cred.TypeArgon2id
+	}
+	if _, err := factor.Protect(u); err != nil {
+		return nil, zip.ErrInternal("protect factors: " + err.Error())
 	}
 	now := nowRFC3339()
 	u.CreatedTime, u.UpdatedTime = now, now
@@ -729,7 +736,11 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if err != nil {
 			return nil, zip.ErrInternal("hash password: " + err.Error())
 		}
-		u.PasswordHash = hash
+		sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
+		if err != nil {
+			return nil, zip.ErrInternal("seal password: " + err.Error())
+		}
+		u.PasswordHash = sealed
 		u.PasswordType = cred.TypeArgon2id
 		u.PasswordSalt = ""
 	}

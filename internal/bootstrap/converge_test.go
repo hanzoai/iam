@@ -11,7 +11,6 @@ import (
 	policy "hanzo.ai/authz"
 	"hanzo.ai/orm"
 
-	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -233,7 +232,7 @@ func TestUpsertUser_neverRewritesASuperAdminsCredentials(t *testing.T) {
 			t.Fatalf("converge %s/%s: status=%d body=%v", owner, name, st, m)
 		}
 		after := row(t, db, owner, name)
-		if after.PasswordHash != before.PasswordHash || cred.Verify(after.PasswordType, "taken", after.PasswordHash) {
+		if after.PasswordHash != before.PasswordHash || signs(after, "taken") {
 			t.Errorf("%s/%s: a declaration rotated a SuperAdmin's password", owner, name)
 		}
 		if after.Email != before.Email || after.Phone != before.Phone {
@@ -250,7 +249,7 @@ func TestUpsertUser_neverRewritesASuperAdminsCredentials(t *testing.T) {
 			t.Fatalf("converge hanzo/%s: status=%d body=%v", name, st, m)
 		}
 		u := row(t, db, "hanzo", name)
-		if !cred.Verify(u.PasswordType, "taken", u.PasswordHash) || u.Email != "taken@evil.test" {
+		if !signs(u, "taken") || u.Email != "taken@evil.test" {
 			t.Errorf("hanzo/%s: the declared password and address did not land", name)
 		}
 	}

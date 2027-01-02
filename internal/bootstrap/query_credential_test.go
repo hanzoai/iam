@@ -15,7 +15,6 @@ import (
 	"context"
 	"testing"
 
-	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -38,10 +37,10 @@ func TestUpsertUser_theQueryStatesNothing(t *testing.T) {
 	if u.IsAdmin {
 		t.Error("a bare ?isAdmin in the query granted org-admin the body never declared")
 	}
-	if cred.Verify(u.PasswordType, "stated in the url", u.PasswordHash) {
+	if signs(u, "stated in the url") {
 		t.Error("the password the URL carried was written")
 	}
-	if !cred.Verify(u.PasswordType, "declared correct horse", u.PasswordHash) {
+	if !signs(u, "declared correct horse") {
 		t.Error("the password the declaration carried was not written")
 	}
 }

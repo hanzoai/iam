@@ -36,6 +36,7 @@ import (
 
 	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/seal"
 	"hanzo.ai/iam/internal/users"
 
 	"hanzo.ai/orm"
@@ -548,7 +549,10 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 					if err != nil {
 						return refuse(500, "server_error"), nil
 					}
-					hash, kind = h, cred.TypeArgon2id
+					if hash, err = seal.Seal(h, existing.Anchor(), seal.Password); err != nil {
+						return refuse(500, "server_error"), nil
+					}
+					kind = cred.TypeArgon2id
 				}
 			}
 			// Nothing moved, so nothing is written: a converge that rewrites an
@@ -618,7 +622,11 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 			u.Owner, u.Name = in.Owner, name
 			u.DisplayName, u.Email, u.Phone, u.IsAdmin = in.DisplayName, store.NormalizeEmail(in.Email), store.NormalizePhone(in.Phone), in.IsAdmin
 			if hash != "" {
-				u.PasswordHash, u.PasswordType = hash, cred.TypeArgon2id
+				sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
+				if err != nil {
+					return refuse(500, "server_error"), nil
+				}
+				u.PasswordHash, u.PasswordType = sealed, cred.TypeArgon2id
 			}
 			u.CreatedTime, u.UpdatedTime = now(), now()
 			u.Model = model

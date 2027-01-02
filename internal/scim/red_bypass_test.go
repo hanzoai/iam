@@ -19,8 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/crypto/bcrypt"
-
+	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/store"
 )
 
@@ -85,8 +84,7 @@ func TestRed_nonAdmin_takesOverAdmin_viaPATCH(t *testing.T) {
 		t.Errorf("VULN: regular user PATCH of another user returned %d, want 403; body=%s", status, resp)
 	}
 	boss, _ := store.GetUserByName(context.Background(), h.db, "hanzo", "boss")
-	if boss != nil && boss.PasswordType == "bcrypt" &&
-		bcrypt.CompareHashAndPassword([]byte(boss.PasswordHash), []byte(attackerPw)) == nil {
+	if took, _ := users.VerifyPassword(boss, attackerPw, ""); took {
 		t.Errorf("VULN: regular user alice reset org-admin boss's password to a value she chose — full account takeover of an org-admin via SCIM PATCH")
 	}
 }

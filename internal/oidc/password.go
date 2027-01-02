@@ -17,6 +17,7 @@ import (
 	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/otp"
+	"hanzo.ai/iam/internal/seal"
 	"hanzo.ai/iam/internal/sessions"
 	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
@@ -311,7 +312,11 @@ func putPasswordHandler(db orm.DB) zip.TypedHandler[passwordBody, httpx.Answer] 
 						return errCodeGone
 					}
 				}
-				u.PasswordHash = hash
+				sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
+				if err != nil {
+					return err
+				}
+				u.PasswordHash = sealed
 				u.PasswordType = cred.TypeArgon2id
 				u.PasswordSalt = ""
 				u.SigninWrongTimes = 0

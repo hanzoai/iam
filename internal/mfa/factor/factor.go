@@ -10,6 +10,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,6 +112,44 @@ func Step(u *schema.User, passcode string, now time.Time) (int64, bool, error) {
 	return 0, false, nil
 }
 
+// Protect puts u's factor material in the form a row keeps it: the authenticator
+// secret sealed under the current key, every recovery code a digest. It reports
+// whether anything changed, and leaves u's own slice unwritten. Codes are
+// converted first, so a secret that does not open does not keep them clear.
+func Protect(u *schema.User) (bool, error) {
+	changed := false
+	if slices.ContainsFunc(u.RecoveryCodes, bare) {
+		codes := slices.Clone(u.RecoveryCodes)
+		for i, code := range codes {
+			if !bare(code) {
+				continue
+			}
+			digest, err := HashRecovery(code)
+			if err != nil {
+				return false, err
+			}
+			codes[i] = digest
+		}
+		u.RecoveryCodes, changed = codes, true
+	}
+	if u.TotpSecret == "" || seal.Current(u.TotpSecret) {
+		return changed, nil
+	}
+	secret, err := seal.Open(u.TotpSecret, u.Anchor(), seal.TOTP)
+	if err != nil {
+		return changed, err
+	}
+	sealed, err := seal.Seal(secret, u.Anchor(), seal.TOTP)
+	if err != nil {
+		return changed, err
+	}
+	u.TotpSecret = sealed
+	return true, nil
+}
+
+// bare reports whether a stored recovery code is still the code itself.
+func bare(code string) bool { return code != "" && !isBcrypt(code) }
+
 // Bind moves u's sealed values from the anchor they were sealed under to u's
 // own, for a row whose owner or name is changing.
 func Bind(u *schema.User, from string) error {
@@ -180,11 +219,9 @@ func HashRecoveryCodes(plain []string) ([]string, error) {
 // matched. A hit is DELETED from u.RecoveryCodes in place — one-time use — and the
 // caller persists the row.
 //
-// Stored codes are bcrypt digests, but every code migrated from v1 is PLAINTEXT
-// (object/mfa.go:81 compares in the clear), so a stored value that is not a digest
-// is compared literally. The algorithm is a property of the stored value, never a
-// constant — the same rule the password path lives by. A legacy hit is spent and
-// removed like any other, so the plaintext dies on first use.
+// Stored codes are bcrypt digests. A code migrated from v1 is plaintext until
+// [Protect] converts it at a sign-in, and is compared literally until then. The
+// algorithm is a property of the stored value.
 func UseRecovery(u *schema.User, code string) bool {
 	return SpendRecovery(u, MatchRecovery(u, code))
 }
@@ -225,7 +262,7 @@ func recoveryMatches(stored, code string) bool {
 	if isBcrypt(stored) {
 		return bcrypt.CompareHashAndPassword([]byte(stored), []byte(code)) == nil
 	}
-	return stored != "" && stored == code
+	return stored != "" && subtle.ConstantTimeCompare([]byte(stored), []byte(code)) == 1
 }
 
 // isBcrypt reports whether s is a bcrypt digest by asking the library's own parser
@@ -716,9 +753,13 @@ func Copy(dst, src *schema.User) {
 // recovery code, remember a device. The scoping is what makes it safe: the row is
 // loaded fresh and Copy overlays exactly the multi-factor columns, so an isAdmin,
 // a balance, or a password digest arriving on an MFA request reaches nothing.
+// What it writes is in the [Protect]ed form.
 func Save(ctx context.Context, db orm.DB, u *schema.User) error {
 	if u == nil {
 		return errNoUser
+	}
+	if _, err := Protect(u); err != nil {
+		return err
 	}
 	return db.RunInTransaction(ctx, func(tx orm.DB) error {
 		stored, err := store.GetUserByName(ctx, tx, u.Owner, u.Name)
