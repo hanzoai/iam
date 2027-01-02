@@ -230,7 +230,7 @@ type Token struct {
 	Actor  string `json:"actor,omitempty" url:"-"`
 	Reason string `json:"reason,omitempty" url:"-"`
 
-	Lapse string `json:"lapse,omitempty" orm:"index" url:"-"`
+	Lapse string `json:"lapse,omitempty" url:"-"`
 }
 
 // Issued is when the grant the row records was given, in Unix seconds, or 0 when

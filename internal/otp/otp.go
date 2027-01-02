@@ -457,7 +457,7 @@ func replace(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, use
 		return ErrTooSoon
 	}
 	if err == nil {
-		store.Reap(ctx, db, "verifications", now)
+		store.Reap("verifications", now)
 	}
 	return err
 }

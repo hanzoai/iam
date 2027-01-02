@@ -262,7 +262,7 @@ func grantRow(ctx context.Context, db orm.DB, row *schema.Token, since int64) er
 		return store.PersistToken(ctx, tx, row)
 	})
 	if err == nil {
-		store.Reap(ctx, db, "tokens", nowFunc())
+		store.Reap("tokens", nowFunc())
 	}
 	return err
 }

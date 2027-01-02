@@ -9,11 +9,12 @@ import "time"
 // can be used, and 0 when the row does not say, which means it is kept.
 //
 // Lapse is End written as a fixed-width UTC timestamp, so that it sorts and
-// compares as text under an index on both SQLite and SQL (a numeric comparison
-// uses no index there). It only says when a row is worth looking at: removal is
+// compares as text. It only says when a row is worth looking at: removal is
 // decided again from the row itself (store.Reap). It is set on every write of
 // the model and never moves earlier, so a removal that found the row still
-// needed can put it off.
+// needed can put it off. The field carries no orm:"index" on purpose: the orm
+// would build it with a plain CREATE INDEX on first query, blocking writes. The
+// operator makes the index (LLM.md).
 
 // CodeTTL is how long a one-time verification code is accepted.
 const CodeTTL = 10 * time.Minute

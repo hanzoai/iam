@@ -126,7 +126,7 @@ func fileChallenge(ctx context.Context, db orm.DB, ch schema.LoginChallenge, ttl
 	if err := c.CreateCtx(ctx); err != nil {
 		return "", err
 	}
-	store.Reap(ctx, db, "login_challenges", now)
+	store.Reap("login_challenges", now)
 	return id, nil
 }
 

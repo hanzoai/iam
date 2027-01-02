@@ -48,5 +48,5 @@ type VerificationRecord struct {
 	// reads as zero — the right starting value.
 	Attempts int `json:"attempts,omitempty"`
 
-	Lapse string `json:"lapse,omitempty" orm:"index"`
+	Lapse string `json:"lapse,omitempty"`
 }

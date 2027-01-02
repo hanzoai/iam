@@ -74,5 +74,5 @@ type LoginChallenge struct {
 	// resumes is refused to an account that voided its sign-ins since.
 	Proved int64 `json:"proved"`
 
-	Lapse string `json:"lapse,omitempty" orm:"index"`
+	Lapse string `json:"lapse,omitempty"`
 }

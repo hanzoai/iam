@@ -99,7 +99,7 @@ func rememberDemand(ctx context.Context, db orm.DB, key string, d demand) error 
 	if err := c.CreateCtx(ctx); err != nil {
 		return err
 	}
-	store.Reap(ctx, db, "login_challenges", now)
+	store.Reap("login_challenges", now)
 	return nil
 }
 
