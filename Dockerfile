@@ -5,8 +5,8 @@
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 ENV GOTOOLCHAIN=auto \
-    GOPRIVATE=github.com/hanzokv/* \
-    GONOSUMDB=github.com/hanzokv/*
+    GOPRIVATE=github.com/hanzokv/*,hanzo.ai/kv,hanzo.ai/kv/* \
+    GONOSUMDB=github.com/hanzokv/*,hanzo.ai/kv,hanzo.ai/kv/*
 WORKDIR /src
 
 # Cache the module graph before copying the source. Every module iam requires,

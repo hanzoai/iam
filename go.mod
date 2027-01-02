@@ -27,7 +27,6 @@ require (
 	github.com/goccy/go-yaml v1.19.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
-	github.com/hanzokv/go/v9 v9.23.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/mr-tron/base58 v1.3.0
 	github.com/pquerna/otp v1.5.0
@@ -37,6 +36,7 @@ require (
 	golang.org/x/sync v0.22.0
 	hanzo.ai/account v0.3.4
 	hanzo.ai/authz v1.10.60-0.20261227084507-15fee48fc33c
+	hanzo.ai/kv/v10 v10.0.0
 	hanzo.ai/orm v0.6.59-0.20261227073853-ff67232c2916
 	hanzo.ai/outbound v1.0.1
 	lux.network/connect/go v0.1.5
@@ -70,6 +70,7 @@ require (
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/gorilla/rpc v1.2.1 // indirect
 	github.com/grandcat/zeroconf v1.0.0 // indirect
+	github.com/hanzokv/go/v9 v9.23.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

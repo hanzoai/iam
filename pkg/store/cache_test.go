@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	kv "github.com/hanzokv/go/v9"
+	kv "hanzo.ai/kv/v10"
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
