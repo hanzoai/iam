@@ -2295,7 +2295,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entities_parent ON _entities (parent
 `iam prune [dir] --store sql --sql-addr postgres://…` (a `-tags migration`
 build, which links the driver) counts, or copies to
 `dir/<kind>.jsonl` (without secrets) and removes, including audit rows older
-than 90 days (never consent evidence). It refuses to start while an index above
+than 90 days (never the record of a privileged act: `privileged`). It refuses to start while an index above
 is missing. It is how rows written before `lapse` go. After checking the copies,
 the emptied rows can be deleted for good, in batches:
 

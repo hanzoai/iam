@@ -288,6 +288,7 @@ func TestPrune(t *testing.T) {
 		a.Owner, a.Organization, a.Name, a.CreatedTime = owner, owner, name, at.UTC().Format(time.RFC3339)
 		a.SetId(owner + "/" + name)
 		a.Object = `{"clientSecret":"secret-object","name":"x"}`
+		a.Response = "secret-response, not JSON"
 		if len(action) > 0 {
 			a.Action = action[0]
 		}
@@ -300,6 +301,10 @@ func TestPrune(t *testing.T) {
 	record("ghost", "nobody", now.Add(-2*AuditKeep))
 	record("bare", "bare", now.Add(-2*AuditKeep))
 	record("consent", "acme", now.Add(-2*AuditKeep), schema.ActionConsentTraining)
+	record("super", "acme", now.Add(-2*AuditKeep), schema.ActionSuperAdmin)
+	record("rotate", "acme", now.Add(-2*AuditKeep), schema.ActionKeyRotate)
+	record("carried", "acme", now.Add(-2*AuditKeep), "delete-organization")
+	record("rule", "acme", now.Add(-2*AuditKeep), "update-permission")
 
 	count := func(report []Pruned) (dead, removed int) {
 		for _, r := range report {
@@ -328,7 +333,8 @@ func TestPrune(t *testing.T) {
 			t.Errorf("%s: there = %v", name, !kept)
 		}
 	}
-	for id, kept := range map[string]bool{"acme/old": false, "acme/edge": true, "nobody/ghost": true, "bare/bare": true, "acme/consent": true} {
+	for id, kept := range map[string]bool{"acme/old": false, "acme/edge": true, "nobody/ghost": true, "bare/bare": true, "acme/consent": true,
+		"acme/super": true, "acme/rotate": true, "acme/carried": true, "acme/rule": true} {
 		if _, err := orm.Get[schema.AuditLog](db, id); (err == nil) != kept {
 			t.Errorf("%s: %v", id, err)
 		}

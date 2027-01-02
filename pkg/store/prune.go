@@ -31,6 +31,28 @@ import (
 // from the trail looks back a day at most.
 const AuditKeep = 90 * 24 * time.Hour
 
+// privilegedWords mark an action or address of a row that the platform's own
+// names do not, such as one carried over from an earlier IAM.
+var privilegedWords = []string{
+	"organization", "role", "permission", "user", "member", "password", "secret",
+	"token", "key", "cert", "provider", "application", "ssh", "mfa", "impersonat", "admin",
+}
+
+// privileged reports whether an audit row records an act of authority, which is
+// kept for good: every action the platform writes about itself (SuperAdmin,
+// credentials, keys, memberships, admins, consent), anything done by or in the
+// admin org, and anything whose action or address names what authority is made
+// of. In doubt a row is kept.
+func privileged(a *schema.AuditLog) bool {
+	if schema.PlatformWritten(a.Action) || policy.IsReservedOrg(a.Owner) ||
+		policy.IsReservedOrg(a.Organization) || strings.HasPrefix(a.User, policy.AdminOrg+"/") {
+		return true
+	}
+	what, _, _ := strings.Cut(a.RequestUri, "?")
+	what = strings.ToLower(a.Action + " " + strings.TrimPrefix(what, "/v1/iam/"))
+	return slices.ContainsFunc(privilegedWords, func(w string) bool { return strings.Contains(what, w) })
+}
+
 // pruneRows is how many rows are read, written out and removed at a time.
 const pruneRows = 200
 
@@ -319,13 +341,13 @@ func prunable(ctx context.Context, db orm.DB, kind string, doc json.RawMessage, 
 }
 
 // oldRecord reports whether an audit row is older than AuditKeep and may go.
-// Evidence of consent never does. A row is also what keeps the name of an
+// The record of a privileged act never does (privileged). A row is also what keeps the name of an
 // organization from being taken again (OrgHeld), so one naming an organization
 // goes only when something else keeps the name: its tombstone, or its row with a
 // founder.
 func oldRecord(ctx context.Context, db orm.DB, doc json.RawMessage, now time.Time, held map[string]bool) (bool, error) {
 	var a schema.AuditLog
-	if err := json.Unmarshal(doc, &a); err != nil || a.Action == schema.ActionConsentTraining {
+	if err := json.Unmarshal(doc, &a); err != nil || privileged(&a) {
 		return false, nil
 	}
 	at, err := time.Parse(time.RFC3339, a.CreatedTime)
@@ -333,7 +355,7 @@ func oldRecord(ctx context.Context, db orm.DB, doc json.RawMessage, now time.Tim
 		return false, nil
 	}
 	for _, name := range []string{a.Owner, a.Organization} {
-		if name == "" || policy.IsReservedOrg(name) {
+		if name == "" {
 			continue
 		}
 		ok, known := held[name]
@@ -464,7 +486,8 @@ func hashed(s string) string {
 }
 
 // redactRecord takes the secrets out of an audit row: the query of its address,
-// and the secret keys of a request or answer that is JSON.
+// and the secret keys of a request or answer that is a JSON object or list. Any
+// other body is not copied, only its length and hash.
 func redactRecord(fields map[string]json.RawMessage) {
 	var uri string
 	if json.Unmarshal(fields["requestUri"], &uri) == nil {
@@ -474,7 +497,18 @@ func redactRecord(fields map[string]json.RawMessage) {
 	for _, f := range []string{"object", "response"} {
 		var text string
 		var v any
-		if json.Unmarshal(fields[f], &text) != nil || json.Unmarshal([]byte(text), &v) != nil {
+		if json.Unmarshal(fields[f], &text) != nil || text == "" {
+			delete(fields, f)
+			continue
+		}
+		ok := json.Unmarshal([]byte(text), &v) == nil
+		switch v.(type) {
+		case map[string]any, []any:
+		default:
+			ok = false
+		}
+		if !ok {
+			fields[f], _ = json.Marshal(fmt.Sprintf("length=%d sha256=%s", len(text), hashed(text)))
 			continue
 		}
 		redact(v)
