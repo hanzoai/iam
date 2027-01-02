@@ -14,6 +14,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/keys"
+	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -290,7 +291,11 @@ func provision(ctx context.Context, db orm.DB, cl claim) (provisioned, error) {
 			}
 		}
 		if cl.move && (user.Owner != cl.slug || !user.IsAdmin) {
+			anchor := user.Anchor()
 			user.Owner = cl.slug
+			if err := factor.Bind(user, anchor); err != nil {
+				return broken(err)
+			}
 			user.IsAdmin = true
 			user.UpdatedTime = provisionNow()
 			if err := user.UpdateCtx(ctx); err != nil {

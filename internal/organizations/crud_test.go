@@ -43,13 +43,13 @@ func freshDB(t *testing.T) orm.DB {
 }
 
 // put files an organization under the reserved owner, which is where the registry
-// holds every tenant. MasterPassword is seeded so a masked answer is visible.
+// holds every tenant. MasterVerificationCode is seeded so a masked answer is visible.
 func put(t *testing.T, db orm.DB, name string) {
 	t.Helper()
 	o := orm.New[schema.Organization](db)
 	o.Owner, o.Name = policy.AdminOrg, name
 	o.DisplayName = name
-	o.MasterPassword = "hunter2"
+	o.MasterVerificationCode = "hunter2"
 	o.PasswordType = "bcrypt"
 	o.CreatedTime = time.Now().UTC().Format(time.RFC3339)
 	o.SetId(policy.AdminOrg + "/" + name)
@@ -247,7 +247,7 @@ func TestCreate_success(t *testing.T) {
 
 	t.Run("stamps a creation instant when none is sent", func(t *testing.T) {
 		in := createIn(policy.AdminOrg, "acme")
-		in.MasterPassword = "hunter2"
+		in.MasterVerificationCode = "hunter2"
 		got, err := api.Create(ctx, in)
 		if err != nil {
 			t.Fatalf("create: %v", err)
@@ -258,8 +258,8 @@ func TestCreate_success(t *testing.T) {
 		if got.CreatedTime == "" {
 			t.Fatal("createdTime was not stamped")
 		}
-		if got.MasterPassword != "***" {
-			t.Fatalf("masterPassword = %q, want it masked", got.MasterPassword)
+		if got.MasterVerificationCode != "***" {
+			t.Fatalf("masterVerificationCode = %q, want it masked", got.MasterVerificationCode)
 		}
 	})
 

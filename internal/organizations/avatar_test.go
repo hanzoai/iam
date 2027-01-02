@@ -72,7 +72,7 @@ func newHarness(t *testing.T) *harness {
 	seedUser(t, db, "orgb", "bob", true)      // administers a different tenant
 
 	// Every organization row is filed under the admin owner; the org's NAME is
-	// the tenant. MasterPassword is seeded because it is what proves this write
+	// the tenant. MasterVerificationCode is seeded because it is what proves this write
 	// touches two fields and no others.
 	seedOrg(t, db, "hanzo")
 	seedOrg(t, db, "orgb")
@@ -268,8 +268,8 @@ func TestSetAvatar_touchesNothingElse(t *testing.T) {
 	}
 
 	after := h.stored(t, "hanzo")
-	if after.MasterPassword != before.MasterPassword {
-		t.Fatalf("masterPassword became %q, want it untouched at %q", after.MasterPassword, before.MasterPassword)
+	if after.MasterVerificationCode != before.MasterVerificationCode {
+		t.Fatalf("masterVerificationCode became %q, want it untouched at %q", after.MasterVerificationCode, before.MasterVerificationCode)
 	}
 	if after.DisplayName != before.DisplayName || after.Logo != before.Logo {
 		t.Fatalf("displayName/logo moved: %q/%q, want %q/%q",
@@ -283,7 +283,7 @@ func TestSetAvatar_touchesNothingElse(t *testing.T) {
 // The answer is the same masked row every other organization read returns: the
 // caller reads its new mark straight off it, and no secret rides along.
 //
-// The mask is also why this operation exists. `masterPassword` comes back "***",
+// The mask is also why this operation exists. `masterVerificationCode` comes back "***",
 // so a client that read an organization, changed one field and posted the whole
 // record to update would write the mask over the real value.
 func TestSetAvatar_answerIsTheMaskedRow(t *testing.T) {
@@ -303,8 +303,8 @@ func TestSetAvatar_answerIsTheMaskedRow(t *testing.T) {
 	if got.Emoji != "🦁" {
 		t.Fatalf("answered emoji = %q, want 🦁 — the caller reads the new mark off the answer", got.Emoji)
 	}
-	if got.MasterPassword != "***" {
-		t.Fatalf("answered masterPassword = %q, want it masked", got.MasterPassword)
+	if got.MasterVerificationCode != "***" {
+		t.Fatalf("answered masterVerificationCode = %q, want it masked", got.MasterVerificationCode)
 	}
 }
 
@@ -376,7 +376,7 @@ func seedOrg(t *testing.T, db orm.DB, name string) {
 	o.Owner, o.Name = policy.AdminOrg, name
 	o.DisplayName = strings.ToUpper(name[:1]) + name[1:]
 	o.Logo = "https://s3.hanzo.ai/logos/" + name + ".svg"
-	o.MasterPassword = "hunter2"
+	o.MasterVerificationCode = "hunter2"
 	o.PasswordType = "bcrypt"
 	o.CreatedTime = time.Now().UTC().Format(time.RFC3339)
 	o.SetId(policy.AdminOrg + "/" + name)

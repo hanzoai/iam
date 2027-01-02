@@ -163,7 +163,7 @@ func TestResetRefusesACodeMintedForAnotherAccount(t *testing.T) {
 		t.Errorf("msg = %q, want the one opaque refusal %q", msg, errPasswordCode)
 	}
 	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-	if users.VerifyPassword(u, "stolen account", "") {
+	if matches(u, "stolen account") {
 		t.Error("the digest was replaced anyway")
 	}
 }
@@ -180,7 +180,7 @@ func TestRotationNeedsTheCurrentPassword(t *testing.T) {
 		t.Fatal("a wrong current password rotated the credential")
 	}
 	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-	if users.VerifyPassword(u, "new correct horse", "") {
+	if matches(u, "new correct horse") {
 		t.Fatal("the digest moved on a refused rotation")
 	}
 
@@ -209,14 +209,14 @@ func TestRotationIgnoresAnAccountNamedInTheBody(t *testing.T) {
 		t.Fatalf("the rotation was refused: status=%d env=%v", status, env)
 	}
 	bob, _ := store.GetUserByName(ctx, db, "hanzo", "bob")
-	if users.VerifyPassword(bob, "alice wrote this", "") {
+	if matches(bob, "alice wrote this") {
 		t.Fatal("alice wrote bob's password by naming him in the body")
 	}
-	if !users.VerifyPassword(bob, "bob's password", "") {
+	if !matches(bob, "bob's password") {
 		t.Fatal("bob's credential was disturbed")
 	}
 	alice, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-	if !users.VerifyPassword(alice, "alice wrote this", "") {
+	if !matches(alice, "alice wrote this") {
 		t.Fatal("the caller's own password was not the one written")
 	}
 }
@@ -276,7 +276,7 @@ func TestResetEnforcesThePasswordPolicy(t *testing.T) {
 				t.Fatalf("%q was accepted", pw)
 			}
 			u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-			if users.VerifyPassword(u, pw, "") {
+			if matches(u, pw) {
 				t.Fatal("the refused password was written anyway")
 			}
 		})
@@ -301,7 +301,7 @@ func TestRecoveryByTextAcceptsEitherSpelling(t *testing.T) {
 		t.Fatalf("a texted recovery was refused: status=%d env=%v", status, env)
 	}
 	u, _ := store.GetUserByName(ctx, db, "hanzo", "carol")
-	if !users.VerifyPassword(u, "new correct horse", "") {
+	if !matches(u, "new correct horse") {
 		t.Fatal("the new password was not written")
 	}
 }
@@ -369,7 +369,7 @@ func TestResetDoesNotBurnCodeOnPasswordPolicyFailure(t *testing.T) {
 		t.Fatalf("valid password after policy rejections was refused: status=%d env=%v", status, env)
 	}
 	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-	if !users.VerifyPassword(u, "ValidPassword123!", "") {
+	if !matches(u, "ValidPassword123!") {
 		t.Fatal("the valid password was not persisted")
 	}
 
@@ -394,7 +394,7 @@ func TestResetTrimsWhitespaceOnUsernameAndCode(t *testing.T) {
 		t.Fatalf("password reset with padded username/code failed: status=%d env=%v", status, env)
 	}
 	u, _ := store.GetUserByName(ctx, db, "hanzo", "alice")
-	if !users.VerifyPassword(u, "new trimmed password", "") {
+	if !matches(u, "new trimmed password") {
 		t.Fatal("new password was not persisted")
 	}
 }

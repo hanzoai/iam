@@ -6,7 +6,10 @@ package main
 import (
 	"context"
 	"crypto/mldsa"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,6 +82,10 @@ func bootstrapLocalDev(ctx context.Context, db orm.DB, dbPath string) error {
 		return fmt.Errorf("local dev signing key: %w", err)
 	}
 
+	if err := ensureLocalDevSealKey(filepath.Join(keysDir, keyring.Seal)); err != nil {
+		return fmt.Errorf("local dev seal key: %w", err)
+	}
+
 	if err := os.Setenv("IAM_DEV_HOST_RELATIVE", "1"); err != nil {
 		return fmt.Errorf("set IAM_DEV_HOST_RELATIVE: %w", err)
 	}
@@ -146,6 +153,22 @@ func bootstrapLocalDev(ctx context.Context, db orm.DB, dbPath string) error {
 	}
 	fmt.Fprintf(os.Stderr, "iam: local dev mode (zero-env SQLite) — host-relative issuer, %s ML-DSA-65 key at %s\n", action, keyPath)
 	return nil
+}
+
+// ensureLocalDevSealKey writes a random seal key once and keeps it: a new one
+// would close every credential already sealed in the dev database.
+func ensureLocalDevSealKey(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	raw := make([]byte, 32)
+	rand.Read(raw)
+	_, err = fmt.Fprintf(f, "local %s\n", base64.StdEncoding.EncodeToString(raw))
+	return errors.Join(err, f.Close())
 }
 
 func ensureLocalDevMLDSA65Key(keyPath string) (pubPEM string, created bool, err error) {

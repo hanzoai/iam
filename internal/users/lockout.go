@@ -68,7 +68,11 @@ const (
 // one verify, a self-inflicted DoS. Only its boolean result crosses into the atomic
 // counter update, which is the sole part that must be serialized.
 func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, orgPasswordType string, now time.Time) (ok, locked bool, err error) {
-	passwordOK := VerifyPassword(user, password, orgPasswordType)
+	passwordOK, err := VerifyPassword(user, password, orgPasswordType)
+	if err != nil {
+		// The credential could not be read, so nothing was judged and nothing counts.
+		return false, false, err
+	}
 	if user == nil {
 		return false, false, nil
 	}

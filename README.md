@@ -146,6 +146,7 @@ make fmt        # go fmt ./...
 make run        # zero-env local dev server on 127.0.0.1:8000
 
 # Production seed + serve (fails closed without $IAM_ISSUER and mounted $IAM_SIGNING_KEYS)
+# $IAM_SIGNING_KEYS also holds `seal`: "<id> <base64 of 32 bytes>" per line, the first seals.
 IAM_ISSUER=https://iam.example.com IAM_SIGNING_KEYS=/etc/iam/keys go run . serve --init-data /etc/iam/init_data.json
 
 # ZAP-native persistence instead of embedded SQLite

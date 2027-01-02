@@ -11,7 +11,6 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/otp"
-	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -121,10 +120,10 @@ func TestSignup_HappyPathCreatesRedactedUser(t *testing.T) {
 	if stored.PasswordType != "argon2id" {
 		t.Errorf("PasswordType = %q, want argon2id", stored.PasswordType)
 	}
-	if !users.VerifyPassword(stored, pw, "") {
+	if !matches(stored, pw) {
 		t.Error("stored hash does not verify the signup password")
 	}
-	if users.VerifyPassword(stored, "wrong", "") {
+	if matches(stored, "wrong") {
 		t.Error("a wrong password verified — hashing is broken")
 	}
 }

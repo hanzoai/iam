@@ -754,7 +754,10 @@ func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.L
 		}
 		switch mfaType {
 		case factor.App:
-			step, ok := factor.Step(user.TotpSecret, passcode, time.Now())
+			step, ok, err := factor.Step(user, passcode, time.Now())
+			if err != nil {
+				return err
+			}
 			if ok {
 				spent, err := spentStep(ctx, db, ch.Subject, step)
 				if err != nil {

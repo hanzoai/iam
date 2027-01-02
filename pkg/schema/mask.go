@@ -3,6 +3,8 @@
 
 package schema
 
+import "strings"
+
 // Redaction is a property of the value, not of any handler: an entity knows its
 // own secrets. Every read path — the entity CRUD, the key endpoints,
 // get-account — returns `x.Mask()`, never `x`, so no digest, client secret, or
@@ -20,6 +22,15 @@ package schema
 //
 // Cert.Mask lives beside the Cert type in cert.go (the original of this pattern);
 // the other four entities that carry secrets are gathered here.
+
+// Anchor is what a user's sealed credentials are bound to: the stable Id, or
+// owner/name, case folded, for a row that has none.
+func (u *User) Anchor() string {
+	if u.Id != "" {
+		return u.Id
+	}
+	return strings.ToLower(u.Owner + "/" + u.Name)
+}
 
 // Mask returns a copy of u with every response-serialized credential and bearer
 // field blanked. Mirrors v1's read-path redaction (object/user.go), fail-safe.
@@ -100,11 +111,7 @@ func (o *Organization) Mask() *Organization {
 	}
 	m := *o
 	for _, secret := range []*string{
-		&m.MasterPassword,
-		&m.DefaultPassword,
 		&m.MasterVerificationCode,
-		&m.PasswordSalt,
-		&m.PasswordObfuscatorKey,
 		&m.KerberosKeytab,
 	} {
 		if *secret != "" {
@@ -119,7 +126,7 @@ func (o *Organization) Mask() *Organization {
 // enriched read (get-app-login populates Providers[].Provider via
 // store.EnrichProviders; other paths attach CertObj/OrganizationObj) otherwise
 // carries a linked entity's own secret (a provider's clientSecret, a cert's
-// private key, an org's master password) straight past the top-level mask. Each
+// private key, an org's master code) straight past the top-level mask. Each
 // join is copied before it is masked so the receiver's shared slice/pointer is
 // never mutated.
 func (a *Application) Mask() *Application {

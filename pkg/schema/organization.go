@@ -59,10 +59,7 @@ type Organization struct {
 
 	HasPrivilegeConsent    bool       `json:"hasPrivilegeConsent" orm:"bool" url:"-"`
 	PasswordType           string     `json:"passwordType" orm:"varchar(100)" url:"-"`
-	PasswordSalt           string     `json:"passwordSalt" orm:"varchar(100)" url:"-"`
 	PasswordOptions        []string   `json:"passwordOptions" orm:"mediumtext"`
-	PasswordObfuscatorType string     `json:"passwordObfuscatorType" orm:"varchar(100)" url:"-"`
-	PasswordObfuscatorKey  string     `json:"passwordObfuscatorKey" orm:"varchar(100)" url:"-"`
 	PasswordExpireDays     int        `json:"passwordExpireDays" orm:"int" url:"-"`
 	CountryCodes           []string   `json:"countryCodes" orm:"mediumtext"`
 	DefaultAvatar          string     `json:"defaultAvatar" orm:"varchar(200)" url:"-"`
@@ -72,8 +69,6 @@ type Organization struct {
 	Tags                   []string   `json:"tags" orm:"mediumtext"`
 	Languages              []string   `json:"languages" orm:"mediumtext"`
 	ThemeData              *ThemeData `json:"themeData" orm:"json"`
-	MasterPassword         string     `json:"masterPassword" orm:"varchar(200)" url:"-"`
-	DefaultPassword        string     `json:"defaultPassword" orm:"varchar(200)" url:"-"`
 	MasterVerificationCode string     `json:"masterVerificationCode" orm:"varchar(100)" url:"-"`
 	IpWhitelist            string     `json:"ipWhitelist" orm:"varchar(200)" url:"-"`
 	InitScore              int        `json:"initScore" orm:"int" url:"-"`

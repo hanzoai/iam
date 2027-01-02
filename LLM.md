@@ -830,8 +830,8 @@ picker listing orgs gets every mark in the response it already makes.
 
 It is its own op rather than a field on `update` because `update` REPLACES the
 record and every read is masked — a client that read an org, changed one field and
-posted it back would persist `"***"` over `masterPassword`, `passwordSalt`,
-`passwordObfuscatorKey` and `kerberosKeytab`. This one applies two fields to the
+posted it back would persist `"***"` over `masterVerificationCode`
+and `kerberosKeytab`. This one applies two fields to the
 row as it stands, so nothing else can be carried in or out on the request.
 
 **Authorization is the one that already existed.** The path's first segment is

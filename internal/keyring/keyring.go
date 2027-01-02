@@ -32,6 +32,21 @@ import (
 // name with no mapping table in between.
 const EnvDir = "IAM_SIGNING_KEYS"
 
+// Seal names the file of keys that seal stored credentials (internal/seal).
+const Seal = "seal"
+
+// Load returns the file held for name: what Set staged, else the mount, read on
+// every call so a changed file takes effect without a restart.
+func Load(name string) string {
+	mu.RLock()
+	m, ok := held[name]
+	mu.RUnlock()
+	if ok {
+		return m
+	}
+	return read(name)
+}
+
 // held is the process ring: Cert name -> key material. Guarded by mu; read on
 // every signing-cert load, written once per Cert — by the mount read, or by a
 // caller staging a key with Set.
@@ -72,7 +87,7 @@ func Forget(name string) {
 // anywhere is left keyless, and every consumer already reads keyless as "does
 // not sign, and is not published".
 func Fill(cert *schema.Cert) {
-	if cert == nil || cert.Name == "" || cert.PrivateKey != "" {
+	if cert == nil || cert.Name == "" || cert.Name == Seal || cert.PrivateKey != "" {
 		return
 	}
 	// Only a cert that is ALLOWED to sign is ever given a key. Material is

@@ -64,8 +64,8 @@ func TestMember_getReadsTheOrganizationInThePath(t *testing.T) {
 	if got.Owner != policy.AdminOrg || got.Name != "hanzo" {
 		t.Fatalf("read (%q,%q), want (%s,hanzo)", got.Owner, got.Name, policy.AdminOrg)
 	}
-	if got.MasterPassword != "***" {
-		t.Fatalf("masterPassword = %q, want it masked", got.MasterPassword)
+	if got.MasterVerificationCode != "***" {
+		t.Fatalf("masterVerificationCode = %q, want it masked", got.MasterVerificationCode)
 	}
 }
 

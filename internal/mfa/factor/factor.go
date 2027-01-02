@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"hanzo.ai/orm"
 
+	"hanzo.ai/iam/internal/seal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -28,7 +29,7 @@ import (
 // call, so the Verify the challenge runs is the one enrollment's setup check uses
 // and the Save every MFA write goes through cannot drift apart.
 //
-// It is a LEAF: it imports only store + schema, never authz or oidc. That is what
+// It is a LEAF: it imports only store, schema and seal, never authz or oidc. That is what
 // lets the gate (in oidc, which authz imports) use it without an import cycle,
 // while the enrollment surface (which does need authz) uses it too — one domain,
 // two callers, no duplication. Radius and push are deliberately absent: no v2
@@ -89,20 +90,50 @@ func Verify(secret, passcode string) bool {
 	return totp.Validate(passcode, secret)
 }
 
-// Step is the time step passcode is valid for, accepting the same adjacent windows
-// [Verify] does. The caller refuses a step the account has already finished with.
-func Step(secret, passcode string, now time.Time) (int64, bool) {
-	if secret == "" || passcode == "" {
-		return 0, false
+// Step is the time step passcode is valid for on u's authenticator, accepting the
+// same adjacent windows [Verify] does. The caller refuses a step the account has
+// already finished with. A sealed secret that does not open is an error.
+func Step(u *schema.User, passcode string, now time.Time) (int64, bool, error) {
+	if u.TotpSecret == "" || passcode == "" {
+		return 0, false, nil
+	}
+	secret, err := seal.Open(u.TotpSecret, u.Anchor(), seal.TOTP)
+	if err != nil {
+		return 0, false, err
 	}
 	for _, skew := range []int64{0, -1, 1} {
 		at := now.Unix()/period + skew
 		want, err := totp.GenerateCode(secret, time.Unix(at*period, 0))
 		if err == nil && subtle.ConstantTimeCompare([]byte(want), []byte(strings.TrimSpace(passcode))) == 1 {
-			return at, true
+			return at, true, nil
 		}
 	}
-	return 0, false
+	return 0, false, nil
+}
+
+// Bind moves u's sealed values from the anchor they were sealed under to u's
+// own, for a row whose owner or name is changing.
+func Bind(u *schema.User, from string) error {
+	to := u.Anchor()
+	if from == to {
+		return nil
+	}
+	for _, f := range []struct {
+		value   *string
+		purpose string
+	}{{&u.PasswordHash, seal.Password}, {&u.TotpSecret, seal.TOTP}} {
+		if !seal.Sealed(*f.value) {
+			continue
+		}
+		plain, err := seal.Open(*f.value, from, f.purpose)
+		if err != nil {
+			return err
+		}
+		if *f.value, err = seal.Seal(plain, to, f.purpose); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // period is the RFC 6238 time step in seconds, the default every authenticator uses.
@@ -618,7 +649,7 @@ func Prompt(org *schema.Organization, u *schema.User) bool {
 
 // Props projects one factor of the user for a client, ALWAYS masked: Secret and
 // RecoveryCodes are never populated (and are json:"-" besides). The login-gate
-// verifier reads u.TotpSecret directly, so this projection has no unmasked mode to
+// verifier reads u.TotpSecret through [Step], so this projection has no unmasked mode to
 // misuse.
 func Props(u *schema.User, mfaType string) *schema.MfaProps {
 	p := &schema.MfaProps{MfaType: mfaType}

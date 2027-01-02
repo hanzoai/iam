@@ -36,6 +36,7 @@ import (
 
 	"hanzo.ai/iam/internal/cred"
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/users"
 
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
@@ -537,12 +538,18 @@ func upsertUser(db orm.DB) zip.TypedHandler[person, reply] {
 			hash, kind := existing.PasswordHash, existing.PasswordType
 			if super {
 				email, phone = existing.Email, existing.Phone
-			} else if in.Password != "" && !cred.Verify(kind, in.Password, hash) {
-				h, err := cred.Hash(in.Password)
+			} else if in.Password != "" {
+				same, err := users.VerifyPassword(existing, in.Password, "")
 				if err != nil {
 					return refuse(500, "server_error"), nil
 				}
-				hash, kind = h, cred.TypeArgon2id
+				if !same {
+					h, err := cred.Hash(in.Password)
+					if err != nil {
+						return refuse(500, "server_error"), nil
+					}
+					hash, kind = h, cred.TypeArgon2id
+				}
 			}
 			// Nothing moved, so nothing is written: a converge that rewrites an
 			// unchanged row makes `updatedTime` say when the reconciler last ran

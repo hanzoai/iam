@@ -48,10 +48,16 @@ func TestPasswordHashPersists(t *testing.T) {
 		t.Fatal("AccessSecretHash did not persist")
 	}
 	// The retrieved hash actually verifies the password.
-	if !users.VerifyPassword(got, "s3cret-pw", "") {
+	if !matches(got, "s3cret-pw") {
 		t.Fatal("persisted hash does not verify the password")
 	}
-	if users.VerifyPassword(got, "wrong-pw", "") {
+	if matches(got, "wrong-pw") {
 		t.Fatal("wrong password verified — bcrypt broken")
 	}
+}
+
+// matches reports whether pw is u's password.
+func matches(u *schema.User, pw string) bool {
+	ok, err := users.VerifyPassword(u, pw, "")
+	return err == nil && ok
 }

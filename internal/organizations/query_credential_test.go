@@ -22,8 +22,8 @@ func TestMember_credentialsComeFromTheBodyNotTheQuery(t *testing.T) {
 	h := newHarness(t)
 
 	const body = `{"owner":"admin","name":"hanzo","displayName":"Hanzo",` +
-		`"masterPassword":"hunter2","defaultPassword":"welcome","masterVerificationCode":"123456"}`
-	target := memberPath + "hanzo?masterPassword=stranger&defaultPassword=stranger&masterVerificationCode=999999"
+		`"masterVerificationCode":"123456"}`
+	target := memberPath + "hanzo?masterVerificationCode=999999"
 
 	status, got := h.call(t, "PUT", target, "admin/root", body)
 	if status != 200 {
@@ -32,8 +32,6 @@ func TestMember_credentialsComeFromTheBodyNotTheQuery(t *testing.T) {
 
 	org := h.stored(t, "hanzo")
 	for _, c := range []struct{ field, got, want string }{
-		{"masterPassword", org.MasterPassword, "hunter2"},
-		{"defaultPassword", org.DefaultPassword, "welcome"},
 		{"masterVerificationCode", org.MasterVerificationCode, "123456"},
 	} {
 		if c.got != c.want {

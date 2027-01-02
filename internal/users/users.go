@@ -31,6 +31,7 @@ import (
 	"hanzo.ai/iam/internal/httpx"
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/principal"
+	"hanzo.ai/iam/internal/seal"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -717,7 +718,11 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if org != nil {
 			scheme = org.PasswordType
 		}
-		changed = !VerifyPassword(existing, in.Password, scheme)
+		same, err := VerifyPassword(existing, in.Password, scheme)
+		if err != nil {
+			return nil, httpx.Fault(err)
+		}
+		changed = !same
 	}
 	if changed {
 		hash, err := hashPassword(in.Password)
@@ -1053,14 +1058,20 @@ func hashPassword(plaintext string) (string, error) {
 // digest nobody holds, so a refusal takes as long as a wrong password does and its
 // timing says neither whether the identifier names anybody nor whether that
 // account has a password.
-func VerifyPassword(u *schema.User, plaintext, orgPasswordType string) bool {
+//
+// A sealed digest that does not open is an error, never a wrong password.
+func VerifyPassword(u *schema.User, plaintext, orgPasswordType string) (bool, error) {
 	if u == nil || u.PasswordHash == "" {
 		if h := decoy(); h != "" {
 			_ = cred.Verify(cred.TypeArgon2id, plaintext, h)
 		}
-		return false
+		return false, nil
 	}
-	return cred.Verify(cred.Resolve(u.PasswordType, orgPasswordType), plaintext, u.PasswordHash)
+	digest, err := seal.Open(u.PasswordHash, u.Anchor(), seal.Password)
+	if err != nil {
+		return false, err
+	}
+	return cred.Verify(cred.Resolve(u.PasswordType, orgPasswordType), plaintext, digest), nil
 }
 
 // decoy is a password digest no one holds, minted once at the current parameters.

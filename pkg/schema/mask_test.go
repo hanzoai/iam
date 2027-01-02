@@ -15,7 +15,6 @@ import "testing"
 func TestUserMask_stripsEverySecret_andCopiesReceiver(t *testing.T) {
 	u := &User{
 		PasswordHash:         "$argon2id$v=19$m=65536,t=1,p=2$abc$def",
-		PasswordSalt:         "salt",
 		PasswordType:         "argon2id",
 		AccessSecret:         "acc-secret",
 		AccessSecretHash:     "acc-secret-hash",
@@ -34,7 +33,6 @@ func TestUserMask_stripsEverySecret_andCopiesReceiver(t *testing.T) {
 	// (1) no secret survives on the masked copy.
 	for label, got := range map[string]string{
 		"PasswordHash":         m.PasswordHash,
-		"PasswordSalt":         m.PasswordSalt,
 		"AccessSecret":         m.AccessSecret,
 		"AccessSecretHash":     m.AccessSecretHash,
 		"AccessToken":          m.AccessToken,
@@ -63,10 +61,6 @@ func TestUserMask_stripsEverySecret_andCopiesReceiver(t *testing.T) {
 
 func TestOrganizationMask_sentinelsSecrets_andCopiesReceiver(t *testing.T) {
 	o := &Organization{
-		PasswordSalt:           "salt",
-		PasswordObfuscatorKey:  "obf-key",
-		MasterPassword:         "master-pw",
-		DefaultPassword:        "default-pw",
 		MasterVerificationCode: "mvc",
 		KerberosKeytab:         "keytab",
 	}
@@ -76,10 +70,6 @@ func TestOrganizationMask_sentinelsSecrets_andCopiesReceiver(t *testing.T) {
 
 	// v1 uses the "***" sentinel (a set-but-hidden marker), not "".
 	for label, got := range map[string]string{
-		"PasswordSalt":           m.PasswordSalt,
-		"PasswordObfuscatorKey":  m.PasswordObfuscatorKey,
-		"MasterPassword":         m.MasterPassword,
-		"DefaultPassword":        m.DefaultPassword,
 		"MasterVerificationCode": m.MasterVerificationCode,
 		"KerberosKeytab":         m.KerberosKeytab,
 	} {
@@ -90,7 +80,7 @@ func TestOrganizationMask_sentinelsSecrets_andCopiesReceiver(t *testing.T) {
 	if m.Name != "acme" {
 		t.Errorf("Organization.Mask dropped name: %q", m.Name)
 	}
-	if o.MasterPassword != "master-pw" {
+	if o.MasterVerificationCode != "mvc" {
 		t.Fatal("Organization.Mask MUTATED the receiver")
 	}
 }
@@ -100,7 +90,7 @@ func TestApplicationMask_stripsClientSecret_andEveryEnrichedJoin(t *testing.T) {
 		ClientSecret:    "app-client-secret",
 		ClientId:        "acme-console",
 		CertObj:         &Cert{PrivateKey: "-----BEGIN PRIVATE KEY-----", AccessSecret: "acme-dns"},
-		OrganizationObj: &Organization{MasterPassword: "org-master-pw"},
+		OrganizationObj: &Organization{MasterVerificationCode: "org-master-code"},
 		Providers: []*ProviderItem{{
 			Name:     "provider-github",
 			Provider: &Provider{ClientSecret: "prov-cs", ClientSecret2: "prov-cs2"},
@@ -120,7 +110,7 @@ func TestApplicationMask_stripsClientSecret_andEveryEnrichedJoin(t *testing.T) {
 	if m.CertObj == nil || m.CertObj.PrivateKey != "" || m.CertObj.AccessSecret != "" {
 		t.Errorf("Application.Mask left a secret in the nested CertObj: %+v", m.CertObj)
 	}
-	if m.OrganizationObj == nil || m.OrganizationObj.MasterPassword != "***" {
+	if m.OrganizationObj == nil || m.OrganizationObj.MasterVerificationCode != "***" {
 		t.Errorf("Application.Mask left a secret in OrganizationObj: %+v", m.OrganizationObj)
 	}
 	if m.Providers[0].Provider == nil ||
@@ -132,7 +122,7 @@ func TestApplicationMask_stripsClientSecret_andEveryEnrichedJoin(t *testing.T) {
 	if a.ClientSecret != "app-client-secret" || a.CertObj.PrivateKey == "" {
 		t.Fatal("Application.Mask MUTATED the receiver (or its shared CertObj)")
 	}
-	if a.OrganizationObj.MasterPassword != "org-master-pw" {
+	if a.OrganizationObj.MasterVerificationCode != "org-master-code" {
 		t.Fatal("Application.Mask MUTATED the receiver's OrganizationObj")
 	}
 	if a.Providers[0].Provider.ClientSecret != "prov-cs" {

@@ -30,6 +30,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 CGO_ENABLED=0 go build -trimpath -o "$fixture/iam" .
 mkdir "$fixture/keys"
+printf 'dev %s\n' "$(openssl rand -base64 32)" > "$fixture/keys/seal"
 openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
   -out "$fixture/keys/cert-dev"
 cat > "$fixture/seed.json" <<'JSON'

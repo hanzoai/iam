@@ -31,6 +31,7 @@ import (
 	"hanzo.ai/iam/internal/oidc"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/routes"
+	"hanzo.ai/iam/internal/seal"
 	"hanzo.ai/iam/internal/seed"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -234,6 +235,9 @@ func RequireIssuer() error {
 //     must describe the same key, or the JWKS publishes one and the signer signs
 //     with another and every token is rejected.
 //
+// The seal key ($IAM_SIGNING_KEYS/seal, internal/seal) is required the same way:
+// without it no stored password or authenticator secret can be read or written.
+//
 // And one REPORT, not a question: when this process delegates (IAM_DELEGATION_APPS
 // is set) and holds no delegation key, that is said once, loudly, and identity
 // serves (reportDelegation) — delegation answers 503 "delegation key not mounted"
@@ -285,6 +289,9 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 		return fmt.Errorf("signing key: the published certificate and the mounted key disagree for %s — "+
 			"the JWKS would publish a key that did not sign the tokens; mount the key that matches the "+
 			"published certificate for %s", strings.Join(mismatched, ", "), pluralThem(len(mismatched)))
+	}
+	if err := seal.Ready(); err != nil {
+		return fmt.Errorf("seal key: %w", err)
 	}
 	reportDelegation(ctx, db)
 	return nil
