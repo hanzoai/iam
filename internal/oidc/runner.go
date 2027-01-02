@@ -18,6 +18,7 @@ import (
 	"zap-proto.io/zip"
 
 	"hanzo.ai/iam/internal/httpx"
+	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/serviceaccounts"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
@@ -232,10 +233,13 @@ func runnerSubject(ctx context.Context, db orm.DB, sa *schema.User) (*schema.Use
 		return sa, nil
 	}
 	return updateUser(ctx, db, sa.Owner, sa.Name, func(_ orm.DB, u *schema.User) error {
-		if !isUUID(u.Id) {
-			u.Id = uuid.NewString()
+		if isUUID(u.Id) {
+			return nil
 		}
-		return nil
+		// Sealed values are bound to the anchor, which the new Id changes.
+		anchor := u.Anchor()
+		u.Id = uuid.NewString()
+		return factor.Bind(u, anchor)
 	})
 }
 

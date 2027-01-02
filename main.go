@@ -9,6 +9,7 @@
 //
 //	serve     open the entity store and serve the IAM API
 //	compare   read-only v1 -> v2 drift report (needs a `-tags migration` build)
+//	seal      seal stored credentials under the current key
 //	version   print the build version
 //
 // Storage is backend-pluggable through one orm.DB abstraction: sqlite
@@ -56,7 +57,7 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), versionCmd(), workloadCredentialCmd())
+	root.AddCommand(serveCmd(), compareCmd(), provisionCmd(), normalizeCmd(), sealCmd(), versionCmd(), workloadCredentialCmd())
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "iam: %v\n", err)

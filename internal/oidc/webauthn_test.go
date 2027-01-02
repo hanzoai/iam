@@ -21,6 +21,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	wan "github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/crypto/bcrypt"
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -693,18 +694,18 @@ func TestPasskeyEnrollmentNeedsACaller(t *testing.T) {
 // password sessionCookieForNamed signs in with.
 func seedUserNamed(t *testing.T, db orm.DB, name string) {
 	t.Helper()
-	alice, err := orm.Get[schema.User](db, "hanzo/alice")
-	if err != nil {
-		t.Fatalf("load the seeded user: %v", err)
-	}
 	u := orm.New[schema.User](db)
 	u.Owner = "hanzo"
 	u.Name = name
 	u.Email = name + "@hanzo.ai"
 	u.EmailVerified = true
 	u.DisplayName = name
-	u.PasswordHash = alice.PasswordHash
-	u.PasswordType = alice.PasswordType
+	// A digest of bob's own: alice's is sealed to her row once she has signed in.
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash %s: %v", name, err)
+	}
+	u.PasswordHash, u.PasswordType = string(hash), "bcrypt"
 	u.SetId("hanzo/" + name)
 	if err := u.CreateCtx(context.Background()); err != nil {
 		t.Fatalf("seed %s: %v", name, err)

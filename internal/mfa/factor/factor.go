@@ -116,12 +116,13 @@ func Step(u *schema.User, passcode string, now time.Time) (int64, bool, error) {
 // secret sealed under the current key, every recovery code a digest. It reports
 // whether anything changed, and leaves u's own slice unwritten. Codes are
 // converted first, so a secret that does not open does not keep them clear.
+// Hashing codes is slow: call it outside a row lock.
 func Protect(u *schema.User) (bool, error) {
 	changed := false
-	if slices.ContainsFunc(u.RecoveryCodes, bare) {
+	if slices.ContainsFunc(u.RecoveryCodes, Bare) {
 		codes := slices.Clone(u.RecoveryCodes)
 		for i, code := range codes {
-			if !bare(code) {
+			if !Bare(code) {
 				continue
 			}
 			digest, err := HashRecovery(code)
@@ -132,23 +133,30 @@ func Protect(u *schema.User) (bool, error) {
 		}
 		u.RecoveryCodes, changed = codes, true
 	}
+	sealed, err := sealSecret(u)
+	return changed || sealed, err
+}
+
+// sealSecret seals u's authenticator secret under the current key, reporting
+// whether it changed. On error the secret is left as it was.
+func sealSecret(u *schema.User) (bool, error) {
 	if u.TotpSecret == "" || seal.Current(u.TotpSecret) {
-		return changed, nil
+		return false, nil
 	}
 	secret, err := seal.Open(u.TotpSecret, u.Anchor(), seal.TOTP)
 	if err != nil {
-		return changed, err
+		return false, err
 	}
 	sealed, err := seal.Seal(secret, u.Anchor(), seal.TOTP)
 	if err != nil {
-		return changed, err
+		return false, err
 	}
 	u.TotpSecret = sealed
 	return true, nil
 }
 
-// bare reports whether a stored recovery code is still the code itself.
-func bare(code string) bool { return code != "" && !isBcrypt(code) }
+// Bare reports whether a stored recovery code is still the code itself.
+func Bare(code string) bool { return code != "" && !isBcrypt(code) }
 
 // Bind moves u's sealed values from the anchor they were sealed under to u's
 // own, for a row whose owner or name is changing.
@@ -220,7 +228,7 @@ func HashRecoveryCodes(plain []string) ([]string, error) {
 // caller persists the row.
 //
 // Stored codes are bcrypt digests. A code migrated from v1 is plaintext until
-// [Protect] converts it at a sign-in, and is compared literally until then. The
+// [Protect] converts it after a sign-in, and is compared literally until then. The
 // algorithm is a property of the stored value.
 func UseRecovery(u *schema.User, code string) bool {
 	return SpendRecovery(u, MatchRecovery(u, code))
@@ -753,14 +761,16 @@ func Copy(dst, src *schema.User) {
 // recovery code, remember a device. The scoping is what makes it safe: the row is
 // loaded fresh and Copy overlays exactly the multi-factor columns, so an isAdmin,
 // a balance, or a password digest arriving on an MFA request reaches nothing.
-// What it writes is in the [Protect]ed form.
+//
+// The authenticator secret is written sealed. One that cannot be sealed refuses
+// the write only when it differs from the stored one, so it never blocks a change
+// to another factor. Recovery codes are written as given: hashing them is
+// [Protect]'s, and this may run under the account's lock.
 func Save(ctx context.Context, db orm.DB, u *schema.User) error {
 	if u == nil {
 		return errNoUser
 	}
-	if _, err := Protect(u); err != nil {
-		return err
-	}
+	_, unsealed := sealSecret(u)
 	return db.RunInTransaction(ctx, func(tx orm.DB) error {
 		stored, err := store.GetUserByName(ctx, tx, u.Owner, u.Name)
 		if err != nil {
@@ -773,6 +783,9 @@ func Save(ctx context.Context, db orm.DB, u *schema.User) error {
 		fresh, err := orm.GetForUpdate[schema.User](tx, stored.Key().Encode())
 		if err != nil {
 			return err
+		}
+		if unsealed != nil && u.TotpSecret != fresh.TotpSecret {
+			return unsealed
 		}
 		Copy(fresh, u)
 		return fresh.UpdateCtx(ctx)

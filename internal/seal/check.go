@@ -59,3 +59,24 @@ func Check(ctx context.Context, db orm.DB) error {
 	}
 	return nil
 }
+
+// Rotate seals the check value under the current key, once [Check] has opened
+// it, so the key that sealed it can be dropped.
+func Rotate(ctx context.Context, db orm.DB) error {
+	if err := Check(ctx, db); err != nil {
+		return err
+	}
+	return db.RunInTransaction(ctx, func(tx orm.DB) error {
+		row, err := orm.GetForUpdate[schema.Seal](tx, checkID)
+		if err != nil {
+			return err
+		}
+		if Current(row.Value) {
+			return nil
+		}
+		if row.Value, err = Seal(checkValue, checkUser, checkPurpose); err != nil {
+			return err
+		}
+		return row.UpdateCtx(ctx)
+	})
+}

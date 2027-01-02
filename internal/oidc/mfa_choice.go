@@ -6,6 +6,7 @@ package oidc
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"hanzo.ai/iam/internal/mfa/factor"
 	"hanzo.ai/iam/internal/otp"
 	"hanzo.ai/iam/internal/sessions"
+	"hanzo.ai/iam/internal/users"
 	"hanzo.ai/iam/pkg/schema"
 	"hanzo.ai/iam/pkg/store"
 )
@@ -455,6 +457,11 @@ func answerHeld(c *zip.Ctx, db orm.DB, id, kind, mfaType, passcode, recoveryCode
 			return end(errTries)
 		}
 		return nil, nil, httpx.ErrCode(c, refused.Error(), CodeFactorRefused)
+	}
+	// A proven factor is a sign-in: what is still in an earlier form is rewritten,
+	// after the lock is released because hashing is slow.
+	if _, err := users.Convert(ctx, db, user, "", ""); err != nil {
+		slog.Error("iam: credentials were not converted", "user", user.Owner+"/"+user.Name, "err", err)
 	}
 	ClearChallenge(c)
 	// What this finishes was proven when the sign-in was held.

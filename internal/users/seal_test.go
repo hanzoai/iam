@@ -4,10 +4,14 @@
 package users
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"log/slog"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,6 +190,100 @@ func TestSealedFailsClosed(t *testing.T) {
 	}
 }
 
+// A locked sign-in with the right password does no more work than a wrong one:
+// nothing is converted and the row is left alone. The planted secret makes a
+// conversion that did run say so in the log.
+func TestLockedSigninConvertsNothing(t *testing.T) {
+	db := legacy(t, cred.TypeBcrypt)
+	u := load(t, db)
+	u.TotpSecret = "$seal$gone$AAAA"
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+
+	for range LockThreshold {
+		signin(t, db, "wrong")
+	}
+	before := load(t, db)
+	if ok, locked := signin(t, db, pw); ok || !locked {
+		t.Fatalf("not locked: %v %v", ok, locked)
+	}
+	after := load(t, db)
+	if after.PasswordHash != before.PasswordHash || after.TotpSecret != before.TotpSecret || !slices.Equal(after.RecoveryCodes, before.RecoveryCodes) {
+		t.Fatal("a locked sign-in rewrote the row")
+	}
+	if strings.Contains(logged.String(), "not converted") {
+		t.Fatal("a locked sign-in ran the conversion")
+	}
+
+	ok, _, err := Authenticate(context.Background(), db, after, pw, "", time.Now().Add(lockWindow+time.Minute))
+	if err != nil || !ok || !strings.Contains(logged.String(), "not converted") {
+		t.Fatalf("after the lock: %v %v", ok, err)
+	}
+}
+
+// A secret that does not open never blocks a write that leaves it as it is.
+func TestSaveKeepsAnUnopenableSecret(t *testing.T) {
+	db := legacy(t, cred.TypeArgon2id)
+	u := load(t, db)
+	u.TotpSecret = "$seal$gone$AAAA"
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u = load(t, db)
+	if !factor.UseRecovery(u, code) {
+		t.Fatal("the recovery code did not match")
+	}
+	if err := factor.Save(context.Background(), db, u); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if got := load(t, db); len(got.RecoveryCodes) != 0 || got.TotpSecret != "$seal$gone$AAAA" {
+		t.Fatalf("%d codes left", len(got.RecoveryCodes))
+	}
+}
+
+// An administrator can reset a password whose stored value does not open.
+func TestUpdateReplacesAnUnopenableHash(t *testing.T) {
+	db := legacy(t, cred.TypeArgon2id)
+	u := load(t, db)
+	u.PasswordHash = "$seal$gone$AAAA"
+	if err := u.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const next = "another correct horse battery"
+	if _, err := New(db).Update(context.Background(), &UpdateInput{User: schema.User{Owner: "hanzo", Name: "old"}, Password: next}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := signin(t, db, next); !ok {
+		t.Fatal("the new password is refused")
+	}
+}
+
+// A conversion does not write over a value changed since the row was read.
+func TestConvertKeepsANewerPassword(t *testing.T) {
+	db := legacy(t, cred.TypeArgon2id)
+	seen := load(t, db)
+	changed := load(t, db)
+	digest, err := cred.Hash("newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.PasswordHash = digest
+	if err := changed.UpdateCtx(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Convert(context.Background(), db, seen, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, db); got.PasswordHash != digest || seen.PasswordHash != digest {
+		t.Fatal("the newer password was written over")
+	}
+}
+
 // With no key nothing is written unsealed.
 func TestNoKeyNoWrite(t *testing.T) {
 	db := legacy(t, cred.TypeArgon2id)
@@ -203,8 +301,10 @@ func TestNoKeyNoWrite(t *testing.T) {
 	if u, _ := store.GetUserByName(context.Background(), db, "hanzo", "new"); u != nil {
 		t.Fatal("the account was written")
 	}
-	if err := factor.Save(context.Background(), db, load(t, db)); err == nil {
-		t.Fatal("factors were saved with no seal key")
+	changed := load(t, db)
+	changed.TotpSecret = "KRSXG5CTMVRXEZLU"
+	if err := factor.Save(context.Background(), db, changed); err == nil {
+		t.Fatal("a new secret was saved with no seal key")
 	}
 	if u := load(t, db); u.TotpSecret != before.TotpSecret {
 		t.Fatal("the row changed")

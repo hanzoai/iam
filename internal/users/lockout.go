@@ -63,10 +63,11 @@ const (
 // account; locked is true when the refusal is the lockout, so the caller can emit a
 // distinct message that never reveals whether the password was in fact correct. A nil
 // user (unknown login) is (false, false) — there is no row to lock, and the caller
-// returns the same opaque error as a wrong password (no enumeration). Counter writes
-// A success also rewrites credentials still in an earlier form. Writes
-// are best-effort: a persist fault must not convert a correct login into an error, so
-// it is swallowed (the verify verdict holds).
+// returns the same opaque error as a wrong password (no enumeration).
+//
+// A success then rewrites credentials still in an earlier form ([Convert]); a
+// locked or refused attempt does not. Every write is best-effort: a persist fault
+// must not turn a correct login into an error, so the verify verdict holds.
 //
 // The digest comparison (argon2id/bcrypt) is deliberately slow and CPU-bound; it runs
 // OUTSIDE the counter transaction so a login never holds the store's write lock across
@@ -82,38 +83,68 @@ func Authenticate(ctx context.Context, db orm.DB, user *schema.User, password, o
 	if user == nil {
 		return false, false, nil
 	}
-	var next *schema.User
-	if passwordOK {
-		next = upgrade(user, password, orgPasswordType)
+	ok, locked, err = recordAttempt(ctx, db, user, passwordOK, now)
+	if err == nil && ok {
+		if _, err := Convert(ctx, db, user, password, orgPasswordType); err != nil {
+			slog.Error("iam: credentials were not converted", "user", user.Owner+"/"+user.Name, "err", err)
+		}
 	}
-	return recordAttempt(ctx, db, user, next, passwordOK, now)
+	return ok, locked, err
 }
 
-// upgrade is u with its credentials in the form a row keeps them: the password
-// sealed over an argon2id digest, the factor material as [factor.Protect] leaves
-// it. It runs before the row lock, because hashing is slow. What cannot be
-// converted is logged and kept as it is; the sign-in already stands.
-func upgrade(u *schema.User, password, orgPasswordType string) *schema.User {
+// Convert rewrites u's credentials still in an earlier form: the password digest
+// sealed, the factor material as [factor.Protect] leaves it. Given the password,
+// a bcrypt digest is also replaced by argon2id of it; given "", the digest keeps
+// its type.
+//
+// Hashing runs before the row lock. Under the lock, a value is written only where
+// the row still holds what u was read with, and u is then given the row's
+// credentials. It reports whether the row was written; what cannot be converted
+// is the error, and does not stop the rest.
+func Convert(ctx context.Context, db orm.DB, u *schema.User, password, orgPasswordType string) (bool, error) {
 	next := *u
-	if err := reseal(&next, password, orgPasswordType); err != nil {
-		slog.Error("iam: a password was not resealed", "user", u.Owner+"/"+u.Name, "err", err)
+	passwordErr := reseal(&next, password, orgPasswordType)
+	_, factorErr := factor.Protect(&next)
+	failed := errors.Join(passwordErr, factorErr)
+	if probe := *u; !adopt(&probe, u, &next) {
+		return false, failed
 	}
-	if _, err := factor.Protect(&next); err != nil {
-		slog.Error("iam: factors were not protected", "user", u.Owner+"/"+u.Name, "err", err)
+	var row *schema.User
+	var written bool
+	err := db.RunInTransaction(ctx, func(tx orm.DB) error {
+		row, written = nil, false
+		fresh, err := orm.GetForUpdate[schema.User](tx, u.Key().Encode())
+		if err != nil {
+			return err
+		}
+		row = fresh
+		if !adopt(fresh, u, &next) {
+			return nil
+		}
+		written = true
+		return fresh.UpdateCtx(ctx)
+	})
+	if err != nil {
+		return false, errors.Join(failed, err)
 	}
-	return &next
+	u.PasswordHash, u.PasswordType, u.PasswordSalt = row.PasswordHash, row.PasswordType, row.PasswordSalt
+	u.TotpSecret, u.RecoveryCodes = row.TotpSecret, row.RecoveryCodes
+	return written, failed
 }
 
-// reseal rewrites u's verified password digest when it is bcrypt, bare, or under
-// an earlier key. Only bcrypt needs the password: it is hashed again.
+// reseal seals u's password digest when it is bare or under an earlier key. Given
+// the password, a bcrypt digest is replaced by argon2id of it.
 func reseal(u *schema.User, password, orgPasswordType string) error {
-	bcrypted := cred.Resolve(u.PasswordType, orgPasswordType) == cred.TypeBcrypt
-	if !bcrypted && seal.Current(u.PasswordHash) {
+	if u.PasswordHash == "" {
+		return nil
+	}
+	rehash := password != "" && cred.Resolve(u.PasswordType, orgPasswordType) == cred.TypeBcrypt
+	if !rehash && seal.Current(u.PasswordHash) {
 		return nil
 	}
 	var digest string
 	var err error
-	if bcrypted {
+	if rehash {
 		digest, err = cred.Hash(password)
 	} else {
 		digest, err = seal.Open(u.PasswordHash, u.Anchor(), seal.Password)
@@ -125,7 +156,10 @@ func reseal(u *schema.User, password, orgPasswordType string) error {
 	if err != nil {
 		return err
 	}
-	u.PasswordHash, u.PasswordType, u.PasswordSalt = sealed, cred.TypeArgon2id, ""
+	u.PasswordHash = sealed
+	if rehash {
+		u.PasswordType, u.PasswordSalt = cred.TypeArgon2id, ""
+	}
 	return nil
 }
 
@@ -153,9 +187,7 @@ func adopt(row, seen, next *schema.User) bool {
 // recordAttempt applies the lockout decision atomically against the user's FRESH
 // persisted counter and returns (ok, locked). passwordOK is the already-computed
 // digest verdict (see Authenticate); this function performs NO password comparison,
-// only the counter accounting, and writes next's converted credentials (nil for a
-// wrong password) in the same transaction. user is then given the row's
-// credentials, so a later write of it does not restore the earlier form.
+// only the counter accounting.
 //
 // Atomicity mechanism and why it is correct under the production topology:
 //
@@ -183,7 +215,7 @@ func adopt(row, seen, next *schema.User) bool {
 // through the SAME row lock (internal/oidc updateUser reads the row fresh under the lock
 // and preserves the counter), so no snapshot can overwrite it (Red PoC4). Atomicity
 // comes from the lock, not column scoping (a JSON-document store has no per-column write).
-func recordAttempt(ctx context.Context, db orm.DB, user, next *schema.User, passwordOK bool, now time.Time) (ok, locked bool, err error) {
+func recordAttempt(ctx context.Context, db orm.DB, user *schema.User, passwordOK bool, now time.Time) (ok, locked bool, err error) {
 	keyed, err := store.GetUserByName(ctx, db, user.Owner, user.Name)
 	if err != nil && !store.Unreadable(err) {
 		// The count was not read, so whether the account is locked is not known.
@@ -197,9 +229,8 @@ func recordAttempt(ctx context.Context, db orm.DB, user, next *schema.User, pass
 
 	var outOK, outLocked bool
 	var unread error
-	var row *schema.User
 	txErr := db.RunInTransaction(ctx, func(tx orm.DB) error {
-		outOK, outLocked, unread, row = false, false, nil, nil // a run again starts from nothing
+		outOK, outLocked, unread = false, false, nil // a run again starts from nothing
 		fresh, err := orm.GetForUpdate[schema.User](tx, storageID)
 		if err != nil {
 			if errors.Is(err, orm.ErrNotFound) {
@@ -218,16 +249,12 @@ func recordAttempt(ctx context.Context, db orm.DB, user, next *schema.User, pass
 			return nil
 		}
 		if passwordOK {
-			outOK, row = true, fresh
-			changed := adopt(fresh, user, next)
+			outOK = true
 			// Reset a sub-threshold running count. Skip the write when already clear so a
 			// clean login neither rewrites the row nor races a concurrent unrelated update.
 			if fresh.SigninWrongTimes != 0 || fresh.LastSigninWrongTime != "" {
 				fresh.SigninWrongTimes = 0
 				fresh.LastSigninWrongTime = ""
-				changed = true
-			}
-			if changed {
 				return fresh.UpdateCtx(ctx)
 			}
 			return nil
@@ -253,10 +280,6 @@ func recordAttempt(ctx context.Context, db orm.DB, user, next *schema.User, pass
 		// Persist fault: keep the best-effort contract — the correct/wrong verdict still
 		// holds, we just could not record the attempt (never a spurious lock).
 		return passwordOK, false, nil
-	}
-	if row != nil {
-		user.PasswordHash, user.PasswordType, user.PasswordSalt = row.PasswordHash, row.PasswordType, row.PasswordSalt
-		user.TotpSecret, user.RecoveryCodes = row.TotpSecret, row.RecoveryCodes
 	}
 	return outOK, outLocked, nil
 }

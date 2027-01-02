@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -452,15 +453,18 @@ func (a *API) Create(ctx context.Context, in *CreateInput) (*schema.User, error)
 		}
 	}
 	if hash != "" {
+		// Signup answers this to an anonymous caller: the cause goes to the log.
 		sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
 		if err != nil {
-			return nil, zip.ErrInternal("seal password: " + err.Error())
+			slog.Error("iam: a password was not sealed", "user", owner+"/"+name, "err", err)
+			return nil, zip.ErrInternal("the account could not be created")
 		}
 		u.PasswordHash = sealed
 		u.PasswordType = cred.TypeArgon2id
 	}
 	if _, err := factor.Protect(u); err != nil {
-		return nil, zip.ErrInternal("protect factors: " + err.Error())
+		slog.Error("iam: factors were not protected", "user", owner+"/"+name, "err", err)
+		return nil, zip.ErrInternal("the account could not be created")
 	}
 	now := nowRFC3339()
 	u.CreatedTime, u.UpdatedTime = now, now
@@ -725,11 +729,9 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		if org != nil {
 			scheme = org.PasswordType
 		}
+		// A stored value that does not open cannot be compared, and is replaced.
 		same, err := VerifyPassword(existing, in.Password, scheme)
-		if err != nil {
-			return nil, httpx.Fault(err)
-		}
-		changed = !same
+		changed = err != nil || !same
 	}
 	if changed {
 		hash, err := hashPassword(in.Password)
@@ -738,7 +740,8 @@ func (a *API) Update(ctx context.Context, in *UpdateInput) (*schema.User, error)
 		}
 		sealed, err := seal.Seal(hash, u.Anchor(), seal.Password)
 		if err != nil {
-			return nil, zip.ErrInternal("seal password: " + err.Error())
+			slog.Error("iam: a password was not sealed", "user", owner+"/"+name, "err", err)
+			return nil, zip.ErrInternal("the password could not be stored")
 		}
 		u.PasswordHash = sealed
 		u.PasswordType = cred.TypeArgon2id

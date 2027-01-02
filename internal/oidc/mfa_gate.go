@@ -787,14 +787,6 @@ func proveFactor(ctx context.Context, db orm.DB, user *schema.User, ch *schema.L
 		default:
 			return wrongAnswer("invalid multi-factor authentication type")
 		}
-		// A proven factor is a sign-in: material still in an earlier form is rewritten.
-		changed, err := factor.Protect(user)
-		if err != nil {
-			return err
-		}
-		if changed {
-			return factor.Save(ctx, db, user)
-		}
 	default:
 		// A recovery code is one-time: the hit is removed and the row written whether or
 		// not the rest of the sign-in succeeds, so a code cannot be spent twice. It is

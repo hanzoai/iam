@@ -89,6 +89,16 @@ func Ready() error {
 // Sealed reports whether value is in the sealed form.
 func Sealed(value string) bool { return strings.HasPrefix(value, prefix) }
 
+// ID is the id of the key value is sealed under, "" for a value not sealed.
+func ID(value string) string {
+	rest, ok := strings.CutPrefix(value, prefix)
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "$")
+	return id
+}
+
 // Current reports whether value is sealed under the key that seals now.
 func Current(value string) bool {
 	ring, err := keys()
