@@ -702,6 +702,18 @@ logout CSRF); land on `/`. On a token or UserInfo with `imp: true`, show a fixed
 banner "Signed in as <name> by <act.owner>/<act.name> — support session", never
 offer refresh, and at expiry (≤ 15 min) sign out locally rather than renew.
 
+## Credentials at rest — sealed under a key outside the database
+
+`internal/seal`: AES-256-GCM, `$seal$<id>$<base64(nonce, ciphertext, tag)>`, bound
+to `schema.User.Anchor` and the purpose (`password`, `totp`).
+
+- Key file: `$IAM_SIGNING_KEYS/seal`, `<id> <base64 of 32 bytes>` per line. KMS
+  `prod` `/iam` `seal`. Read on every use.
+- `server.RequireSigning` refuses without it, and when it does not open the check
+  value (kind `seals`, one row, written by the first boot).
+- Losing the key loses every sealed password and authenticator. Back it up apart
+  from the database.
+
 ## Delegation — a run acts and bills as its person, for model calls only
 
 Cloud runs coding work FOR a person inside a sandbox that executes model output.

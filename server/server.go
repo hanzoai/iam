@@ -237,6 +237,8 @@ func RequireIssuer() error {
 //
 // The seal key ($IAM_SIGNING_KEYS/seal, internal/seal) is required the same way:
 // without it no stored password or authenticator secret can be read or written.
+// It must also open the check value db holds (seal.Check), which the first boot
+// writes, so a process holding a different key refuses to start.
 //
 // And one REPORT, not a question: when this process delegates (IAM_DELEGATION_APPS
 // is set) and holds no delegation key, that is said once, loudly, and identity
@@ -290,7 +292,7 @@ func RequireSigning(ctx context.Context, db orm.DB) error {
 			"the JWKS would publish a key that did not sign the tokens; mount the key that matches the "+
 			"published certificate for %s", strings.Join(mismatched, ", "), pluralThem(len(mismatched)))
 	}
-	if err := seal.Ready(); err != nil {
+	if err := seal.Check(ctx, db); err != nil {
 		return fmt.Errorf("seal key: %w", err)
 	}
 	reportDelegation(ctx, db)
