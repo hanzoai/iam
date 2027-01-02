@@ -2357,3 +2357,11 @@ the set and from every verifier.
 - **Atomic single-use rotation & redemption**: `refreshTokenGrant` and `authorizationCodeGrant` execute inside `RunInTransactionWith` + `orm.GetForUpdate` (using `orm.IsNotFound` for deleted rows on concurrent replay). Concurrent refresh races mint at most once and revoke the family on replay.
 - **Service-account classification & `groups`**: `identityOf`, `signAccessToken`, and `buildUserinfo` classify machine rows as `schema.Program` (`kindOf(u)`) so service accounts never satisfy `Claims.Sudo()` and never emit reserved orgs in `groups`. Verified `admin`/`owner` federated operators keep `"admin"` in `groups` while `Claims.Sudo()` remains strictly `owner == "admin" && !Machine()`.
 - **Verified client IP**: `httpx.Visitor(connecting, forwarded)` (wrapping `httpx.Client`) reads `CF-Connecting-IP`, else the rightmost valid `X-Forwarded-For` hop, falling back to `c.Fiber().IP()` on HTTP handlers (`ClientIP`) and all typed audit handlers (`organizations/list`, `masquerade`, `impersonate`, `code_signup`).
+
+## Canonical Standards (HIP-1528)
+- **Naming**: plain CS/systems nouns only (`db`, `lease`, `id`, `idempotency`, `redact`, `geo`, `meter`, `drain`, `rpc`, `cluster`, `testutil`); ban poetic/thesaurus-Latin names (`locus`, `tenure`, `mint`, `once`, `scrub`, `locate`, `supply`, `plane`, `coord`, `kit`, `seam`, `wire`, `forge`).
+- **Data**: 1 DB per service (`<service>.db` SQLite OSS <-> `<service>` Postgres DB on shared `hanzo-sql`) + `org_id` + fail-closed RLS; zero `s_<52>` schemas except lazy-only `base`; heavy append-only data in `hanzo-datastore` + `s3`.
+- **Transport**: unified Pure-PQ mTLS 1.3 ZAP `:9999` (`zap://<host>.zt`) + local UDS; zero HTTP consensus or legacy ports; optional external JSON-RPC only (`127.0.0.1:3690` `hanzod`, `:9630` `luxd`, `:2000` `zood`).
+- **Coordination**: multi-agent state and runs go through `hanzo-mcp` (`memory`, `tracker`, `agent`/`inbox`, `think`, `research` ledger).
+- **Git & CI**: pushes, PRs, issues, reviews, and CI live strictly on Hanzo Factory (`git@git.zt` / `https://factory.hanzo.ai`) — zero GitHub pushes, zero host builds.
+- **Project memory**: `LLM.md` is the only tracked agent doc; keep `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `QWEN.md` as local gitignored symlinks to `LLM.md`.
