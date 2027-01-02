@@ -66,8 +66,8 @@ const (
 )
 
 var (
-	defaultTokenAudiences   = []string{"hanzo-git", "hanzo-cli", "https://factory.hanzo.ai"}
-	defaultAllowedAudiences = []string{"hanzo-git", "https://factory.hanzo.ai"}
+	defaultTokenAudiences   = []string{"hanzo-git", "hanzo-cli", "https://git.zt", "https://factory.hanzo.ai"}
+	defaultAllowedAudiences = []string{"hanzo-git", "https://git.zt", "https://factory.hanzo.ai"}
 )
 
 // IssueRequest is the JSON request body accepted by POST /v1/iam/ssh/certificate

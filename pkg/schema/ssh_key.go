@@ -31,7 +31,7 @@ var allowedSshKeyPrefixes = []string{
 // principal (or to a single repository when Kind == SshKeyKindDeploy).
 //
 // Storing SSH keys in IAM makes IAM the single identity authority shared by
-// Hanzo Cloud (`/v1/git/keys`) and Hanzo Factory SSH transport (`ssh.hanzo.ai`),
+// Hanzo Cloud (`/v1/git/keys`) and Hanzo Factory SSH transport (`git.zt`),
 // eliminating duplicate per-app key tables.
 type SshKey struct {
 	orm.Model[SshKey]

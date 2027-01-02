@@ -7,7 +7,7 @@ import (
 	"hanzo.ai/iam/pkg/schema"
 )
 
-// A relying party that is a forge (git.hanzo.ai) reads a token's `scope` claim in
+// A relying party that is a forge (git.zt) reads a token's `scope` claim in
 // its own vocabulary: `read:<area>`, `write:<area>`, `public-only` and `all`. The
 // claim is one space-separated list (RFC 9068 §2.2.3) in which these ride beside
 // the OIDC scopes; there is no second token format.
