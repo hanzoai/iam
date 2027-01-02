@@ -427,8 +427,8 @@ var handlerAuthorizedPrefixes = []string{"/v1/iam/scim/", "/v1/iam/service-accou
 // handlerAuthorizedExact are SINGLE routes (not subtrees) the handler authorizes
 // itself.
 //
-// The two key endpoints are here because their target is an opaque key riding in
-// ?accessKey=, with no owner/name for the Guard to authorize. Each authorizes
+// The two key endpoints are here because their target is an opaque key in a
+// header, with no owner/name for the Guard to authorize. Each authorizes
 // itself behind its own capability: keys/principal behind CapKeyResolve, and
 // keys/org behind CapPublishableResolve, which returns ONLY the org and never a
 // principal. They are exact rather than a prefix so neither can reach

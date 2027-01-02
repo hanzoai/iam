@@ -218,8 +218,8 @@ func Route(app *zip.App, db orm.DB) {
 	invitations.Route(authed, db)
 
 	// The two key endpoints: an sk- resolves to its holder, a pk- to the org and no
-	// further. Both carry their target in ?accessKey= rather than an (owner, name)
-	// the Guard can authorize, so each authorizes itself behind its own
+	// further. Both carry their target in a header rather than an (owner, name) the
+	// Guard can authorize, so each authorizes itself behind its own
 	// capability — on the guarded group, so it still shares the one Guard seam.
 	resolve.Route(authed, db)
 
