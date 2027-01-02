@@ -67,7 +67,7 @@ const Length = 6
 
 // TTL bounds how long a sent code stays redeemable (v1's verificationCodeTimeout
 // default, 10 minutes).
-const TTL = 10 * time.Minute
+const TTL = schema.CodeTTL
 
 // MaxAttempts bounds wrong guesses against ONE delivered code.
 //
@@ -455,6 +455,9 @@ func replace(ctx context.Context, db orm.DB, rec *schema.VerificationRecord, use
 	})
 	if err == nil && soon {
 		return ErrTooSoon
+	}
+	if err == nil {
+		store.Reap("verifications", now)
 	}
 	return err
 }

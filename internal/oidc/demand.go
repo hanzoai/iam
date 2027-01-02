@@ -14,6 +14,7 @@ import (
 	"hanzo.ai/orm"
 
 	"hanzo.ai/iam/pkg/schema"
+	"hanzo.ai/iam/pkg/store"
 )
 
 // What an authorize request DEMANDED, kept by the server.
@@ -95,7 +96,11 @@ func rememberDemand(ctx context.Context, db orm.DB, key string, d demand) error 
 	c.Kind, c.Payload = KindPrompt, string(payload)
 	c.ExpireIn = now.Add(demandTTL).Unix()
 	c.SetId(id)
-	return c.CreateCtx(ctx)
+	if err := c.CreateCtx(ctx); err != nil {
+		return err
+	}
+	store.Reap("login_challenges", now)
+	return nil
 }
 
 // demandOf is what the request named by key demanded: the zero demand when it

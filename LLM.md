@@ -2270,6 +2270,47 @@ and requires the exact org issuer and `owner == org`: userinfo, introspection,
 and re-sign with the same cert. Cloud's boundary trusts platform issuers and platform
 kids only, so a tenant token is refused there on both counts.
 
+## Short-lived rows lapse
+
+Dead = 24h past `End()` (`pkg/schema/lapse.go`). A row that states no expiry is
+kept; a refresh token is kept while any of its family is live, so replay still
+revokes. Removal empties the row, then marks it deleted.
+
+After a write, `store.Reap` removes up to 4 dead rows (tokens, login challenges,
+verification codes), off the request, one pass at a time per process, SKIP
+LOCKED. It does nothing unless the host binds its PostgreSQL pool
+(`server.BindPool`) and the indexes are valid. The server never builds the
+`lapse` ones (no `orm:"index"`). The operator does, once, outside a transaction;
+drop and redo any that ends up invalid:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_tokens_lapse ON _entities (((data->>'lapse') COLLATE "C")) WHERE kind = 'tokens' AND deleted = false;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_challenges_lapse ON _entities (((data->>'lapse') COLLATE "C")) WHERE kind = 'login_challenges' AND deleted = false;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_verifications_lapse ON _entities (((data->>'lapse') COLLATE "C")) WHERE kind = 'verifications' AND deleted = false;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_tokens_refreshFamily" ON _entities ((data->>'refreshFamily')) WHERE kind = 'tokens' AND deleted = false;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entities_kind ON _entities (kind);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entities_parent ON _entities (parent_id);
+```
+
+`iam prune [dir] --store sql --sql-addr postgres://…` (a `-tags migration`
+build, which links the driver) counts, or copies to
+`dir/<kind>.jsonl` (without secrets) and removes, including audit rows older
+than 90 days (never the record of a privileged act: `privileged`). It refuses to start while an index above
+is missing. It is how rows written before `lapse` go. After checking the copies,
+the emptied rows can be deleted for good, in batches:
+
+```sql
+DELETE FROM _entities WHERE id IN (SELECT id FROM _entities
+  WHERE deleted = true
+    AND kind IN ('tokens','login_challenges','verifications','challenges','federation_states','audit_logs')
+    AND data - 'owner' - 'name' = '{}'::jsonb
+  LIMIT 5000);
+```
+
+Audit rows are still written here: IAM cannot import cloud's `sdk/audit` (cloud
+imports IAM), and invitation, signup and registration caps count these rows.
+Sessions carry no expiry and are kept.
+
 ## Brand rules (hard)
 - Never call Hanzo an "LLM gateway"; never position vs LiteLLM. Full AI cloud, not a proxy.
 - `/v1/` only, never `/api/`. Zen models are our own family — never name upstream models.

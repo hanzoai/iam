@@ -47,4 +47,6 @@ type VerificationRecord struct {
 	// the same strength. Absent on rows written before this field existed, which
 	// reads as zero — the right starting value.
 	Attempts int `json:"attempts,omitempty"`
+
+	Lapse string `json:"lapse,omitempty"`
 }

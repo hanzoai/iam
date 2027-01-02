@@ -174,6 +174,7 @@ func refreshTokenGrant(c *zip.Ctx, db orm.DB) error {
 		}
 		return mintError(c, err)
 	}
+	store.Reap("tokens", now)
 	return c.JSON(200, resp)
 }
 

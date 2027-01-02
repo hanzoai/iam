@@ -13,6 +13,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -58,6 +59,11 @@ func Route(app *zip.App, db orm.DB) {
 		panic("iam: enterprise feature registration failed: " + err.Error())
 	}
 }
+
+// BindPool hands IAM the PostgreSQL pool its store runs on. Writes then remove
+// dead short-lived rows over it (store.Reap), once the operator has made the
+// indexes; a process that binds none removes nothing.
+func BindPool(pool *sql.DB) { store.BindPool(pool) }
 
 // NewApp builds a STANDALONE iam zip.App over db — the whole IAM surface
 // registered as one self-contained app. It is what a host COMPOSES:
