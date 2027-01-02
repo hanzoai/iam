@@ -4,10 +4,14 @@
 package oidc
 
 import (
+	"context"
+	"crypto/mldsa"
 	"encoding/base64"
 	"errors"
 	"math/big"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -359,5 +363,148 @@ func TestJWKS_EveryAddressSaysWhatItDoes(t *testing.T) {
 	// The platform's four spellings and an organization's two.
 	if served != 6 {
 		t.Errorf("%d addresses serve a key set, want 6", served)
+	}
+}
+
+func TestJWKS_LockFreeStaleWhileRevalidateAndGeneration(t *testing.T) {
+	ctx := context.Background()
+	var set keySet
+	var reads atomic.Int64
+
+	// 1. Cold load populates snap; concurrent hot calls hit lock-free atomic path.
+	v1 := func(context.Context) ([]byte, string, error) {
+		reads.Add(1)
+		return []byte(`{"keys":[{"kid":"v1"}]}`), `"v1"`, nil
+	}
+	body, etag, err := set.cached(ctx, v1)
+	if err != nil || string(body) != `{"keys":[{"kid":"v1"}]}` || etag != `"v1"` {
+		t.Fatalf("cold cached = (%s, %s, %v)", body, etag, err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, e, gerr := set.cached(ctx, v1)
+			if gerr != nil || string(b) != `{"keys":[{"kid":"v1"}]}` || e != `"v1"` {
+				t.Errorf("hot cached = (%s, %s, %v)", b, e, gerr)
+			}
+		}()
+	}
+	wg.Wait()
+	if reads.Load() != 1 {
+		t.Fatalf("reads = %d across 21 warm calls, want 1", reads.Load())
+	}
+
+	// 2. Snapshot within jwksRefreshLead triggers ONE background refresh while
+	// concurrent callers return v1 immediately without blocking.
+	gen := keyring.ProviderGeneration()
+	set.snap.Store(&jwksSnapshot{
+		body: []byte(`{"keys":[{"kid":"v1"}]}`),
+		etag: `"v1"`,
+		at:   time.Now().Add(-(jwksTTL - jwksRefreshLead + time.Second)),
+		gen:  gen,
+	})
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var bgReads atomic.Int64
+	v2 := func(context.Context) ([]byte, string, error) {
+		bgReads.Add(1)
+		started <- struct{}{}
+		<-release
+		return []byte(`{"keys":[{"kid":"v2"}]}`), `"v2"`, nil
+	}
+
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, e, gerr := set.cached(ctx, v2)
+			if gerr != nil || string(b) != `{"keys":[{"kid":"v1"}]}` || e != `"v1"` {
+				t.Errorf("SWR during refresh = (%s, %s, %v), want v1", b, e, gerr)
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background SWR refresh did not start")
+	}
+	if bgReads.Load() != 1 {
+		t.Fatalf("background refresh count = %d, want 1", bgReads.Load())
+	}
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b, e, gerr := set.cached(ctx, v2)
+		if gerr == nil && string(b) == `{"keys":[{"kid":"v2"}]}` && e == `"v2"` && !set.refreshing.Load() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b, e, gerr := set.cached(ctx, v2); gerr != nil || string(b) != `{"keys":[{"kid":"v2"}]}` || e != `"v2"` {
+		t.Fatalf("after SWR completed = (%s, %s, %v), want v2", b, e, gerr)
+	}
+	if set.refreshing.Load() {
+		t.Fatal("background SWR refresh flag stayed set after completion")
+	}
+
+	// 3. Failed background refresh keeps serving v2 and respects jwksRetry backoff.
+	set.snap.Store(&jwksSnapshot{
+		body: []byte(`{"keys":[{"kid":"v2"}]}`),
+		etag: `"v2"`,
+		at:   time.Now().Add(-jwksTTL - time.Second),
+		gen:  gen,
+	})
+	var failCalls atomic.Int64
+	failDone := make(chan struct{}, 2)
+	failing := func(context.Context) ([]byte, string, error) {
+		failCalls.Add(1)
+		defer func() { failDone <- struct{}{} }()
+		return nil, "", errors.New("store unavailable")
+	}
+	b, e, err := set.cached(ctx, failing)
+	if err != nil || string(b) != `{"keys":[{"kid":"v2"}]}` || e != `"v2"` {
+		t.Fatalf("stale while failing = (%s, %s, %v), want v2", b, e, err)
+	}
+	select {
+	case <-failDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failing background refresh did not run")
+	}
+	// Wait until refreshing flag resets, then verify backoff blocks immediate retry.
+	for set.refreshing.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	for i := 0; i < 10; i++ {
+		if b, _, err := set.cached(ctx, failing); err != nil || string(b) != `{"keys":[{"kid":"v2"}]}` {
+			t.Fatalf("during backoff = (%s, %v), want v2", b, err)
+		}
+	}
+	if failCalls.Load() != 1 {
+		t.Fatalf("failing store called %d times within jwksRetry, want 1", failCalls.Load())
+	}
+
+	// 4. KeyProvider generation change invalidates snap immediately.
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring.UseKeyProvider(&testKeyProvider{
+		defaultKid: "cert-gen",
+		signers:    map[string]*keyring.SigningKey{"cert-gen": {Kid: "cert-gen", Signer: sk}},
+		pubs:       []keyring.PublicKey{{Kid: "cert-gen", Key: sk.PublicKey()}},
+	})
+	t.Cleanup(func() { keyring.UseKeyProvider(nil) })
+
+	v3 := func(context.Context) ([]byte, string, error) {
+		return []byte(`{"keys":[{"kid":"v3-gen"}]}`), `"v3"`, nil
+	}
+	b, e, err = set.cached(ctx, v3)
+	if err != nil || string(b) != `{"keys":[{"kid":"v3-gen"}]}` || e != `"v3"` {
+		t.Fatalf("after KeyProvider generation swap = (%s, %s, %v), want v3-gen immediately", b, e, err)
 	}
 }

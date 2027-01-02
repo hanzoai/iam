@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	policy "hanzo.ai/authz"
@@ -127,23 +128,39 @@ func issueUserTokenHandler(db orm.DB) zip.Handler {
 // is the audit row's RequestUri, so a mint traces back to the surface that asked.
 func MintUserToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, since int64, aud, host, path string) (string, time.Duration, error) {
 	now := nowFunc()
-	if aud == "" {
-		aud = defaultUserAudience(ctx, db, user, clientApp)
-	}
 	iss, err := resolveIssuer(host)
 	if err != nil {
 		return "", 0, err
 	}
-	signer, err := signerFor(ctx, db, clientApp, iss, origin{path: path})
-	if err != nil {
-		return "", 0, err
+	var (
+		signer    *Signer
+		signerErr error
+		id        Identity
+		idErr     error
+		wg        sync.WaitGroup
+	)
+	if aud == "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			aud = defaultUserAudience(ctx, db, user, clientApp)
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		id, idErr = identityOfParallel(ctx, db, user) // the ONE user→claims resolution
+	}()
+	signer, signerErr = signerFor(ctx, db, clientApp, iss, origin{path: path})
+	wg.Wait()
+	if signerErr != nil {
+		return "", 0, signerErr
+	}
+	if idErr != nil {
+		return "", 0, idErr
 	}
 	ttl := appTTL(clientApp)
 	natural := user.Owner + "/" + user.Name
-	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
-	if err != nil {
-		return "", 0, err
-	}
 	access, err := signer.SignUserToken(id, user.Owner, aud, clientApp.ClientId, "", ttl, now)
 	if err != nil {
 		return "", 0, err
@@ -189,16 +206,36 @@ func ownUser(ctx context.Context, db orm.DB, app *schema.Application, user *sche
 // with the actor stated, because the client proved itself and not the person.
 func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Application, user *schema.User, since int64, aud, host string, at origin) (string, time.Duration, error) {
 	now := nowFunc()
-	if aud == "" {
-		aud = defaultUserAudience(ctx, db, user, clientApp)
-	}
 	iss, err := resolveIssuer(host)
 	if err != nil {
 		return "", 0, err
 	}
-	signer, err := signerFor(ctx, db, clientApp, iss, at)
-	if err != nil {
-		return "", 0, err
+	var (
+		signer    *Signer
+		signerErr error
+		id        Identity
+		idErr     error
+		wg        sync.WaitGroup
+	)
+	if aud == "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			aud = defaultUserAudience(ctx, db, user, clientApp)
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		id, idErr = identityOfParallel(ctx, db, user)
+	}()
+	signer, signerErr = signerFor(ctx, db, clientApp, iss, at)
+	wg.Wait()
+	if signerErr != nil {
+		return "", 0, signerErr
+	}
+	if idErr != nil {
+		return "", 0, idErr
 	}
 	ttl := appTTL(clientApp)
 	if ttl > asMaxTTL {
@@ -206,10 +243,6 @@ func mintActedToken(ctx context.Context, db orm.DB, clientApp *schema.Applicatio
 	}
 	natural := user.Owner + "/" + user.Name
 	actor := Actor{Sub: clientApp.GetId(), Owner: clientApp.Owner, Name: clientApp.Name}
-	id, err := identityOf(ctx, db, user)
-	if err != nil {
-		return "", 0, err
-	}
 	access, err := signer.SignAct(id, user.Owner, aud, clientApp.ClientId, actor, ttl, now)
 	if err != nil {
 		return "", 0, err
@@ -560,15 +593,32 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 	if err != nil {
 		return mintErr(c, 500, "server_error")
 	}
-	signer, err := signerFor(ctx, db, userApp, iss, originOf(c))
-	if err != nil {
-		return mintErr(c, 500, "server_error")
-	}
-
+	at := originOf(c)
 	aud := strings.TrimSpace(c.Query("aud"))
 	if aud == "" {
 		aud = userApp.ClientId
 	}
+	var (
+		signer    *Signer
+		signerErr error
+		id        Identity
+		idErr     error
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		id, idErr = identityOfParallel(ctx, db, user) // the ONE user→claims resolution
+	}()
+	signer, signerErr = signerFor(ctx, db, userApp, iss, at)
+	wg.Wait()
+	if signerErr != nil {
+		return mintErr(c, 500, "server_error")
+	}
+	if idErr != nil {
+		return mintUnchecked(c)
+	}
+
 	// The actor recorded in `act` is the org key's own identity; `azp` names the
 	// calling app — the app the org key belongs to, or the target's own app when the
 	// key names none, so the claim is never empty.
@@ -583,10 +633,6 @@ func mintAsToken(ctx context.Context, db orm.DB, c *zip.Ctx, key *schema.Key) er
 	ttl := shorter(c, min(appTTL(userApp), asMaxTTL))
 
 	natural := user.Owner + "/" + user.Name
-	id, err := identityOf(ctx, db, user) // the ONE user→claims resolution
-	if err != nil {
-		return mintUnchecked(c)
-	}
 	access, err := signer.SignAct(id, user.Owner, aud, azp, actor, ttl, now)
 	if err != nil {
 		return mintErr(c, 500, "server_error")

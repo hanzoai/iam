@@ -65,16 +65,19 @@ const OnlyCode = "this application signs people in with an authorization code"
 // beginThrough records which application a credential is posted through, and reports
 // whether it may be. One that is not the platform's asks for an authorization code: a
 // bare sign-in is one to IAM, and approving a device signs that device in as the person.
-func beginThrough(c *zip.Ctx, db orm.DB, f loginForm) (bool, error) {
+func beginThrough(c *zip.Ctx, db orm.DB, f loginForm) (*schema.Application, bool, error) {
 	app, err := ResolveApp(c.Context(), db, f.ClientId, f.Application)
 	if err = Unanswered("client", err); IsUnanswered(err) {
-		return false, err
+		return nil, false, err
 	}
 	if err != nil || !Foreign(app) {
-		return true, nil // what is wrong with a name that is no application's is said later
+		if err != nil {
+			return nil, true, nil // what is wrong with a name that is no application's is said later
+		}
+		return app, true, nil
 	}
 	Through(c, app)
-	return f.Type == "code", nil
+	return app, f.Type == "code", nil
 }
 
 // OwesSetup reports whether user has yet to enroll a factor their organization asks for,

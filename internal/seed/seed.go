@@ -169,6 +169,7 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		if err := upsert[schema.Organization](ctx, db, o.Owner, o.Name, o, s, "organizations"); err != nil {
 			return s, err
 		}
+		store.InvalidateOrganization(ctx, db, o.Name)
 		declared[cmp.Or(o.Owner, policy.AdminOrg)+"/"+o.Name] = true
 	}
 	if err := markPlatformOrgs(ctx, db, declared); err != nil {
@@ -178,6 +179,7 @@ func Apply(ctx context.Context, db orm.DB, data *initData) (*Summary, error) {
 		if err := upsert[schema.Provider](ctx, db, p.Owner, p.Name, p, s, "providers"); err != nil {
 			return s, err
 		}
+		store.InvalidateProvider(ctx, db, p.Owner, p.Name)
 	}
 	for _, c := range data.Certs {
 		// Certs are seeded as METADATA — owner, name, algorithm, expiry. A signing
@@ -278,6 +280,7 @@ func markPlatform(ctx context.Context, db orm.DB, platform map[string]bool, s *S
 		}); err != nil && !refused(s, app.Owner+"/"+app.Name, err) {
 			return fmt.Errorf("seed: mark application %s/%s: %w", app.Owner, app.Name, err)
 		}
+		store.InvalidateApplication(ctx, db, app.ClientId)
 	}
 	return nil
 }
@@ -306,6 +309,7 @@ func markPlatformOrgs(ctx context.Context, db orm.DB, declared map[string]bool) 
 		}); err != nil {
 			return fmt.Errorf("seed: mark organization %s/%s: %w", org.Owner, org.Name, err)
 		}
+		store.InvalidateOrganization(ctx, db, org.Name)
 	}
 	return nil
 }
@@ -373,12 +377,16 @@ func reconcileApp(db orm.DB, id string, declared map[string]json.RawMessage, s *
 	if err != nil {
 		return fmt.Errorf("seed: reconcile application %s: %w", id, err)
 	}
-	if _, err := orm.GetOrUpdate[schema.Application](db, id, func(dst *schema.Application) {
+	updated, err := orm.GetOrUpdate[schema.Application](db, id, func(dst *schema.Application) {
 		// Only the keys present in `patch` are written; everything else on the row —
 		// including clientSecret, redirects and grants — is left exactly as stored.
 		_ = json.Unmarshal(patch, dst)
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("seed: reconcile application %s: %w", id, err)
+	}
+	if updated != nil {
+		store.InvalidateApplication(context.Background(), db, updated.ClientId)
 	}
 	s.Reconciled["applications"]++
 	return nil

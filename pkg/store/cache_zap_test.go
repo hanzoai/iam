@@ -160,13 +160,8 @@ func parseMockZAPKVReq(frame []byte) (string, []byte) {
 	return string(readSlice(zapKVFieldPath)), readSlice(zapKVFieldBody)
 }
 
-func startMockZAPKVServer(t *testing.T, tlsCfg *tls.Config) string {
+func serveMockZAPKV(t *testing.T, ln net.Listener) {
 	t.Helper()
-	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	ln := tls.NewListener(rawLn, tlsCfg)
 	t.Cleanup(func() { _ = ln.Close() })
 
 	var mu sync.Mutex
@@ -252,7 +247,126 @@ func startMockZAPKVServer(t *testing.T, tlsCfg *tls.Config) string {
 			}(conn)
 		}
 	}()
+}
+
+func startMockZAPKVServer(t *testing.T, tlsCfg *tls.Config) string {
+	t.Helper()
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serveMockZAPKV(t, tls.NewListener(rawLn, tlsCfg))
 	return rawLn.Addr().String()
+}
+
+func startMockZAPKVUnixServer(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "iam-kv-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "kv.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sock, err)
+	}
+	serveMockZAPKV(t, ln)
+	return sock
+}
+
+func TestParseZAPKVEndpoint(t *testing.T) {
+	cases := []struct {
+		name       string
+		raw        string
+		wantNet    string
+		wantAddr   string
+		wantSN     string
+		wantTLSDir string
+		wantErr    bool
+		wantPQErr  bool
+	}{
+		{
+			name:     "canonical zap defaults to port 9999",
+			raw:      "zap://kv.zt",
+			wantNet:  "tcp",
+			wantAddr: "kv.zt:9999",
+		},
+		{
+			name:     "zap+pq defaults to port 9999",
+			raw:      "zap+pq://kv.zt",
+			wantNet:  "tcp",
+			wantAddr: "kv.zt:9999",
+		},
+		{
+			name:       "zap+purepq explicit port and query",
+			raw:        "zap+purepq://kv.zt:19999?server_name=kv.internal&tls_dir=/etc/hanzo/pq",
+			wantNet:    "tcp",
+			wantAddr:   "kv.zt:19999",
+			wantSN:     "kv.internal",
+			wantTLSDir: "/etc/hanzo/pq",
+		},
+		{
+			name:     "canonical zap unix socket",
+			raw:      "zap:///run/hanzo/kv.sock",
+			wantNet:  "unix",
+			wantAddr: "/run/hanzo/kv.sock",
+		},
+		{
+			name:     "zap+unix socket",
+			raw:      "zap+unix:///run/hanzo/kv.sock",
+			wantNet:  "unix",
+			wantAddr: "/run/hanzo/kv.sock",
+		},
+		{
+			name:      "non-pq zap+tls refused",
+			raw:       "zap+tls://kv.zt:9999",
+			wantErr:   true,
+			wantPQErr: true,
+		},
+		{
+			name:    "cluster-local host refused on zap",
+			raw:     "zap://kv.hanzo.svc.cluster.local",
+			wantErr: true,
+		},
+		{
+			name:    "cluster-local host refused on zap+pq",
+			raw:     "zap+pq://kv.hanzo.svc.cluster.local:9999",
+			wantErr: true,
+		},
+		{
+			name:    "root slash unix socket refused",
+			raw:     "zap:///",
+			wantErr: true,
+		},
+		{
+			name:    "relative unix socket refused",
+			raw:     "zap+unix://relative.sock",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			netw, addr, sn, tlsDir, err := parseZAPKVEndpoint(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseZAPKVEndpoint(%q) = (%q, %q), want error", tc.raw, netw, addr)
+				}
+				if tc.wantPQErr && !errors.Is(err, transport.ErrPurePQRequired) {
+					t.Fatalf("parseZAPKVEndpoint(%q) err = %v, want ErrPurePQRequired", tc.raw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseZAPKVEndpoint(%q) unexpected err: %v", tc.raw, err)
+			}
+			if netw != tc.wantNet || addr != tc.wantAddr || sn != tc.wantSN || tlsDir != tc.wantTLSDir {
+				t.Fatalf("parseZAPKVEndpoint(%q) = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+					tc.raw, netw, addr, sn, tlsDir, tc.wantNet, tc.wantAddr, tc.wantSN, tc.wantTLSDir)
+			}
+		})
+	}
 }
 
 func TestOpenKV_PurePQZAPRoundtrip(t *testing.T) {
@@ -265,43 +379,85 @@ func TestOpenKV_PurePQZAPRoundtrip(t *testing.T) {
 	t.Setenv("KV_ZAP_TLS_SERVER_NAME", "localhost")
 
 	ctx := context.Background()
-	kvStore, err := OpenKV(ctx, "zap+pq://"+addr)
-	if err != nil {
-		t.Fatalf("OpenKV(zap+pq://): %v", err)
-	}
-	defer kvStore.Close()
+	for _, scheme := range []string{"zap://", "zap+pq://", "zap+purepq://"} {
+		t.Run(scheme, func(t *testing.T) {
+			kvStore, err := OpenKV(ctx, scheme+addr)
+			if err != nil {
+				t.Fatalf("OpenKV(%s): %v", scheme, err)
+			}
+			defer kvStore.Close()
 
-	if kvStore.zap == nil {
-		t.Fatal("expected native Pure-PQ ZAP backend, got nil")
-	}
-	if st := kvStore.zap.lastState; st == nil || st.CurveID != tls.MLKEM1024 {
-		t.Fatalf("expected negotiated MLKEM1024, got %+v", st)
-	}
+			if kvStore.zap == nil {
+				t.Fatal("expected native Pure-PQ ZAP backend, got nil")
+			}
+			if st := kvStore.zap.lastState; st == nil || st.CurveID != tls.MLKEM1024 {
+				t.Fatalf("expected negotiated MLKEM1024, got %+v", st)
+			}
 
-	if _, ok := kvStore.Get(ctx, "missing"); ok {
-		t.Fatal("expected cache miss for missing key")
+			if _, ok := kvStore.Get(ctx, "missing"); ok {
+				t.Fatal("expected cache miss for missing key")
+			}
+			kvStore.Set(ctx, "app:client-1", []byte(`{"id":"app-1"}`), 30*time.Second)
+			got, ok := kvStore.Get(ctx, "app:client-1")
+			if !ok || string(got) != `{"id":"app-1"}` {
+				t.Fatalf("Get = (%q, %v), want (%q, true)", string(got), ok, `{"id":"app-1"}`)
+			}
+			kvStore.Del(ctx, "app:client-1")
+			if _, ok := kvStore.Get(ctx, "app:client-1"); ok {
+				t.Fatal("expected miss after Del")
+			}
+		})
 	}
-	kvStore.Set(ctx, "app:client-1", []byte(`{"id":"app-1"}`), 30*time.Second)
-	got, ok := kvStore.Get(ctx, "app:client-1")
-	if !ok || string(got) != `{"id":"app-1"}` {
-		t.Fatalf("Get = (%q, %v), want (%q, true)", string(got), ok, `{"id":"app-1"}`)
-	}
-	kvStore.Del(ctx, "app:client-1")
-	if _, ok := kvStore.Get(ctx, "app:client-1"); ok {
-		t.Fatal("expected miss after Del")
+}
+
+func TestOpenKV_ZAPUnixSocketRoundtrip(t *testing.T) {
+	sock := startMockZAPKVUnixServer(t)
+	ctx := context.Background()
+	for _, raw := range []string{"zap://" + sock, "zap+unix://" + sock} {
+		t.Run(raw, func(t *testing.T) {
+			kvStore, err := OpenKV(ctx, raw)
+			if err != nil {
+				t.Fatalf("OpenKV(%q): %v", raw, err)
+			}
+			defer kvStore.Close()
+
+			if kvStore.zap == nil || kvStore.zap.network != "unix" {
+				t.Fatalf("expected unix zap backend, got %+v", kvStore.zap)
+			}
+			kvStore.Set(ctx, "org:hanzo", []byte(`{"name":"hanzo"}`), 30*time.Second)
+			got, ok := kvStore.Get(ctx, "org:hanzo")
+			if !ok || string(got) != `{"name":"hanzo"}` {
+				t.Fatalf("Get = (%q, %v), want (%q, true)", string(got), ok, `{"name":"hanzo"}`)
+			}
+			kvStore.Del(ctx, "org:hanzo")
+			if _, ok := kvStore.Get(ctx, "org:hanzo"); ok {
+				t.Fatal("expected miss after Del")
+			}
+		})
 	}
 }
 
 func TestOpenKV_PurePQZAPFailClosed(t *testing.T) {
+	for _, k := range []string{
+		"KV_ZAP_TLS_CERT", "KV_ZAP_TLS_KEY", "KV_ZAP_TLS_CA",
+		"ZAP_TLS_CERT", "ZAP_TLS_KEY", "ZAP_TLS_CA", "PQ_TLS_DIR",
+	} {
+		t.Setenv(k, "")
+	}
+
 	ctx := context.Background()
-	for _, raw := range []string{"zap://127.0.0.1:9653", "zap+tls://127.0.0.1:9653"} {
+	// Canonical zap://, zap+pq:// without PQ credentials, and zap+tls:// must all fail closed.
+	for _, raw := range []string{"zap://127.0.0.1:9999", "zap+pq://127.0.0.1:9999", "zap+tls://127.0.0.1:9999"} {
 		_, err := OpenKV(ctx, raw)
 		if !errors.Is(err, transport.ErrPurePQRequired) {
 			t.Fatalf("OpenKV(%q) err = %v, want ErrPurePQRequired", raw, err)
 		}
 	}
+	if _, err := OpenKV(ctx, "zap://kv.hanzo.svc.cluster.local"); err == nil {
+		t.Fatal("expected OpenKV to refuse *.svc.cluster.local host")
+	}
 
-	// Classical ECDSA server must be rejected by Pure-PQ client verification.
+	// Classical ECDSA server must be rejected by Pure-PQ client verification on both zap:// and zap+pq://.
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("ecdsa: %v", err)
@@ -332,7 +488,9 @@ func TestOpenKV_PurePQZAPFailClosed(t *testing.T) {
 	pki := makeTestMLDSAPKI(t)
 	cliCfg := pki.clientTLS.Clone()
 	cliCfg.RootCAs = ecPool
-	if _, err := openZAPKV(ctx, "zap+pq://"+addr, cliCfg); err == nil {
-		t.Fatal("expected Pure-PQ ZAP client to reject classical ECDSA server")
+	for _, scheme := range []string{"zap://", "zap+pq://"} {
+		if _, err := openZAPKV(ctx, scheme+addr, cliCfg); err == nil {
+			t.Fatalf("expected Pure-PQ ZAP client (%s) to reject classical ECDSA server", scheme)
+		}
 	}
 }

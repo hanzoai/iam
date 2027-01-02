@@ -5,6 +5,9 @@ package oidc
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -40,12 +43,13 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 	//
 	// An op that can answer [Unavailable] declares the header it carries.
 	later := zip.WithResponseHeader("Retry-After")
+	publicCache := zip.WithResponseHeader("Retry-After", "Cache-Control", "ETag")
 	// The older spelling of the first is the SAME op at its legacy address, so one
 	// function decides both answers and they cannot drift.
 	r.Get(PathAuthApplication, getAppLogin(db),
-		zip.WithStatus(200, 400, 503), later, zip.WithTags("auth"))
+		zip.WithStatus(200, 304, 400, 503), publicCache, zip.WithTags("auth"))
 	r.Get(PathAuthMethods, authMethods(db),
-		zip.WithStatus(200, 400, 503), later, zip.WithTags("auth"))
+		zip.WithStatus(200, 304, 400, 503), publicCache, zip.WithTags("auth"))
 	// Whether an account holds an address, asked before the screen asks for a
 	// credential: identifier-first sign-in (identifier.go).
 	r.Post(PathAuthIdentifier, authIdentifier(db),
@@ -120,25 +124,25 @@ func routeFrontDoor(r *zip.Group, db orm.DB) {
 //
 // The client secret is masked. Read before anyone has signed in, so it carries
 // only what is safe for a browser to see.
-func getAppLogin(db orm.DB) zip.TypedHandler[screen, httpx.Answer] {
-	return func(ctx context.Context, in *screen) (*httpx.Answer, error) {
+func getAppLogin(db orm.DB) zip.TypedHandler[screen, zip.Verbatim[httpx.Answer]] {
+	return func(ctx context.Context, in *screen) (*zip.Verbatim[httpx.Answer], error) {
 		if in.ResponseType != "" && in.ResponseType != "code" {
-			return httpx.Bad(400, "response_type is required (must be code)", ""), nil
+			return verbatimAnswer(httpx.Bad(400, "response_type is required (must be code)", ""))
 		}
 		if in.ClientId == "" {
-			return httpx.Bad(400, "clientId is required", ""), nil
+			return verbatimAnswer(httpx.Bad(400, "clientId is required", ""))
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, in.ClientId)
 		if err != nil {
-			return answerUnread("client", err), nil
+			return verbatimAnswer(answerUnread("client", err))
 		}
 		if app == nil {
-			return httpx.Bad(400, "the application does not exist", ""), nil
+			return verbatimAnswer(httpx.Bad(400, "the application does not exist", ""))
 		}
 		if err := store.EnrichProviders(ctx, db, app); err != nil {
-			return answerUnread("provider", err), nil
+			return verbatimAnswer(answerUnread("provider", err))
 		}
-		return httpx.Good(loginView(app)), nil
+		return cachedPublicAnswer(loginView(app), in.IfNoneMatch)
 	}
 }
 
@@ -148,20 +152,20 @@ func getAppLogin(db orm.DB) zip.TypedHandler[screen, httpx.Answer] {
 //
 // Public by design: it is read before anyone has signed in, and it exposes only
 // which methods exist, never their credentials.
-func authMethods(db orm.DB) zip.TypedHandler[offer, httpx.Answer] {
-	return func(ctx context.Context, in *offer) (*httpx.Answer, error) {
+func authMethods(db orm.DB) zip.TypedHandler[offer, zip.Verbatim[httpx.Answer]] {
+	return func(ctx context.Context, in *offer) (*zip.Verbatim[httpx.Answer], error) {
 		if in.ClientId == "" {
-			return httpx.Bad(400, "clientId is required", ""), nil
+			return verbatimAnswer(httpx.Bad(400, "clientId is required", ""))
 		}
 		app, err := store.GetApplicationByClientId(ctx, db, in.ClientId)
 		if err != nil {
-			return answerUnread("client", err), nil
+			return verbatimAnswer(answerUnread("client", err))
 		}
 		if app == nil {
-			return httpx.Bad(400, "the application does not exist", ""), nil
+			return verbatimAnswer(httpx.Bad(400, "the application does not exist", ""))
 		}
 		if err := store.EnrichProviders(ctx, db, app); err != nil {
-			return answerUnread("provider", err), nil
+			return verbatimAnswer(answerUnread("provider", err))
 		}
 
 		oauth := []map[string]string{}
@@ -195,7 +199,7 @@ func authMethods(db orm.DB) zip.TypedHandler[offer, httpx.Answer] {
 		// The chain list is the SAME one the nonce/verify endpoints gate on, so a
 		// screen cannot offer a chain the endpoint refuses.
 		names := schema.WalletChains()
-		return httpx.Good(map[string]any{
+		return cachedPublicAnswer(map[string]any{
 			"password": app.EnablePassword,
 			"code":     sendsCodes(app),
 			// The switch alone, because both halves now hold for every build: the
@@ -215,8 +219,68 @@ func authMethods(db orm.DB) zip.TypedHandler[offer, httpx.Answer] {
 			"address": otp.DeliveryConfigured(),
 			"oauth":   oauth,
 			"signup":  app.EnableSignUp,
-		}), nil
+		}, in.IfNoneMatch)
 	}
+}
+
+const publicDescriptorCacheControl = "public, max-age=15, stale-while-revalidate=60"
+
+func verbatimAnswer(a *httpx.Answer) (*zip.Verbatim[httpx.Answer], error) {
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return nil, err
+	}
+	return &zip.Verbatim[httpx.Answer]{
+		Body: zip.Body{
+			Type:   "application/json; charset=utf-8",
+			Bytes:  raw,
+			Status: a.StatusCode(),
+			Header: a.ResponseHeaders(),
+		},
+	}, nil
+}
+
+func cachedPublicAnswer(data any, ifNoneMatch string) (*zip.Verbatim[httpx.Answer], error) {
+	raw, err := json.Marshal(httpx.Good(data))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	hdrs := map[string]string{
+		"Cache-Control": publicDescriptorCacheControl,
+		"ETag":          etag,
+	}
+	if etagMatches(ifNoneMatch, etag) {
+		return &zip.Verbatim[httpx.Answer]{
+			Body: zip.Body{
+				Status: http.StatusNotModified,
+				Header: hdrs,
+			},
+		}, nil
+	}
+	return &zip.Verbatim[httpx.Answer]{
+		Body: zip.Body{
+			Type:   "application/json; charset=utf-8",
+			Bytes:  raw,
+			Status: http.StatusOK,
+			Header: hdrs,
+		},
+	}, nil
+}
+
+// etagMatches implements RFC 9110 §13.1.2 weak/strong If-None-Match matching.
+func etagMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 // screen is what a login screen names when it asks how to draw itself: the
@@ -229,12 +293,14 @@ type screen struct {
 	// is served; anything else is refused here rather than at the authorize leg,
 	// where the person has already typed a password.
 	ResponseType string `json:"responseType"`
+	IfNoneMatch  string `json:"-" header:"If-None-Match"`
 }
 
 // offer is the application whose enabled sign-in methods are being asked for.
 type offer struct {
 	// ClientId is the application's OAuth client id.
-	ClientId string `json:"clientId"`
+	ClientId    string `json:"clientId"`
+	IfNoneMatch string `json:"-" header:"If-None-Match"`
 }
 
 // offerable reports whether a provider can actually COMPLETE a sign-in, which is

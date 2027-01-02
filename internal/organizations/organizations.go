@@ -259,6 +259,7 @@ func (h *OrganizationAPI) Update(ctx context.Context, in *UpdateOrganizationInpu
 	if err := existing.UpdateCtx(ctx); err != nil {
 		return nil, httpx.Fault(err)
 	}
+	store.InvalidateOrganization(ctx, h.DB, existing.Name)
 	return existing.Mask(), nil
 }
 
@@ -295,6 +296,7 @@ func (h *OrganizationAPI) SetAvatar(ctx context.Context, in *SetAvatarInput) (*s
 	if err := org.UpdateCtx(ctx); err != nil {
 		return nil, httpx.Fault(err)
 	}
+	store.InvalidateOrganization(ctx, h.DB, org.Name)
 	return org.Mask(), nil
 }
 
@@ -339,6 +341,7 @@ func (h *OrganizationAPI) SetProfile(ctx context.Context, in *SetProfileInput) (
 	if err := org.UpdateCtx(ctx); err != nil {
 		return nil, httpx.Fault(err)
 	}
+	store.InvalidateOrganization(ctx, h.DB, org.Name)
 	return org.Mask(), nil
 }
 
@@ -415,6 +418,7 @@ func (h *OrganizationAPI) Delete(ctx context.Context, in *DeleteOrganizationInpu
 	if err := existing.DeleteCtx(ctx); err != nil {
 		return nil, httpx.Fault(err)
 	}
+	store.InvalidateOrganization(ctx, h.DB, existing.Name)
 	return &DeleteOrganizationOutput{Affected: true}, nil
 }
 

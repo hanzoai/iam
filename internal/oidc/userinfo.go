@@ -4,6 +4,8 @@
 package oidc
 
 import (
+	"sync"
+
 	"hanzo.ai/orm"
 	"zap-proto.io/zip"
 
@@ -90,13 +92,28 @@ func userinfoHandler(db orm.DB) zip.Handler {
 		// Wallets are read from the store beside the memberships, and for the
 		// identical reason: a wallet unlinked a minute ago must stop counting
 		// now rather than when the token lapses.
-		orgs, err := store.MemberOrgRefs(ctx, db, user)
-		if err = Unanswered("memberships", err); err != nil {
-			return unanswered(c)
-		}
-		wallets := walletRefs(ctx, db, user)
-		if row.Device {
-			orgs = unreserved(orgs)
+		var (
+			orgs    []schema.OrgRef
+			wallets []schema.WalletRef
+		)
+		if user != nil {
+			var (
+				orgsErr error
+				wg      sync.WaitGroup
+			)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				wallets = walletRefs(ctx, db, user)
+			}()
+			orgs, orgsErr = store.MemberOrgRefs(ctx, db, user)
+			wg.Wait()
+			if err = Unanswered("memberships", orgsErr); err != nil {
+				return unanswered(c)
+			}
+			if row.Device {
+				orgs = unreserved(orgs)
+			}
 		}
 		return c.JSON(200, buildUserinfo(user, claims, row, iss,
 			orgs, wallets))

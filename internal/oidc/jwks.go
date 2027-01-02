@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	policy "hanzo.ai/authz"
@@ -66,13 +67,15 @@ type jwksSource struct {
 // rotation never leaves a live token unverifiable. Nothing private is ever
 // published.
 func (s *jwksSource) serve(c *zip.Ctx) error {
-	body, etag, err := s.set.current(func() ([]byte, string, error) { return publish(c.Context(), s.db) })
+	body, etag, err := s.set.cached(c.Context(), func(ctx context.Context) ([]byte, string, error) {
+		return publish(ctx, s.db)
+	})
 	if err != nil {
 		return keysUnread(c, err)
 	}
 	c.SetHeader("Cache-Control", "public, max-age="+strconv.Itoa(int(jwksTTL/time.Second)))
 	c.SetHeader("ETag", etag)
-	if c.Header("If-None-Match") == etag {
+	if etagMatches(c.Header("If-None-Match"), etag) {
 		return c.NoContent(304)
 	}
 	c.SetHeader("Content-Type", "application/json")
@@ -85,7 +88,18 @@ func (s *jwksSource) serve(c *zip.Ctx) error {
 //
 // Staleness is already the contract: keys appear here before they sign and stay after
 // they stop, so a key that arrives up to a TTL late is a key nothing has signed with.
-const jwksTTL = 60 * time.Second
+const (
+	jwksTTL            = 60 * time.Second
+	jwksRefreshLead    = 15 * time.Second
+	jwksRefreshTimeout = 10 * time.Second
+)
+
+type jwksSnapshot struct {
+	body []byte
+	etag string
+	at   time.Time
+	gen  uint64
+}
 
 // keySet is the published key set, held between reads.
 //
@@ -98,6 +112,10 @@ const jwksTTL = 60 * time.Second
 // not information that expires with a database connection, and 500ing here does not
 // degrade one endpoint: it stops every service that verifies a token offline.
 type keySet struct {
+	snap       atomic.Pointer[jwksSnapshot]
+	refreshing atomic.Bool
+	lastFailNs atomic.Int64 // unix nanos of last failed refresh; 0 when healthy
+
 	mu     sync.Mutex
 	body   []byte
 	etag   string
@@ -123,6 +141,62 @@ func keysUnread(c *zip.Ctx, err error) error {
 	return c.JSON(500, map[string]string{"error": "server_error"})
 }
 
+// cached serves the published key set on a lock-free atomic hot path with
+// stale-while-revalidate: when a valid snapshot for the current KeyProvider
+// generation exists, callers never block on a store read — if the snapshot is
+// within jwksRefreshLead of jwksTTL (or past jwksTTL), at most one background
+// goroutine refreshes it with a detached timeout context while callers receive
+// the valid snapshot immediately. Cold starts and KeyProvider generation swaps
+// fall through to current() so the first set and provider transitions are
+// immediate and singleflight-serialized.
+func (k *keySet) cached(ctx context.Context, refresh func(context.Context) ([]byte, string, error)) ([]byte, string, error) {
+	gen := keyring.ProviderGeneration()
+	if snap := k.snap.Load(); snap != nil && snap.gen == gen {
+		if time.Since(snap.at) >= jwksTTL-jwksRefreshLead {
+			k.refreshAsync(gen, refresh)
+		}
+		return snap.body, snap.etag, nil
+	}
+	return k.current(func() ([]byte, string, error) {
+		return refresh(ctx)
+	})
+}
+
+func (k *keySet) refreshAsync(gen uint64, refresh func(context.Context) ([]byte, string, error)) {
+	if lastFail := k.lastFailNs.Load(); lastFail != 0 && time.Since(time.Unix(0, lastFail)) < jwksRetry {
+		return
+	}
+	if !k.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer k.refreshing.Store(false)
+		bgCtx, cancel := context.WithTimeout(context.Background(), jwksRefreshTimeout)
+		defer cancel()
+		body, etag, err := refresh(bgCtx)
+		now := time.Now()
+		if err != nil {
+			k.lastFailNs.Store(now.UnixNano())
+			k.mu.Lock()
+			if k.gen == gen {
+				k.failed, k.err = now, err
+			}
+			k.mu.Unlock()
+			return
+		}
+		if keyring.ProviderGeneration() != gen {
+			return
+		}
+		k.lastFailNs.Store(0)
+		k.mu.Lock()
+		if keyring.ProviderGeneration() == gen {
+			k.body, k.etag, k.at, k.failed, k.err, k.gen = body, etag, now, time.Time{}, nil, gen
+			k.snap.Store(&jwksSnapshot{body: body, etag: etag, at: now, gen: gen})
+		}
+		k.mu.Unlock()
+	}()
+}
+
 // current returns the held set, calling read only when nothing is held, the TTL
 // has passed, or the installed KeyProvider generation changed.
 func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, error) {
@@ -132,6 +206,8 @@ func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, e
 	defer k.mu.Unlock()
 	if k.gen != gen {
 		k.body, k.etag, k.at, k.failed, k.err, k.gen = nil, "", time.Time{}, time.Time{}, nil, gen
+		k.snap.Store(nil)
+		k.lastFailNs.Store(0)
 	}
 	if k.body != nil && time.Since(k.at) < jwksTTL {
 		return k.body, k.etag, nil
@@ -146,13 +222,18 @@ func (k *keySet) current(read func() ([]byte, string, error)) ([]byte, string, e
 	}
 	body, etag, err := read()
 	if err != nil {
-		k.failed, k.err = time.Now(), err
+		now := time.Now()
+		k.failed, k.err = now, err
+		k.lastFailNs.Store(now.UnixNano())
 		if k.body != nil {
 			return k.body, k.etag, nil // the keys we already published still verify
 		}
 		return nil, "", err
 	}
-	k.body, k.etag, k.at, k.failed, k.gen = body, etag, time.Now(), time.Time{}, gen
+	now := time.Now()
+	k.body, k.etag, k.at, k.failed, k.err, k.gen = body, etag, now, time.Time{}, nil, gen
+	k.lastFailNs.Store(0)
+	k.snap.Store(&jwksSnapshot{body: body, etag: etag, at: now, gen: gen})
 	return body, etag, nil
 }
 

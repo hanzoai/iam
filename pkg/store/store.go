@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	policy "hanzo.ai/authz"
@@ -1212,21 +1213,117 @@ func GetProvider(ctx context.Context, db orm.DB, owner, name string) (*schema.Pr
 // Provider (the caller treats that as unconfigured — never a dead-end button).
 // A record that cannot be decoded is left out the same way. A read the store did
 // not answer is an error, so that no caller offers or decides on part of the
-// list; the links after it are not asked about.
+// list. Cold misses across multiple unique providers are fetched concurrently.
 func EnrichProviders(ctx context.Context, db orm.DB, app *schema.Application) error {
-	if app == nil {
+	if app == nil || len(app.Providers) == 0 {
 		return nil
 	}
+	type provKey struct{ owner, name string }
+	type uniqueProv struct {
+		item *schema.ProviderItem
+		key  provKey
+		prov *schema.Provider
+	}
+	type linkRef struct {
+		item *schema.ProviderItem
+		idx  int
+	}
+
+	uniqueIdx := make(map[provKey]int, len(app.Providers))
+	uniqueList := make([]uniqueProv, 0, len(app.Providers))
+	refs := make([]linkRef, 0, len(app.Providers))
 	for _, item := range app.Providers {
 		if item == nil || item.Name == "" {
 			continue
 		}
-		p, err := linked(ctx, db, item)
+		k := provKey{owner: ProviderOwner(item), name: item.Name}
+		idx, seen := uniqueIdx[k]
+		if !seen {
+			idx = len(uniqueList)
+			uniqueIdx[k] = idx
+			uniqueList = append(uniqueList, uniqueProv{item: item, key: k})
+		}
+		refs = append(refs, linkRef{item: item, idx: idx})
+	}
+	if len(uniqueList) == 0 {
+		return nil
+	}
+
+	// Single unique provider: avoid goroutine/cache double-check overhead.
+	if len(uniqueList) == 1 {
+		p, err := linked(ctx, db, uniqueList[0].item)
 		if err != nil {
 			return err
 		}
 		if p != nil {
-			item.Provider = p
+			for i, ref := range refs {
+				if i == 0 {
+					ref.item.Provider = p
+				} else {
+					ref.item.Provider = cloneProvider(p, db)
+				}
+			}
+		}
+		return nil
+	}
+
+	// Serve L1/L2 cache hits inline; collect only cold misses for parallel DB reads.
+	var misses []int
+	for i := range uniqueList {
+		if p, ok := cachedGetProvider(ctx, db, uniqueList[i].key.owner, uniqueList[i].key.name); ok {
+			uniqueList[i].prov = p
+			continue
+		}
+		misses = append(misses, i)
+	}
+
+	if len(misses) == 1 {
+		idx := misses[0]
+		p, err := linked(ctx, db, uniqueList[idx].item)
+		if err != nil {
+			return err
+		}
+		uniqueList[idx].prov = p
+	} else if len(misses) > 1 {
+		fetchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var (
+			wg       sync.WaitGroup
+			errOnce  sync.Once
+			firstErr error
+		)
+		for _, idx := range misses {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				p, err := linked(fetchCtx, db, uniqueList[i].item)
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+				uniqueList[i].prov = p
+			}(idx)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
+	}
+
+	used := make([]bool, len(uniqueList))
+	for _, ref := range refs {
+		p := uniqueList[ref.idx].prov
+		if p == nil {
+			continue
+		}
+		if used[ref.idx] {
+			ref.item.Provider = cloneProvider(p, db)
+		} else {
+			used[ref.idx] = true
+			ref.item.Provider = p
 		}
 	}
 	return nil
@@ -1276,9 +1373,12 @@ func ProviderOwner(item *schema.ProviderItem) string {
 // A name is a key only WITH it. What this answer settles is which algorithm
 // verifies a password, which complexity rules a new one must meet, and whether
 // the organization demands a second factor — questions that take one answer.
-func GetOrganizationByName(_ context.Context, db orm.DB, name string) (*schema.Organization, error) {
+func GetOrganizationByName(ctx context.Context, db orm.DB, name string) (*schema.Organization, error) {
 	if name == "" {
 		return nil, nil
+	}
+	if cached, ok := cachedGetOrgByName(ctx, db, name); ok {
+		return cached, nil
 	}
 	o, err := orm.TypedQuery[schema.Organization](db).
 		Filter("Owner=", policy.AdminOrg).
@@ -1286,6 +1386,9 @@ func GetOrganizationByName(_ context.Context, db orm.DB, name string) (*schema.O
 		First()
 	if err == orm.ErrNotFound {
 		return nil, nil
+	}
+	if err == nil && o != nil {
+		cachePutOrgByName(ctx, db, name, o)
 	}
 	return o, err
 }

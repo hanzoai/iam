@@ -76,7 +76,14 @@ func TestAnUnansweredReadIsA503AndTheLastRead(t *testing.T) {
 					break
 				}
 				refused++
-				if db.Failed() > 1 {
+				// userinfo issues its final two independent reads (memberships and
+				// wallets) concurrently, so both in-flight reads can observe the same
+				// outage; no further read may run afterwards.
+				maxFailed := 1
+				if name == "userinfo" {
+					maxFailed = 2
+				}
+				if db.Failed() > maxFailed {
 					t.Errorf("after %d reads: %d more were asked and not answered", after, db.Failed())
 				}
 				// The last reads of a request may only add to an answer: the wallets.
